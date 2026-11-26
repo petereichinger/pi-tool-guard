@@ -3,7 +3,7 @@ import { resolveCurrentGitTarget } from "./git-analysis.ts";
 import { canonicalizeForPolicy, stripAtPrefix } from "./path-policy.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { addPersistentGitTarget, canonicalizeGitTarget, addPersistentRule, clearPersistentRule, clearPersistentWriteDirectory, removePersistentGitTargets, loadConfigs } from "./config-store.ts";
-import { addRule, exactRuleSource } from "./rule-utils.ts";
+import { addRule, exactRuleSource, formatBashRule } from "./rule-utils.ts";
 import type { BashRule, BashRuleList, BashRuleScope, GitTarget, PersistentBashRuleScope, WriteDirectoryRule } from "./types.ts";
 
 type GuardCommandState = {
@@ -114,7 +114,7 @@ export function registerGuardCommands(pi: ExtensionAPI, state: GuardCommandState
 			const addSection = (title: string, rules: BashRule[]) => {
 				if (rules.length === 0) return false;
 				sections.push(`${title}:`);
-				sections.push(...rules.map((rule, index) => `  ${index + 1}. /${rule.source}/${rule.description ? ` — ${rule.description}` : ""}`));
+				sections.push(...rules.map((rule, index) => `  ${index + 1}. ${formatBashRule(rule)}${rule.description ? ` — ${rule.description}` : ""}`));
 				return true;
 			};
 			const addScopedSections = (title: string, allowRules: BashRule[], denyRules: BashRule[], path?: string) => {
@@ -195,7 +195,7 @@ export function registerGuardCommands(pi: ExtensionAPI, state: GuardCommandState
 				}
 				const [removed] = rules.splice(index, 1);
 				saveSessionRules();
-				ctx.ui.notify(`Removed session ${list} rule: /${removed.source}/`, "info");
+				ctx.ui.notify(`Removed session ${list} rule: ${formatBashRule(removed)}`, "info");
 			};
 			const clearSessionWriteDirectories = (target: string | undefined) => {
 				if (!target || target === "all") {

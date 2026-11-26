@@ -1,4 +1,5 @@
 import { LEGACY_SESSION_RULES_ENTRY_TYPE, SESSION_RULES_ENTRY_TYPE } from "./constants.ts";
+import { compileStoredBashRules, storedBashRule } from "./rule-utils.ts";
 import { canonicalizeGitTarget, compileStoredGitTargets } from "./config-store.ts";
 import type { BashRule, GitTarget, LoadedSessionRuleState, PermissionConfig, StoredWriteDirectoryRule } from "./types.ts";
 
@@ -36,30 +37,6 @@ function compileWriteDirectories(entries: StoredWriteDirectoryRule[] | undefined
 	return { directories, errors };
 }
 
-function compileSessionRules(entries: unknown[], list: "allow" | "deny"): { rules: BashRule[]; errors: string[] } {
-	const rules: BashRule[] = [];
-	const errors: string[] = [];
-	for (const [index, entry] of entries.entries()) {
-		let source: string | undefined;
-		let description: string | undefined;
-		if (typeof entry === "string") source = entry;
-		else if (entry && typeof entry === "object" && !Array.isArray(entry)) {
-			source = typeof (entry as any).source === "string" ? (entry as any).source : undefined;
-			description = typeof (entry as any).description === "string" ? (entry as any).description : undefined;
-		}
-		if (!source) {
-			errors.push(`session tool-guard entry: ignored session ${list} rule #${index + 1}: missing string source`);
-			continue;
-		}
-		try {
-			rules.push({ source, regex: new RegExp(source), scope: "session", list, description });
-		} catch (error: any) {
-			errors.push(`session tool-guard entry: ignored session ${list} rule #${index + 1} /${source}/: ${error.message}`);
-		}
-	}
-	return { rules, errors };
-}
-
 export function loadSessionRules(ctx: any): LoadedSessionRuleState {
 	const entries = ctx.sessionManager.getEntries();
 	let latest: unknown;
@@ -72,8 +49,8 @@ export function loadSessionRules(ctx: any): LoadedSessionRuleState {
 	if (latest === undefined) return { allowRules: [], denyRules: [], writeAllowDirectories: [], gitAllowTargets: [], gitDenyTargets: [], errors: [] };
 
 	const config = normalizeConfig(latest);
-	const allow = compileSessionRules(config.bash?.allow ?? [], "allow");
-	const deny = compileSessionRules(config.bash?.deny ?? [], "deny");
+	const allow = compileStoredBashRules(config.bash?.allow, "session", "allow", "session tool-guard entry");
+	const deny = compileStoredBashRules(config.bash?.deny, "session", "deny", "session tool-guard entry");
 	const writeAllowDirectories = compileWriteDirectories(config.write?.allowDirectories);
 	const git = compileStoredGitTargets(config.git?.allowTargets, "session tool-guard entry");
 	const gitDeny = compileStoredGitTargets(config.git?.denyTargets, "session tool-guard entry", "deny");
@@ -92,8 +69,11 @@ export function persistedSessionRules(allowRules: BashRule[], denyRules: BashRul
 		version: 1,
 		git: { allowTargets: gitAllowTargets.map(canonicalizeGitTarget), denyTargets: gitDenyTargets.map(canonicalizeGitTarget) },
 		bash: {
-			allow: allowRules.map((rule) => ({ source: rule.source })),
-			deny: denyRules.map((rule) => ({ source: rule.source })),
+			allow: allowRules.map(storedBashRule),
+			deny: denyRules.map((rule) => {
+				if (rule.argumentPattern !== undefined) throw new Error("structured argument rules are only supported in allow lists");
+				return storedBashRule(rule);
+			}),
 		},
 		write: {
 			allowDirectories: writeAllowDirectories.map((path) => ({ path })),

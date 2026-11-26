@@ -1,6 +1,6 @@
 import { dirname, resolve } from "node:path";
-import { editBashArgumentRule } from "./argument-rule-ui.ts";
-import { findBashArgumentCandidates } from "./bash-argument-rules.ts";
+import { parseBashArgumentCommand } from "./bash-argument-rules.ts";
+import { editShellAllowRule } from "./shell-rule-ui.ts";
 import { canonicalizeForPolicy, isInside, stripAtPrefix } from "./path-policy.ts";
 import { formatDisplayedBashCommand } from "./rule-utils.ts";
 import type {
@@ -49,16 +49,6 @@ export async function selectGitTargetDecision(
 	const scopes: BashRuleScope[] = ["session", "directory", ...(config.repoLocation ? ["repo" as const] : []), "global"];
 	const scope = await ctx.ui.select(`Save Git target allow scope\n\nCommand: ${command}`, scopes);
 	return scopes.includes(scope) ? { type: "save", scope } : undefined;
-}
-
-export async function editRegexRule(
-	ctx: any,
-	title: string,
-	subCommand: string,
-	initialValue: string,
-): Promise<string | undefined> {
-	const contextualTitle = `${title}\n\nCommand: ${subCommand}`;
-	return ctx.ui.editor(contextualTitle, initialValue);
 }
 
 async function selectFileMutationDecisionDialog(
@@ -156,44 +146,26 @@ export async function selectBashDecision(
 		...commandLines,
 		"",
 		evaluation.pendingDangerous.length > 1
-			? "Session approval saves the highlighted command. The batch option saves all pending commands."
+			? "Session approval saves the highlighted command. For all pending commands, open Save allow rule…"
 			: "Session approval saves the highlighted command.",
 		...parserLines,
 	].join("\n");
-	const scopeChoices: BashRuleScope[] = ["session", "directory", ...(config.repoLocation ? ["repo" as const] : []), "global"];
 	const targetCommand = evaluation.commands.find((item) => item.index === targetIndex);
-	const candidates = shellLabel === "Bash" && analysis.parserAvailable && targetCommand
-		? await findBashArgumentCandidates(targetCommand.command) : [];
-	const actionChoices = [
-		{ label: "Allow for session (exact command)", value: "session" },
-		{ label: "Allow once", value: "once" },
-		{ label: "Deny", value: "deny" },
-		...(evaluation.pendingDangerous.length > 1
-			? [{ label: "Allow all pending for session (exact commands)", value: "all" }] : []),
-		...(candidates.length ? [{ label: "Allow with variable arguments…", value: "arguments" }] : []),
-		{ label: "Save allow rule…", value: "custom" },
-	];
 	while (true) {
-		const action = await selectAction(ctx, title, actionChoices);
+		const action = await selectAction(ctx, title, [
+			{ label: "Allow for this session", value: "session" },
+			{ label: "Save allow rule…", value: "save" },
+			{ label: "Allow once", value: "once" },
+			{ label: "Deny", value: "deny" },
+		]);
 		if (action === "session") return { type: "save", scope: "session", mode: "exact" };
 		if (action === "once") return { type: "allow-once" };
-		if (action === "all") return { type: "allow-session" };
-		if (action === "custom") break;
-		if (action !== "arguments" || !targetCommand) return { type: "block" };
-		const decision = await editBashArgumentRule(ctx.ui, targetCommand.command, candidates, scopeChoices);
+		if (action !== "save" || !targetCommand) return { type: "block" };
+
+		const literal = shellLabel === "Bash" && analysis.parserAvailable
+			? await parseBashArgumentCommand(targetCommand.command) : undefined;
+		const scopes: BashRuleScope[] = ["session", "directory", ...(config.repoLocation ? ["repo" as const] : []), "global"];
+		const decision = await editShellAllowRule(ctx.ui, shellLabel, targetCommand.command, literal, scopes, evaluation.pendingDangerous.length > 1);
 		if (decision) return decision;
 	}
-
-	const commandContext = targetCommand ? formatDisplayedBashCommand(targetCommand) : "dangerous command";
-	const scope = await ctx.ui.select(`Save ${shellName} allow rule scope\n\nCommand: ${commandContext}`, scopeChoices);
-	if (!scope) return undefined;
-
-	const modeChoice = await ctx.ui.select(`Save ${shellName} allow rule mode\n\nCommand: ${commandContext}`, ["Exact command", "Regex rule"]);
-	if (!modeChoice) return undefined;
-
-	return {
-		type: "save",
-		scope,
-		mode: modeChoice === "Regex rule" ? "regex" : "exact",
-	};
 }

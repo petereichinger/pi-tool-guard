@@ -51,7 +51,7 @@ This extension depends on `tree-sitter` and `tree-sitter-bash`. In plain Node.js
 /chill
 ```
 
-Run `/chill` to enable Chill mode. Run it again to return to strict mode, the default. In Chill mode, unfamiliar Bash commands can run without approval if the guard can analyze their syntax and no risk rule matches. It still asks about recognized risks (for example, `rm`, file-writing redirects, and mutating Git commands), unresolved Bash, and non-empty PowerShell scripts unless an allow rule applies. Deny rules, Git target checks, and outside-CWD write/edit checks still apply. An unfamiliar command or project script can still write outside the workspace or perform other destructive work. This mode is **not** a sandbox.
+Run `/chill` to enable Chill mode. The Working indicator shows a dancing Kirby beside `Chilling...`, without adding a footer line. YOLO takes precedence and shows `Vibing...` if both modes are enabled. Run `/chill` again to return to strict mode, the default. In Chill mode, unfamiliar Bash commands can run without approval if the guard can analyze their syntax and no risk rule matches. It still asks about recognized risks (for example, `rm`, file-writing redirects, and mutating Git commands), unresolved Bash, and non-empty PowerShell scripts unless an allow rule applies. Deny rules, Git target checks, and outside-CWD write/edit checks still apply. An unfamiliar command or project script can still write outside the workspace or perform other destructive work. This mode is **not** a sandbox.
 
 The mode is local to this extension runtime and resets to `strict` when a session starts or the extension reloads. Direct delegated shell calls authorized by this runtime use its mode; separate worker runtimes do not inherit it. `/yolo` still bypasses all checks while active, regardless of the selected mode.
 
@@ -61,7 +61,7 @@ The mode is local to this extension runtime and resets to `strict` when a sessio
 /yolo
 ```
 
-`/yolo` toggles YOLO mode for the current extension runtime. While it is enabled, Tool Guard allows all shell calls and file mutations without checking allow or deny rules and without asking for confirmation. The Working indicator shows a dancing Kirby animation beside `Vibing...` while the mode is active. It alternates between the original mouth animation and a tongue-out animation at the start of each agent turn, including tool follow-up turns, with 180 ms per frame. Enabling YOLO starts with the original animation. Run `/yolo` again to disable it and restore the default spinner and Working text.
+`/yolo` toggles YOLO mode for the current extension runtime. While it is enabled, Tool Guard allows all shell calls and file mutations without checking allow or deny rules and without asking for confirmation. The Working indicator shows a dancing Kirby animation beside `Vibing...` while the mode is active. It alternates between the original mouth animation and a tongue-out animation at the start of each agent turn, including tool follow-up turns, with 180 ms per frame. Enabling YOLO starts with the original animation. Run `/yolo` again to disable it and return to the Chill indicator if Chill is still enabled, or the default Working indicator otherwise.
 
 Tool Guard creates a temporary shared state file at session startup, even when YOLO is disabled. Child pi processes inherit its path through `PI_TOOL_GUARD_YOLO_STATE` and read the current state before each tool call. Already-running `pi-delegate-workers` workers and their nested workers therefore follow parent `/yolo` changes in both directions. Queued permission requests also recheck YOLO before approval. An approval dialog that is already open still needs a response.
 
@@ -184,7 +184,7 @@ For backwards compatibility, `/guard-clear 2` removes session allow rule #2. Wri
 
 ## Persistent config format
 
-Persistent config files use the same JSON shape. Shell command rules remain under the backwards-compatible `bash` key and can be plain regex strings or objects with a `source` regex and optional `description`; exact-command commands store anchored escaped regexes. Each rule is matched against an individual parsed Bash sub-command or a complete PowerShell script. Write-directory rules can be plain path strings or objects with a `path` and optional `description`.
+Persistent config files use the same JSON shape. Shell command rules remain under the `bash` key. Full-command rules can be plain regex strings or objects with a `source` regex and optional `description`; exact-command rules store anchored escaped regexes. The Bash argument editor saves structured `argumentPattern` objects in the allow list. Existing regex rules, including argument rules saved by older versions as regex, continue to work. Write-directory rules can be plain path strings or objects with a `path` and optional `description`.
 
 ```json
 {
@@ -225,14 +225,16 @@ Known read-only Bash commands such as `ls`, `cat`, `grep`, `rg`, safe `fd`, safe
 
 When a potentially harmful agent Bash or PowerShell tool call is requested, interactive and RPC modes use the same sequential `select` dialogs and a prefilled `editor` for regex rules. PowerShell scripts are currently evaluated as one conservative, potentially harmful command; no PowerShell syntax is assumed harmless. The prompt shows each analyzed command part, including any parser error. Each rule-saving request repeats the current sub-command so it remains visible as one dialog replaces the next. Rule saving happens per dangerous parsed sub-command: if some dangerous parts are already allowed by rules, only the remaining dangerous parts are prompted for. For each prompted sub-command, the dialog offers:
 
-- `Allow for session (exact command)` is selected first and saves an exact rule for the highlighted command without extra dialogs.
+- `Allow for this session` is first. It saves an exact rule for the highlighted command without extra dialogs.
+- `Save allow rule…` opens the rule editor for the highlighted command.
 - `Allow once` approves the whole tool call without saving a rule.
 - `Deny` blocks the call.
-- `Allow all pending for session (exact commands)` saves exact rules for all pending commands when more than one remains. Shell rules do not save Git target approval.
-- `Save allow rule…` lets you choose a scope (`session`, `directory`, `repo`, or `global`) and an exact or regex match for the highlighted command. The regex editor starts with an exact-match regex.
-- `Allow with variable arguments…` is available for simple Bash commands with eligible arguments. Each candidate starts as `Exact`. For a standalone number, such as the ID in `gh run view 123`, choose `Any number` to match one or more digits. For a path-shaped argument, choose `Path pattern…` to open an editor prefilled with `<anypath>`.
 
-`<anypath>` matches a plain relative path, including subdirectories, but not absolute paths, `.` or `..` components, shell syntax, or an argument starting with `-`, `+`, or `@`. Edit it to `docs/<anypath>.md` to require the `docs/` prefix and `.md` suffix. The pattern must match the current argument. Quoted and dynamic arguments are not offered as candidates in this editor. Everything not selected stays exact, including spacing. Choose a scope (session by default), then `Save & allow` to approve and save. Use a variable rule only when any matching value is acceptable for that command. A path rule matches text, not filesystem permissions or symlink destinations.
+The rule editor shows every argument of a supported simple Bash command, including fixed flags and literal quoted arguments. Each starts as `Exact`. `Custom regex…` matches the entire value of one parsed argument. For example, set the rule for `--run-id=123` to `--run-id=[0-9]+`. The executable, argument count and order, and exact arguments stay fixed. The regex cannot match across arguments or absorb shell syntax. A standalone number also offers `Any number`, and a plain path-shaped argument offers `Path pattern…`, prefilled with `<anypath>`.
+
+`<anypath>` matches a plain relative path, including subdirectories, but not absolute paths, `.` or `..` components, shell syntax, or an argument starting with `-`, `+`, or `@`. Edit it to `docs/<anypath>.md` to require the `docs/` prefix and `.md` suffix. Use a variable rule only when any matching value is acceptable for that command. A path rule matches text, not filesystem permissions or symlink destinations.
+
+For PowerShell and Bash commands that cannot be safely parsed into literal arguments, the editor still offers exact and full-command regex rules. Use `Advanced: Full-command regex…` if the command shape must vary. The editor starts with an exact-match regex. Choose a scope (`session`, `directory`, `repo`, or `global`) and select `Save & allow` to save the draft. A compound call with multiple pending commands also offers `Allow all pending for this session (exact commands)` in the editor. Shell rules do not save Git target approval.
 
 ## Important caveats
 

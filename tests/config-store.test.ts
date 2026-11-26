@@ -123,7 +123,7 @@ test("saves an argument rule in the chosen directory scope and reloads it", asyn
 	const { confirmShell } = await import("../extensions/tool-guard/bash-confirm.ts");
 	const context = { cwd, isProjectTrusted: () => true };
 	const answers = [
-		"Allow with variable arguments…", "Argument 1: docs/example.md  [Exact]", "Path pattern…",
+		"Save allow rule…", "Argument 1: docs/example.md  [Exact]", "Path pattern…",
 		"Scope: session", "directory", "Save & allow",
 	];
 	const sessionRules: BashRule[] = [];
@@ -149,6 +149,10 @@ test("saves an argument rule in the chosen directory scope and reloads it", asyn
 	invalidateConfigCache();
 	const reloaded = await loadConfigs(context);
 	const variant = "review-tool subdir/elsewhere.txt";
-	assert.equal(reloaded.allowRules.find((rule) => rule.regex.test(variant))?.scope, "directory");
+	const structured = reloaded.allowRules.filter((rule) => rule.argumentPattern !== undefined);
+	assert.equal(structured.length, 1);
+	assert.equal(structured[0]!.scope, "directory");
+	const saved = JSON.parse(await readFile(join(cwd, ".pi", "tool-guard.json"), "utf8"));
+	assert.ok(saved.bash.allow.some((rule: any) => rule.argumentPattern));
 	assert.equal(await confirmShell({ ...context, hasUI: false }, "bash", variant, [], [], reloaded), undefined);
 });

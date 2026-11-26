@@ -1,16 +1,31 @@
+import type { BashArgumentPattern, CompiledBashArgumentPattern } from "./bash-argument-rules.ts";
+
 export type BashRuleScope = "session" | "directory" | "repo" | "global";
 export type PersistentBashRuleScope = Exclude<BashRuleScope, "session">;
 export type BashRuleList = "allow" | "deny";
 
-export type BashRule = {
-	source: string;
-	regex: RegExp;
+type BashRuleCommon = {
 	scope: BashRuleScope;
-	list: BashRuleList;
 	description?: string;
 };
 
-export type StoredBashRule = string | { source?: unknown; description?: unknown };
+export type BashRegexRule = BashRuleCommon & {
+	list: BashRuleList;
+	source: string;
+	regex: RegExp;
+	argumentPattern?: never;
+};
+
+export type BashArgumentRule = BashRuleCommon & {
+	list: "allow";
+	argumentPattern: CompiledBashArgumentPattern;
+	source?: never;
+	regex?: never;
+};
+
+export type BashRule = BashRegexRule | BashArgumentRule;
+
+export type StoredBashRule = string | { source?: unknown; argumentPattern?: unknown; description?: unknown };
 export type StoredWriteDirectoryRule = string | { path?: unknown; description?: unknown };
 
 export type WriteDirectoryRule = {
@@ -109,14 +124,13 @@ export type BashAnalysisEvaluation = {
 	pendingDangerous: EvaluatedBashCommand[];
 };
 
-export type BashSaveMode = "exact" | "regex";
-
 export type BashDialogDecision =
 	| { type: "allow-once" }
 	| { type: "allow-session" }
 	| { type: "block" }
-	| { type: "save"; scope: BashRuleScope; mode: BashSaveMode }
-	| { type: "save"; scope: BashRuleScope; mode: "arguments"; source: string };
+	| { type: "save"; scope: BashRuleScope; mode: "exact" }
+	| { type: "save"; scope: BashRuleScope; mode: "regex"; source: string }
+	| { type: "save"; scope: BashRuleScope; mode: "arguments"; pattern: BashArgumentPattern };
 
 export type FileMutationSaveMode = "folder" | "custom";
 

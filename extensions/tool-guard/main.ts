@@ -9,12 +9,12 @@ import { createPermissionRequestRunner } from "./permission-queue.ts";
 import { persistedSessionRules, loadSessionRules } from "./session-rules.ts";
 import { confirmFileMutation } from "./ui.ts";
 import type { BashRule, BashRuleScope, GitTarget, PersistentBashRuleScope } from "./types.ts";
-import { registerYoloMode } from "./yolo-mode.ts";
+import { registerGuardModes } from "./guard-modes.ts";
 
 const POLICY_PROMPT =
 	"\n\nPermission policy active: read/list/search tools are allowed; write/edit targets inside the current working directory are allowed; write/edit targets outside the current working directory require user confirmation unless they are under a scoped write-directory allow rule; agent bash and PowerShell tool calls are guarded. Bash calls are parsed with tree-sitter-bash and classified command-by-command; PowerShell calls conservatively require approval as a complete script. Command allow/deny rules apply to each parsed Bash sub-command or complete PowerShell script. The current working directory repository target is automatically allowed unless explicitly denied by a Git target rule. Other Git commands first require approval of their canonical Git metadata directory and worktree, including harmless Git commands. Explicit Git target denies override target approvals. Target approval does not approve an operation: ordinary command rules and prompts then apply to the normalized Git command. Unknown Git targets require one-time approval and cannot be saved or normalized. Deny rules match both raw and normalized commands and override all approvals. Other fully harmless Bash lines are allowed automatically unless a deny rule matches. Matching deny regexes override allows and block the shell tool call.";
 const STRICT_PROMPT =
-	" Potentially harmful or unclassified commands require approval unless they match a session, directory, repo, or global allow regex.";
+	" Potentially harmful or unclassified commands require approval unless they match a session, directory, repo, or global allow rule.";
 const CHILL_PROMPT =
 	"\n\nTool Guard Chill mode is active: statically analyzed Bash commands with no read-only or risk classification may run without approval. Recognized risks, unresolved Bash, and PowerShell still require approval unless explicitly allowed. Deny rules, Git target checks, and write/edit path checks still apply. This mode does not confine shell commands.";
 const YOLO_PROMPT =
@@ -28,8 +28,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 	const gitDenyTargets: GitTarget[] = [];
 	let sessionRuleErrors: string[] = [];
 	const runPermissionRequest = createPermissionRequestRunner();
-	const yoloMode = registerYoloMode(pi);
-	let chill = false;
+	const { isYoloEnabled, isChillEnabled } = registerGuardModes(pi);
 	const reloadConfigs = async (ctx: any) => {
 		invalidateConfigCache();
 		return loadConfigs(ctx);
@@ -66,21 +65,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 		getSessionRuleErrors: () => sessionRuleErrors,
 	});
 
-	pi.registerCommand("chill", {
-		description: "Toggle Chill mode: ask about recognized Bash risks, not unfamiliar commands",
-		handler: async (args, ctx) => {
-			if (args.trim()) {
-				ctx.ui.notify("Usage: /chill", "warning");
-				return;
-			}
-			chill = !chill;
-			ctx.ui.setStatus("tool-guard-mode", chill ? "Guard: Chill" : undefined);
-			ctx.ui.notify(`Chill mode ${chill ? "enabled" : "disabled"}.${yoloMode.isEnabled() ? " YOLO still bypasses all checks." : ""}`, "info");
-		},
-	});
 	pi.on("session_start", async (_event, ctx) => {
-		chill = false;
-		if (ctx.hasUI) ctx.ui.setStatus("tool-guard-mode", undefined);
 		const session = loadSessionRules(ctx);
 		const writeAllowDirectoryRules = await Promise.all(
 			session.writeAllowDirectories.map((path) => canonicalizeForPolicy(resolve(ctx.cwd, stripAtPrefix(path)))),
@@ -96,11 +81,11 @@ export default function toolGuard(pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", async (event) => ({
 		systemPrompt: event.systemPrompt + POLICY_PROMPT +
-			(yoloMode.isEnabled() ? YOLO_PROMPT : chill ? CHILL_PROMPT : STRICT_PROMPT),
+			(isYoloEnabled() ? YOLO_PROMPT : isChillEnabled() ? CHILL_PROMPT : STRICT_PROMPT),
 	}));
 
 	const authorizeShell = async (ctx: ExtensionContext, shell: "bash" | "powershell", command: string) => {
-		if (yoloMode.isEnabled()) return undefined;
+		if (isYoloEnabled()) return undefined;
 		const config = await reloadConfigs(ctx);
 		return confirmShell(
 			ctx,
@@ -112,7 +97,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 			saveSessionRules,
 			runPermissionRequest,
 			() => reloadConfigs(ctx),
-			yoloMode.isEnabled,
+			isYoloEnabled,
 			{
 				sessionTargets: gitAllowTargets,
 				sessionDenyTargets: gitDenyTargets,
@@ -128,7 +113,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 					}
 				},
 			},
-			() => chill,
+			isChillEnabled,
 		);
 	};
 
@@ -150,7 +135,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 		if (event.toolName === "bash" || event.toolName === "powershell") {
 			return authorizeShell(ctx, event.toolName, String((event.input as any).command ?? ""));
 		}
-		if (yoloMode.isEnabled()) return undefined;
+		if (isYoloEnabled()) return undefined;
 
 		if (!WRITING_TOOLS.has(event.toolName)) return undefined;
 
@@ -164,13 +149,13 @@ export default function toolGuard(pi: ExtensionAPI) {
 		if (isInside(cwdReal, targetReal)) return undefined;
 
 		return runPermissionRequest(async () => {
-			if (yoloMode.isEnabled()) return undefined;
+			if (isYoloEnabled()) return undefined;
 			// Recheck after earlier permission requests have completed. Their newly
 			// saved session or persistent rules may already permit this write.
 			if (writeAllowDirectories.some((directory) => isInside(directory, targetReal))) return undefined;
 
 			const config = await reloadConfigs(ctx);
-			if (yoloMode.isEnabled()) return undefined;
+			if (isYoloEnabled()) return undefined;
 			if (config.writeAllowDirectories.some((rule) => isInside(rule.path, targetReal))) return undefined;
 
 			return confirmFileMutation(

@@ -292,14 +292,15 @@ test("a blocked later Git target prevents operation-once approval", async (t) =>
 
 test("saving a normalized command rule does not approve its Git target", async (t) => {
 	const f = await fixture(t);
-	f.answers.push("Allow once", "Save allow rule…", "session", "Exact command");
+	f.answers.push("Allow once", "Save allow rule…", "Save & allow");
 	assert.equal(await f.run("git -C repo push"), undefined);
 	assert.equal(f.allow.length, 1);
+	assert.ok(f.allow[0].regex);
 	assert.equal(f.allow[0].regex.test("git push"), true);
 	assert.deepEqual(f.sessionTargets, []);
 	f.answers.push("Allow once");
 	assert.equal(await f.run("git -C repo push"), undefined);
-	assert.deepEqual(stages(f.prompts), ["target", "operation", "save", "save", "target"]);
+	assert.deepEqual(stages(f.prompts), ["target", "operation", "save", "target"]);
 });
 
 test("non-UI Git requests fail closed at target and operation gates", async (t) => {

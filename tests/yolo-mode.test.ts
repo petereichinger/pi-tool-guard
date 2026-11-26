@@ -7,10 +7,10 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import toolGuard from "../extensions/tool-guard/main.ts";
 import {
-	registerYoloMode,
+	registerGuardModes,
 	YOLO_ENVIRONMENT_VARIABLE,
 	YOLO_STATE_ENVIRONMENT_VARIABLE,
-} from "../extensions/tool-guard/yolo-mode.ts";
+} from "../extensions/tool-guard/guard-modes.ts";
 
 const environmentKeys = [YOLO_ENVIRONMENT_VARIABLE, YOLO_STATE_ENVIRONMENT_VARIABLE, "PI_DELEGATE_WORKER_DEPTH", "PI_CODING_AGENT_DIR"];
 
@@ -46,7 +46,7 @@ function isolate(t: TestContext) {
 	};
 }
 
-function createRuntime(scope: ReturnType<typeof isolate>, extension = registerYoloMode) {
+function createRuntime(scope: ReturnType<typeof isolate>, extension = registerGuardModes) {
 	const commands = new Map<string, any>();
 	const handlers = new Map<string, Array<(event: any, ctx: any) => Promise<any>>>();
 	const statuses: Array<{ id: string; value: string | undefined }> = [];
@@ -152,7 +152,7 @@ function assertWorker(snapshot: any, enabled: boolean, path: string, depth: numb
 
 test("startup creates disabled shared state, toggles the Working message without footer text, and shutdown removes owned state", async (t) => {
 	const runtime = createRuntime(isolate(t));
-	assert.equal(runtime.mode.isEnabled(), false);
+	assert.equal(runtime.mode.isYoloEnabled(), false);
 	await runtime.start();
 	const path = sharedFile();
 	assert.equal(readFileSync(path, "utf8"), "0");
@@ -161,7 +161,7 @@ test("startup creates disabled shared state, toggles the Working message without
 	assert.deepEqual(runtime.statuses, []);
 
 	await runtime.toggle();
-	assert.equal(runtime.mode.isEnabled(), true);
+	assert.equal(runtime.mode.isYoloEnabled(), true);
 	assert.equal(readFileSync(path, "utf8"), "1");
 	assert.equal(process.env[YOLO_ENVIRONMENT_VARIABLE], "1");
 	assert.equal(runtime.workingMessages.at(-1), "Vibing...");
@@ -173,7 +173,7 @@ test("startup creates disabled shared state, toggles the Working message without
 	assert.deepEqual(runtime.notifications.at(-1), { message: "YOLO mode enabled.", level: "warning" });
 
 	await runtime.toggle();
-	assert.equal(runtime.mode.isEnabled(), false);
+	assert.equal(runtime.mode.isYoloEnabled(), false);
 	assert.equal(readFileSync(path, "utf8"), "0");
 	assert.equal(process.env[YOLO_ENVIRONMENT_VARIABLE], undefined);
 	assert.equal(runtime.workingMessages.at(-1), undefined);
@@ -183,7 +183,7 @@ test("startup creates disabled shared state, toggles the Working message without
 
 	await runtime.toggle();
 	await runtime.shutdown();
-	assert.equal(runtime.mode.isEnabled(), false);
+	assert.equal(runtime.mode.isYoloEnabled(), false);
 	assert.equal(existsSync(dirname(path)), false);
 	assert.equal(runtime.workingIndicators.at(-1), undefined);
 	assert.equal(process.env[YOLO_STATE_ENVIRONMENT_VARIABLE], undefined);
@@ -242,7 +242,7 @@ for (const reason of ["new", "resume", "reload", "fork"]) {
 		const path = sharedFile();
 		await runtime.toggle();
 		await runtime.start(reason);
-		assert.equal(runtime.mode.isEnabled(), false);
+		assert.equal(runtime.mode.isYoloEnabled(), false);
 		assert.equal(sharedFile(), path);
 		assert.equal(readFileSync(path, "utf8"), "0");
 		assert.equal(process.env[YOLO_ENVIRONMENT_VARIABLE], undefined);
@@ -260,7 +260,7 @@ for (const value of ["1", "true", "yes", "on", "enabled", " TRUE ", "0", "false"
 		const enabled = !["0", "false", "invalid"].includes(value);
 		await runtime.start();
 		const path = sharedFile();
-		assert.equal(runtime.mode.isEnabled(), enabled);
+		assert.equal(runtime.mode.isYoloEnabled(), enabled);
 		assert.equal(readFileSync(path, "utf8"), enabled ? "1" : "0");
 		assert.equal(process.env[YOLO_ENVIRONMENT_VARIABLE], enabled ? "1" : undefined);
 		assert.equal(runtime.workingMessages.at(-1), enabled ? "Vibing..." : undefined);
@@ -270,7 +270,7 @@ for (const value of ["1", "true", "yes", "on", "enabled", " TRUE ", "0", "false"
 		} : undefined);
 		assert.deepEqual(runtime.statuses, []);
 		await runtime.shutdown();
-		assert.equal(runtime.mode.isEnabled(), false);
+		assert.equal(runtime.mode.isYoloEnabled(), false);
 		assert.equal(existsSync(dirname(path)), false);
 		assert.equal(process.env[YOLO_ENVIRONMENT_VARIABLE], undefined);
 		assert.equal(process.env[YOLO_STATE_ENVIRONMENT_VARIABLE], undefined);
@@ -303,16 +303,16 @@ test("already-running child and nested workers follow parent toggles from disabl
 		assert.deepEqual(snapshot.notifications.at(-1), {
 			message: "YOLO mode is controlled by the parent pi session. Run /yolo there.", level: "info",
 		});
-		assert.equal(runtime.mode.isEnabled(), true);
+		assert.equal(runtime.mode.isYoloEnabled(), true);
 		assert.equal(readFileSync(path, "utf8"), "1");
 	}
 
 	assertWorker(await worker.request("nested", "shutdown"), true, path, 2);
-	assert.equal(runtime.mode.isEnabled(), true);
+	assert.equal(runtime.mode.isYoloEnabled(), true);
 	assert.equal(readFileSync(path, "utf8"), "1");
 	assertWorker(await worker.request("shutdown"), true, path, 1);
 	await worker.exited;
-	assert.equal(runtime.mode.isEnabled(), true);
+	assert.equal(runtime.mode.isYoloEnabled(), true);
 	assert.equal(process.env[YOLO_ENVIRONMENT_VARIABLE], "1");
 	assert.equal(sharedFile(), path);
 	assert.equal(readFileSync(path, "utf8"), "1");
@@ -334,12 +334,12 @@ test("live workers fail closed when shared state is corrupt or removed despite i
 
 	for (const content of ["", "true", "1\n", "garbage", "0"]) {
 		writeFileSync(path, content);
-		assert.equal(runtime.mode.isEnabled(), false);
+		assert.equal(runtime.mode.isYoloEnabled(), false);
 		assertWorker(await worker.request("snapshot"), false, path, 1);
 		assertWorker(await worker.request("nested", "snapshot"), false, path, 2);
 	}
 	rmSync(path);
-	assert.equal(runtime.mode.isEnabled(), false);
+	assert.equal(runtime.mode.isYoloEnabled(), false);
 	const missing = await worker.request("snapshot");
 	assertWorker(missing, false, path, 1);
 	assert.equal(missing.legacy, "1");
@@ -366,11 +366,11 @@ for (const content of [undefined, "corrupt"]) {
 		process.env[YOLO_ENVIRONMENT_VARIABLE] = "1";
 		process.env.PI_DELEGATE_WORKER_DEPTH = "1";
 		const runtime = createRuntime(scope);
-		assert.equal(runtime.mode.isEnabled(), false);
+		assert.equal(runtime.mode.isYoloEnabled(), false);
 		await runtime.start();
 		await runtime.toggle();
 		await runtime.shutdown();
-		assert.equal(runtime.mode.isEnabled(), false);
+		assert.equal(runtime.mode.isYoloEnabled(), false);
 		assert.equal(existsSync(directory), true);
 		assert.equal(existsSync(path), content !== undefined);
 		if (content !== undefined) assert.equal(readFileSync(path, "utf8"), content);
@@ -433,19 +433,46 @@ test("/chill toggles Bash approval and resumes after YOLO is turned off", async 
 
 	assert.equal((await check("some-project-tool check"))?.block, true);
 	await toggleChill();
-	assert.equal(runtime.statuses.at(-1)?.value, "Guard: Chill");
+	assert.equal(runtime.workingMessages.at(-1), "Chilling...");
+	const initialAnimation = runtime.workingIndicators.at(-1);
+	assert.ok(initialAnimation);
+	await runtime.turn();
+	assert.deepEqual(runtime.workingIndicators.at(-1), initialAnimation);
+	await runtime.turn();
+	assert.notDeepEqual(runtime.workingIndicators.at(-1), initialAnimation);
 	assert.equal(await check("some-project-tool check"), undefined);
 	assert.equal((await check("rm output.txt"))?.block, true);
 
 	await runtime.toggle();
+	assert.equal(runtime.workingMessages.at(-1), "Vibing...");
+	assert.deepEqual(runtime.workingIndicators.at(-1), initialAnimation);
 	assert.equal(await check("rm output.txt"), undefined);
 	await runtime.toggle();
+	assert.equal(runtime.workingMessages.at(-1), "Chilling...");
 	assert.equal((await check("rm output.txt"))?.block, true);
 	assert.equal(await check("some-project-tool check"), undefined);
 
 	await toggleChill();
-	assert.equal(runtime.statuses.at(-1)?.value, undefined);
+	assert.equal(runtime.workingMessages.at(-1), undefined);
+	assert.equal(runtime.workingIndicators.at(-1), undefined);
+	assert.deepEqual(runtime.statuses, []);
 	assert.equal((await check("some-project-tool check"))?.block, true);
+});
+
+test("Chill does not override the YOLO indicator and resets on session start", async (t) => {
+	const runtime = createRuntime(isolate(t));
+	await runtime.start();
+	await runtime.toggle();
+	await runtime.commands.get("chill").handler("", runtime.ctx);
+	assert.equal(runtime.mode.isChillEnabled(), true);
+	assert.equal(runtime.workingMessages.at(-1), "Vibing...");
+	await runtime.toggle();
+	assert.equal(runtime.workingMessages.at(-1), "Chilling...");
+	await runtime.start("new");
+	assert.equal(runtime.mode.isChillEnabled(), false);
+	assert.equal(runtime.workingMessages.at(-1), undefined);
+	assert.equal(runtime.workingIndicators.at(-1), undefined);
+	assert.deepEqual(runtime.statuses, []);
 });
 
 test("delegated shell authorization uses the same deny and allow rules as ordinary calls", async (t) => {

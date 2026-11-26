@@ -1,11 +1,12 @@
 import { addPersistentRule, loadConfigs } from "./config-store.ts";
 import { analyzeBash, formatBashAnalysis } from "./bash-analysis.ts";
+import { compileBashArgumentPattern, parseBashArgumentCommand, type BashLiteralCommand } from "./bash-argument-rules.ts";
 import { evaluateBashAnalysis } from "./bash-evaluation.ts";
 import { resolveCurrentGitTarget } from "./git-analysis.ts";
 import { analyzePowerShell } from "./powershell-analysis.ts";
-import { addExactRule, exactRuleSource, formatDisplayedBashCommand, ruleLabel } from "./rule-utils.ts";
+import { addExactRule, exactRuleSource, formatDisplayedBashCommand, matchingBashRule, ruleLabel } from "./rule-utils.ts";
 import type { PermissionRequestRunner } from "./permission-queue.ts";
-import { editRegexRule, selectBashDecision, selectGitTargetDecision } from "./ui.ts";
+import { selectBashDecision, selectGitTargetDecision } from "./ui.ts";
 import type { BashRule, BashRuleScope, GitTarget, LoadedConfigState } from "./types.ts";
 
 const runImmediately: PermissionRequestRunner = (request) => request();
@@ -54,108 +55,113 @@ export async function confirmShell(
 		const allowedOnceIndexes = new Set<number>();
 		const approvedGitIndexes = new Set<number>();
 		const approvedGitTargets: GitTarget[] = [];
+		const literalCommands = new Map<string, BashLiteralCommand | undefined>();
+		const getLiteral = async (candidate: string) => {
+			if (shell !== "bash" || !analysis.parserAvailable) return undefined;
+			if (!literalCommands.has(candidate)) literalCommands.set(candidate, await parseBashArgumentCommand(candidate));
+			return literalCommands.get(candidate);
+		};
 		while (true) {
 			if (isBypassed()) return undefined;
-			const evaluation = evaluateBashAnalysis(analysis, allowedOnceIndexes, bashAllowRules, bashDenyRules, activeConfig, shell === "bash" && isRiskyOnly());
-		if (evaluation.denied) {
-			return {
-				block: true,
-				reason: `${shellLabel} command denied by ${ruleLabel(evaluation.denied.ruleDecision!.rule)}: ${formatDisplayedBashCommand(evaluation.denied)}`,
-			} as const;
-		}
-		const deniedGit = evaluation.commands.find((item) => item.git?.target &&
-			[...(gitOptions?.sessionDenyTargets ?? []), ...(activeConfig.gitDenyTargets ?? [])].some(
-				(target) => sameTarget(target, item.git!.target!),
-			));
-		if (deniedGit) return { block: true, reason: `Git target denied: ${deniedGit.git!.target!.gitDir}; command: ${deniedGit.originalCommand ?? deniedGit.command}` } as const;
-		const pendingGit = evaluation.commands.find((item) => item.git && !approvedGitIndexes.has(item.index) && (
-			!item.git.target || ![
-				...approvedGitTargets,
-				...(currentGitTarget ? [currentGitTarget] : []),
-				...(gitOptions?.sessionTargets ?? []), ...(activeConfig.gitAllowTargets ?? []),
-			].some((target) => sameTarget(target, item.git!.target!))
-		));
-		if (pendingGit) {
-			if (!ctx.hasUI) return { block: true, reason: `Git target blocked because no UI is available: ${pendingGit.originalCommand ?? pendingGit.command}` } as const;
-			const decision = await selectGitTargetDecision(ctx, pendingGit.originalCommand ?? pendingGit.command, pendingGit.git!.target, pendingGit.git!.error, activeConfig);
-			if (!decision || decision.type === "block") return { block: true, reason: "Git target blocked by user" } as const;
-			if (decision.type === "save") {
-				try {
-					if (!gitOptions || !pendingGit.git!.target) throw new Error("Git target persistence is unavailable");
-					await gitOptions.saveTarget(decision.scope, pendingGit.git!.target);
-					if (decision.scope !== "session") activeConfig = await (reloadConfig ? reloadConfig() : loadConfigs(ctx));
-				} catch (error: any) {
-					return { block: true, reason: `Could not save Git target: ${error.message}` } as const;
+			if (shell === "bash" && [...bashAllowRules, ...activeConfig.allowRules].some((rule) => rule.argumentPattern !== undefined)) {
+				for (const item of analysis.commands) {
+					if (!item.harmless) await getLiteral(item.command);
 				}
+				if (isBypassed()) return undefined;
 			}
-			if (pendingGit.git!.target) approvedGitTargets.push(pendingGit.git!.target);
-			else approvedGitIndexes.add(pendingGit.index);
-			continue;
-		}
-		if (evaluation.pendingDangerous.length === 0) return undefined;
-
-		if (!ctx.hasUI) {
-			return {
-				block: true,
-				reason: `${shellLabel} command blocked because no UI is available to approve potentially harmful commands.\n${formatBashAnalysis(analysis)}`,
-			} as const;
-		}
-
-		const target = evaluation.pendingDangerous[0]!;
-		const decision = await selectBashDecision(
-			ctx,
-			evaluation,
-			analysis,
-			target.index,
-			activeConfig,
-			shellLabel,
-		);
-		if (!decision || decision.type === "block") return { block: true, reason: "Blocked by user" } as const;
-		if (decision.type === "allow-once") return undefined;
-		if (decision.type === "allow-session") {
-			for (const pending of evaluation.pendingDangerous) {
-				addExactRule(pending.command, bashAllowRules, "session", "allow");
+			const evaluation = evaluateBashAnalysis(
+				analysis, allowedOnceIndexes, bashAllowRules, bashDenyRules, activeConfig, shell === "bash" && isRiskyOnly(), literalCommands,
+			);
+			if (evaluation.denied) {
+				return {
+					block: true,
+					reason: `${shellLabel} command denied by ${ruleLabel(evaluation.denied.ruleDecision!.rule)}: ${formatDisplayedBashCommand(evaluation.denied)}`,
+				} as const;
 			}
-			onSessionRulesChanged();
-			ctx.ui.notify(`Added exact ${shellLabel} session allow rules for all pending commands.`, "info");
-			continue;
-		}
+			const deniedGit = evaluation.commands.find((item) => item.git?.target &&
+				[...(gitOptions?.sessionDenyTargets ?? []), ...(activeConfig.gitDenyTargets ?? [])].some(
+					(target) => sameTarget(target, item.git!.target!),
+				));
+			if (deniedGit) return { block: true, reason: `Git target denied: ${deniedGit.git!.target!.gitDir}; command: ${deniedGit.originalCommand ?? deniedGit.command}` } as const;
+			const pendingGit = evaluation.commands.find((item) => item.git && !approvedGitIndexes.has(item.index) && (
+				!item.git.target || ![
+					...approvedGitTargets,
+					...(currentGitTarget ? [currentGitTarget] : []),
+					...(gitOptions?.sessionTargets ?? []), ...(activeConfig.gitAllowTargets ?? []),
+				].some((target) => sameTarget(target, item.git!.target!))
+			));
+			if (pendingGit) {
+				if (!ctx.hasUI) return { block: true, reason: `Git target blocked because no UI is available: ${pendingGit.originalCommand ?? pendingGit.command}` } as const;
+				const decision = await selectGitTargetDecision(ctx, pendingGit.originalCommand ?? pendingGit.command, pendingGit.git!.target, pendingGit.git!.error, activeConfig);
+				if (!decision || decision.type === "block") return { block: true, reason: "Git target blocked by user" } as const;
+				if (decision.type === "save") {
+					try {
+						if (!gitOptions || !pendingGit.git!.target) throw new Error("Git target persistence is unavailable");
+						await gitOptions.saveTarget(decision.scope, pendingGit.git!.target);
+						if (decision.scope !== "session") activeConfig = await (reloadConfig ? reloadConfig() : loadConfigs(ctx));
+					} catch (error: any) {
+						return { block: true, reason: `Could not save Git target: ${error.message}` } as const;
+					}
+				}
+				if (pendingGit.git!.target) approvedGitTargets.push(pendingGit.git!.target);
+				else approvedGitIndexes.add(pendingGit.index);
+				continue;
+			}
+			if (evaluation.pendingDangerous.length === 0) return undefined;
 
-		const source = decision.mode === "exact" ? exactRuleSource(target.command)
-			: decision.mode === "arguments" ? decision.source
-			: (await editRegexRule(
+			if (!ctx.hasUI) {
+				return {
+					block: true,
+					reason: `${shellLabel} command blocked because no UI is available to approve potentially harmful commands.\n${formatBashAnalysis(analysis)}`,
+				} as const;
+			}
+
+			const target = evaluation.pendingDangerous[0]!;
+			const decision = await selectBashDecision(
 				ctx,
-				`${shellLabel} allow regex for command`,
-				target.command,
-				exactRuleSource(target.command),
-			))?.trim();
-		if (!source) return { block: true, reason: "Blocked by user" } as const;
-
-		let regex: RegExp;
-		try {
-			regex = new RegExp(source);
-		} catch (error: any) {
-			ctx.ui.notify(`Invalid regex: ${error.message}`, "error");
-			return { block: true, reason: `Invalid regex: ${error.message}` } as const;
-		}
-
-		try {
-			if (decision.scope === "session") {
-				bashAllowRules.push({ source, regex, scope: "session", list: "allow" });
+				evaluation,
+				analysis,
+				target.index,
+				activeConfig,
+				shellLabel,
+			);
+			if (!decision || decision.type === "block") return { block: true, reason: "Blocked by user" } as const;
+			if (decision.type === "allow-once") return undefined;
+			if (decision.type === "allow-session") {
+				for (const pending of evaluation.pendingDangerous) {
+					addExactRule(pending.command, bashAllowRules, "session", "allow");
+				}
 				onSessionRulesChanged();
-			} else {
-				await addPersistentRule(ctx, decision.scope, "allow", source);
-				activeConfig = await loadConfigs(ctx);
+				ctx.ui.notify(`Added exact ${shellLabel} session allow rules for all pending commands.`, "info");
+				continue;
 			}
-		} catch (error: any) {
-			ctx.ui.notify(`Could not save ${decision.scope} rule: ${error.message}`, "error");
-			return { block: true, reason: `Could not save ${decision.scope} rule: ${error.message}` } as const;
-		}
 
-		const ruleKind = decision.mode === "arguments" ? "argument" : decision.mode;
-		ctx.ui.notify(`Added ${ruleKind} ${shellLabel} allow rule in ${decision.scope} scope.`, "info");
-		if (regex.test(target.command)) continue;
-		return { block: true, reason: `Added regex /${source}/ does not match this sub-command: ${target.command}` } as const;
+			const entry = decision.mode === "exact" ? exactRuleSource(target.command)
+				: decision.mode === "arguments" ? decision.pattern : decision.source;
+
+			try {
+				const metadata = { scope: decision.scope, list: "allow" as const };
+				const rule: BashRule = typeof entry === "string"
+					? { ...metadata, source: entry, regex: new RegExp(entry) }
+					: { ...metadata, argumentPattern: compileBashArgumentPattern(entry) };
+				const literal = decision.mode === "arguments" ? await getLiteral(target.command) : undefined;
+				if (!matchingBashRule(target.command, [rule], literal)) {
+					return { block: true, reason: `The allow rule does not match this sub-command: ${target.command}` } as const;
+				}
+				if (decision.scope === "session") {
+					bashAllowRules.push(rule);
+					onSessionRulesChanged();
+				} else {
+					await addPersistentRule(ctx, decision.scope, "allow", entry);
+					activeConfig = await loadConfigs(ctx);
+				}
+			} catch (error: any) {
+				ctx.ui.notify(`Could not save ${decision.scope} rule: ${error.message}`, "error");
+				return { block: true, reason: `Could not save ${decision.scope} rule: ${error.message}` } as const;
+			}
+
+			const ruleKind = decision.mode === "arguments" ? "argument" : decision.mode;
+			ctx.ui.notify(`Added ${ruleKind} ${shellLabel} allow rule in ${decision.scope} scope.`, "info");
 		}
 	});
 }

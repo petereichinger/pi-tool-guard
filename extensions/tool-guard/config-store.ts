@@ -2,17 +2,17 @@ import { createScopedJsonStore, resolveScopedConfigLocations } from "pi-scoped-c
 import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { canonicalizeForPolicy, stripAtPrefix } from "./path-policy.ts";
+import type { BashArgumentPattern } from "./bash-argument-rules.ts";
+import { compileStoredBashRule, compileStoredBashRules, storedBashRule } from "./rule-utils.ts";
 import type {
 	BashRule,
 	BashRuleList,
-	BashRuleScope,
 	GitTarget,
 	LoadedConfigFile,
 	LoadedConfigState,
 	PermissionConfig,
 	PersistentBashRuleScope,
 	RepoConfigLocation,
-	StoredBashRule,
 	StoredWriteDirectoryRule,
 	WriteDirectoryRule,
 } from "./types.ts";
@@ -97,15 +97,6 @@ function projectIsTrusted(ctx: any): boolean {
 	return typeof ctx?.isProjectTrusted === "function" && ctx.isProjectTrusted();
 }
 
-function storedRuleSource(entry: StoredBashRule): { source?: string; description?: string } {
-	if (typeof entry === "string") return { source: entry };
-	if (!entry || typeof entry !== "object" || Array.isArray(entry)) return {};
-	return {
-		source: typeof entry.source === "string" ? entry.source : undefined,
-		description: typeof entry.description === "string" ? entry.description : undefined,
-	};
-}
-
 function storedWriteDirectoryPath(entry: StoredWriteDirectoryRule): { path?: string; description?: string } {
 	if (typeof entry === "string") return { path: entry };
 	if (!entry || typeof entry !== "object" || Array.isArray(entry)) return {};
@@ -113,29 +104,6 @@ function storedWriteDirectoryPath(entry: StoredWriteDirectoryRule): { path?: str
 		path: typeof entry.path === "string" ? entry.path : undefined,
 		description: typeof entry.description === "string" ? entry.description : undefined,
 	};
-}
-
-function compileStoredRules(
-	entries: StoredBashRule[] | undefined,
-	scope: BashRuleScope,
-	list: BashRuleList,
-	path: string,
-): { rules: BashRule[]; errors: string[] } {
-	const rules: BashRule[] = [];
-	const errors: string[] = [];
-	for (const [index, entry] of (entries ?? []).entries()) {
-		const { source, description } = storedRuleSource(entry);
-		if (!source) {
-			errors.push(`${path}: ignored ${scope} ${list} rule #${index + 1}: missing string source`);
-			continue;
-		}
-		try {
-			rules.push({ source, regex: new RegExp(source), scope, list, description });
-		} catch (error: any) {
-			errors.push(`${path}: ignored ${scope} ${list} rule #${index + 1} /${source}/: ${error.message}`);
-		}
-	}
-	return { rules, errors };
 }
 
 async function compileStoredWriteDirectories(
@@ -173,8 +141,8 @@ async function compileConfigFile(
 ): Promise<LoadedConfigFile> {
 	const path = file.sourcePath ?? file.writePath;
 	const config = structuredClone(file.value ?? defaultConfig()) as PermissionConfig;
-	const allow = compileStoredRules(config.bash?.allow, scope, "allow", path);
-	const deny = compileStoredRules(config.bash?.deny, scope, "deny", path);
+	const allow = compileStoredBashRules(config.bash?.allow, scope, "allow", path);
+	const deny = compileStoredBashRules(config.bash?.deny, scope, "deny", path);
 	const writeAllowDirectories = await compileStoredWriteDirectories(config.write?.allowDirectories, scope, path);
 	const git = compileStoredGitTargets(config.git?.allowTargets, `${path}: ${scope}`);
 	const gitDeny = compileStoredGitTargets(config.git?.denyTargets, `${path}: ${scope}`, "deny");
@@ -293,13 +261,14 @@ async function saveConfigFile(path: string, config: PermissionConfig) {
 	await configStore.write(path, config);
 }
 
-export async function addPersistentRule(ctx: any, scope: PersistentBashRuleScope, list: BashRuleList, source: string) {
-	new RegExp(source);
+export async function addPersistentRule(ctx: any, scope: PersistentBashRuleScope, list: BashRuleList, sourceOrPattern: string | BashArgumentPattern) {
+	const entry = typeof sourceOrPattern === "string" ? { source: sourceOrPattern } : { argumentPattern: sourceOrPattern };
+	const rule = compileStoredBashRule(entry, scope, list);
 	const file = await loadWritableConfig(ctx, scope);
 	file.config.bash ??= { allow: [], deny: [] };
 	file.config.bash.allow ??= [];
 	file.config.bash.deny ??= [];
-	file.config.bash[list]!.push({ source });
+	file.config.bash[list]!.push(storedBashRule(rule));
 	await saveConfigFile(file.path, file.config);
 }
 
@@ -354,10 +323,18 @@ export async function clearPersistentRule(ctx: any, scope: PersistentBashRuleSco
 		rules.splice(0, rules.length);
 	} else {
 		const index = Number(target) - 1;
-		if (!Number.isInteger(index) || index < 0 || index >= rules.length) {
+		const validIndices = rules.flatMap((entry, storedIndex) => {
+			try {
+				compileStoredBashRule(entry, scope, list);
+				return [storedIndex];
+			} catch {
+				return [];
+			}
+		});
+		if (!Number.isInteger(index) || index < 0 || index >= validIndices.length) {
 			throw new Error(`No ${scope} ${list} rule #${target}`);
 		}
-		rules.splice(index, 1);
+		rules.splice(validIndices[index], 1);
 	}
 	await saveConfigFile(file.path, file.config);
 }

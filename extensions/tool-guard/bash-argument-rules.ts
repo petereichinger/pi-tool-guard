@@ -1,125 +1,195 @@
-import { escapeRegExp } from "./rule-utils.ts";
+import { escapeRegExp, fullMatchRegex } from "./regex.ts";
 import { staticShellWord } from "./shell-word.ts";
 import { getBashParser } from "./tree-sitter.ts";
 
-export type BashArgumentCandidate = {
-	argumentIndex: number;
-	start: number;
-	end: number;
-	value: string;
-	kind: "number" | "path";
+export type BashLiteralArgument = { raw: string; value: string; kind?: "number" | "path" };
+export type BashLiteralCommand = { executable: string; arguments: BashLiteralArgument[] };
+export type BashArgumentChoice =
+	| { kind: "number" }
+	| { kind: "path"; pattern: string }
+	| { kind: "regex"; source: string };
+export type BashArgumentPattern = {
+	executable: string;
+	arguments: ({ kind: "exact"; raw: string } | BashArgumentChoice)[];
 };
-
-export type BashArgumentChoice = { kind: "number" } | { kind: "path"; pattern: string };
+export type CompiledBashArgumentPattern = {
+	pattern: BashArgumentPattern;
+	matches: readonly ((argument: BashLiteralArgument) => boolean)[];
+};
 
 const NON_DOT = "[A-Za-z0-9_+@%-]";
 const PATH_CHARACTER = "[A-Za-z0-9._+@%-]";
 const PATH_TEXT = /^[A-Za-z0-9._+@%/-]+$/;
-const ARGUMENT_END = "(?=[ \\t]|(?![\\s\\S]))";
 const COMPONENT = `(?:\\.?${NON_DOT}${PATH_CHARACTER}*|\\.\\.${PATH_CHARACTER}+)`;
 const RELATIVE_PATH = `${COMPONENT}(?:/${COMPONENT})*`;
-const PATH_GUARD = `(?![-+@/])(?=${RELATIVE_PATH}${ARGUMENT_END})`;
 const PLACEHOLDER = "<anypath>";
-let bashParser: any;
+const CONTROL = /[\x00-\x08\x0a-\x1f\x7f]/;
+const LITERAL_NODES = new Set(["word", "number", "string", "raw_string", "concatenation"]);
+const DECLARATIONS = new Set(["declare", "typeset", "export", "readonly", "local", "unset", "unsetenv"]);
 
 function isPlainPath(value: string): boolean {
 	return PATH_TEXT.test(value) && !/^[-+@]/.test(value) &&
 		value.split("/").every((component) => component !== "" && component !== "." && component !== "..");
 }
 
-function candidateKind(value: string): BashArgumentCandidate["kind"] | undefined {
+function candidateKind(raw: string, value: string): BashLiteralArgument["kind"] {
+	if (raw !== value) return undefined;
 	if (/^[0-9]+$/.test(value)) return "number";
 	if (isPlainPath(value) && (value.includes("/") || /\.[A-Za-z0-9][A-Za-z0-9_+@%-]*$/.test(value))) return "path";
 	return undefined;
 }
 
-function collectCandidates(command: string): BashArgumentCandidate[] {
-	if (!bashParser || /[\x00-\x08\x0a-\x1f\x7f]/.test(command)) return [];
-	const tree = bashParser.parse(command);
-	if (!tree) return [];
+function literalValue(raw: string): string | undefined {
+	if (!raw || CONTROL.test(raw)) return undefined;
+	let quote: "'" | '"' | undefined;
+	for (let index = 0; index < raw.length; index += 1) {
+		const character = raw[index];
+		if (quote === "'") {
+			if (character === "'") quote = undefined;
+		} else if (character === "\\") {
+			const next = raw[index + 1];
+			if (!quote || (next !== undefined && "$`\"\\".includes(next))) index += 1;
+		} else if (quote === '"') {
+			if (character === '"') quote = undefined;
+		} else if (character === "'" || character === '"') quote = character;
+		else if (/[ \t~]/.test(character)) return undefined;
+	}
+	return staticShellWord(raw);
+}
+
+function isLiteralNode(node: any): boolean {
+	if (!LITERAL_NODES.has(node.type)) return false;
+	if (node.type === "string") return node.namedChildren.every((child: any) => child.type === "string_content");
+	return node.namedChildren.every(isLiteralNode);
+}
+
+export async function parseBashArgumentCommand(command: string): Promise<BashLiteralCommand | undefined> {
+	if (CONTROL.test(command)) return undefined;
+	const { parser } = await getBashParser();
+	if (!parser) return undefined;
+	let tree: any;
 	try {
+		tree = parser.parse(command);
+		if (!tree) return undefined;
 		const root = tree.rootNode;
-		if (root.hasError || root.namedChildren.length !== 1) return [];
+		if (root.hasError || root.namedChildren.length !== 1) return undefined;
 		const simple = root.namedChildren[0];
 		if (simple.type !== "command" || !/^[ \t]*$/.test(command.slice(0, simple.startIndex)) ||
-			!/^[ \t]*$/.test(command.slice(simple.endIndex))) return [];
+			!/^[ \t]*$/.test(command.slice(simple.endIndex))) return undefined;
 		const name = simple.childForFieldName("name");
-		if (!name || staticShellWord(name.text) === undefined) return [];
-		const args: any[] = [];
+		if (!name || name.namedChildren.length !== 1 || !isLiteralNode(name.namedChildren[0])) return undefined;
+		const executable = name.text;
+		const executableValue = literalValue(executable);
+		if (executableValue === undefined || DECLARATIONS.has(executableValue)) return undefined;
+		const args: BashLiteralArgument[] = [];
 		let previousEnd = name.endIndex;
 		for (const child of simple.children) {
 			if (child.startIndex === name.startIndex && child.endIndex === name.endIndex) continue;
-			if (!child.isNamed || !["word", "number", "string", "raw_string", "concatenation"].includes(child.type) ||
-				staticShellWord(child.text) === undefined || !/^[ \t]+$/.test(command.slice(previousEnd, child.startIndex))) return [];
-			args.push(child);
+			if (!child.isNamed || !isLiteralNode(child) || !/^[ \t]+$/.test(command.slice(previousEnd, child.startIndex))) return undefined;
+			const raw = child.text;
+			const value = literalValue(raw);
+			if (value === undefined) return undefined;
+			const kind = candidateKind(raw, value);
+			args.push(kind ? { raw, value, kind } : { raw, value });
 			previousEnd = child.endIndex;
 		}
-		if (!/^[ \t]*$/.test(command.slice(previousEnd, simple.endIndex))) return [];
-		const result: BashArgumentCandidate[] = [];
-		for (const [argumentIndex, argument] of args.entries()) {
-			if (!["word", "number"].includes(argument.type) || argument.namedChildren.length !== 0) continue;
-			const value = command.slice(argument.startIndex, argument.endIndex);
-			const kind = candidateKind(value);
-			if (kind) result.push({ argumentIndex, start: argument.startIndex, end: argument.endIndex, value, kind });
-		}
-		return result;
+		if (!/^[ \t]*$/.test(command.slice(previousEnd, simple.endIndex))) return undefined;
+		return { executable, arguments: args };
+	} catch {
+		return undefined;
 	} finally {
-		// Do not retain native nodes after releasing their owning tree.
-		tree.delete?.();
+		// Native nodes cannot outlive the tree that owns them.
+		tree?.delete?.();
 	}
 }
 
-export async function findBashArgumentCandidates(command: string): Promise<BashArgumentCandidate[]> {
-	const { parser } = await getBashParser();
-	if (!parser) return [];
-	bashParser = parser;
-	return collectCandidates(command);
+function record(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function compilePath(value: string, pattern: string): string {
-	const parts = pattern.split(PLACEHOLDER);
-	if (parts.length !== 2 || parts.some((part) => part !== "" && !PATH_TEXT.test(part))) {
-		throw new Error("A path pattern must contain exactly one <anypath> and plain path characters.");
-	}
-	const source = `${PATH_GUARD}${escapeRegExp(parts[0])}${RELATIVE_PATH}${escapeRegExp(parts[1])}${ARGUMENT_END}`;
-	if (!new RegExp(`^(?:${source})(?![\\s\\S])`).test(value)) {
-		throw new Error("The path pattern must match the complete original argument.");
-	}
-	return source;
+function hasKeys(value: Record<string, unknown>, keys: string[]): boolean {
+	const actual = Object.keys(value);
+	return actual.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
 
-export function compileBashArgumentRule(
-	command: string,
-	candidates: readonly BashArgumentCandidate[],
-	choices: ReadonlyMap<number, BashArgumentChoice>,
-): string {
-	if (choices.size === 0) throw new Error("Select at least one argument.");
-	const actual = new Map(collectCandidates(command).map((candidate) => [candidate.argumentIndex, candidate]));
-	const verified = new Map<number, BashArgumentCandidate>();
-	for (const candidate of candidates) {
-		const original = actual.get(candidate.argumentIndex);
-		if (!original || verified.has(candidate.argumentIndex) || original.start !== candidate.start ||
-			original.end !== candidate.end || original.value !== candidate.value || original.kind !== candidate.kind) {
-			throw new Error("Invalid or stale Bash argument candidate.");
+function compileChoice(value: unknown): { choice: BashArgumentChoice; matches: (argument: BashLiteralArgument) => boolean } {
+	if (!record(value)) throw new Error("Invalid Bash argument choice.");
+	if (value.kind === "number" && hasKeys(value, ["kind"])) {
+		const regex = fullMatchRegex("[0-9]+");
+		return { choice: { kind: "number" }, matches: (argument) => argument.raw === argument.value && regex.test(argument.value) };
+	}
+	if (value.kind === "path" && hasKeys(value, ["kind", "pattern"]) && typeof value.pattern === "string") {
+		const parts = value.pattern.split(PLACEHOLDER);
+		if (parts.length !== 2 || parts.some((part) => part !== "" && !PATH_TEXT.test(part)) || !isPlainPath(parts.join("x"))) {
+			throw new Error("A path pattern must contain exactly one <anypath> and plain relative path characters.");
 		}
-		verified.set(candidate.argumentIndex, original);
+		const regex = fullMatchRegex(`${escapeRegExp(parts[0])}${RELATIVE_PATH}${escapeRegExp(parts[1])}`);
+		return {
+			choice: { kind: "path", pattern: value.pattern },
+			matches: (argument) => argument.raw === argument.value && isPlainPath(argument.value) && regex.test(argument.value),
+		};
 	}
-	const replacements: { candidate: BashArgumentCandidate; source: string }[] = [];
-	for (const [argumentIndex, choice] of choices) {
-		const candidate = verified.get(argumentIndex);
-		if (!candidate || choice.kind !== candidate.kind) throw new Error("Invalid Bash argument choice.");
-		const source = choice.kind === "number" ? "[0-9]+" : compilePath(candidate.value, choice.pattern);
-		replacements.push({ candidate, source });
+	if (value.kind === "regex" && hasKeys(value, ["kind", "source"]) && typeof value.source === "string") {
+		const regex = fullMatchRegex(value.source);
+		return { choice: { kind: "regex", source: value.source }, matches: (argument) => regex.test(argument.value) };
 	}
-	replacements.sort((a, b) => a.candidate.start - b.candidate.start);
-	let source = "^";
-	let end = 0;
-	for (const replacement of replacements) {
-		source += escapeRegExp(command.slice(end, replacement.candidate.start)) + replacement.source;
-		end = replacement.candidate.end;
+	throw new Error("Invalid Bash argument choice.");
+}
+
+export function compileBashArgumentPattern(pattern: unknown): CompiledBashArgumentPattern {
+	if (!record(pattern) || !hasKeys(pattern, ["executable", "arguments"]) || typeof pattern.executable !== "string" ||
+		literalValue(pattern.executable) === undefined || DECLARATIONS.has(literalValue(pattern.executable)!) || !Array.isArray(pattern.arguments)) {
+		throw new Error("Invalid Bash argument pattern.");
 	}
-	// Unlike $, this end assertion does not accept a trailing newline.
-	source += `${escapeRegExp(command.slice(end))}(?![\\s\\S])`;
-	if (!new RegExp(source).test(command)) throw new Error("The rule must match the complete original command.");
-	return source;
+	const entries: BashArgumentPattern["arguments"] = [];
+	const matchers: ((argument: BashLiteralArgument) => boolean)[] = [];
+	for (const entry of pattern.arguments) {
+		if (record(entry) && entry.kind === "exact" && hasKeys(entry, ["kind", "raw"]) && typeof entry.raw === "string" && literalValue(entry.raw) !== undefined) {
+			const raw = entry.raw;
+			entries.push({ kind: "exact", raw });
+			matchers.push((argument) => argument.raw === raw);
+		} else {
+			const compiled = compileChoice(entry);
+			entries.push(compiled.choice);
+			matchers.push(compiled.matches);
+		}
+	}
+	if (!entries.some((entry) => entry.kind !== "exact")) throw new Error("Select at least one argument.");
+	return { pattern: { executable: pattern.executable, arguments: entries }, matches: matchers };
+}
+
+export function createBashArgumentPattern(
+	command: BashLiteralCommand,
+	choices: ReadonlyMap<number, BashArgumentChoice>,
+): BashArgumentPattern {
+	if (choices.size === 0) throw new Error("Select at least one argument.");
+	for (const index of choices.keys()) {
+		if (!Number.isInteger(index) || index < 0 || index >= command.arguments.length) throw new Error("Invalid Bash argument index.");
+	}
+	for (const argument of command.arguments) {
+		if (typeof argument.raw !== "string" || typeof argument.value !== "string" || literalValue(argument.raw) !== argument.value) {
+			throw new Error("Invalid Bash literal argument.");
+		}
+	}
+	const compiled = compileBashArgumentPattern({
+		executable: command.executable,
+		arguments: command.arguments.map((argument, index) => choices.has(index) ? choices.get(index) : { kind: "exact", raw: argument.raw }),
+	});
+	if (!matchesBashArgumentPattern(compiled, command)) throw new Error("The pattern must match every complete original argument.");
+	return compiled.pattern;
+}
+
+export function matchesBashArgumentPattern(compiled: CompiledBashArgumentPattern, command: BashLiteralCommand): boolean {
+	return compiled.pattern.executable === command.executable && compiled.matches.length === command.arguments.length &&
+		compiled.matches.every((matches, index) => matches(command.arguments[index]));
+}
+
+export function formatBashArgumentPattern(pattern: BashArgumentPattern): string {
+	const validated = compileBashArgumentPattern(pattern).pattern;
+	return [validated.executable, ...validated.arguments.map((entry) => {
+		if (entry.kind === "exact") return entry.raw;
+		if (entry.kind === "number") return "<number>";
+		if (entry.kind === "path") return entry.pattern;
+		return `<regex ${JSON.stringify(entry.source)}>`;
+	})].join(" ");
 }

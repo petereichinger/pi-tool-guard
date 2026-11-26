@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import toolGuard from "../../extensions/tool-guard/main.ts";
-import { registerYoloMode } from "../../extensions/tool-guard/yolo-mode.ts";
+import { registerGuardModes } from "../../extensions/tool-guard/guard-modes.ts";
 
 const commands = new Map<string, any>();
 const handlers = new Map<string, (event: any, ctx: any) => Promise<void>>();
@@ -23,7 +23,7 @@ const ctx = {
 		notify: (message: string, level: string) => notifications.push({ message, level }),
 	},
 };
-const mode = registerYoloMode({
+const mode = registerGuardModes({
 	registerCommand: (name: string, command: any) => commands.set(name, command),
 	on: (name: string, handler: any) => handlers.set(name, handler),
 	appendEntry: (...args: unknown[]) => entries.push(args),
@@ -41,7 +41,7 @@ toolGuard({
 
 function snapshot() {
 	return {
-		enabled: mode.isEnabled(),
+		enabled: mode.isYoloEnabled(),
 		statuses,
 		workingMessages,
 		workingIndicators,

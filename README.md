@@ -6,12 +6,12 @@ A small [pi](https://pi.dev) extension that adds a tool guard. **pi 0.84.4 or ne
 - `write` / `edit` outside the current working directory require confirmation unless they are under a scoped write-directory allow rule.
 - Agent bash tool calls are parsed with `tree-sitter-bash` and each individual command is labelled harmless or potentially harmful.
 - Bash allow/deny rules apply to each parsed sub-command, not to the full bash line as one string.
-- Harmless agent Bash commands are allowed automatically unless a deny rule matches. Git targets outside pi's current repository require approval; explicit Git target denies override all target approvals.
+- Harmless agent Bash commands are allowed automatically unless a deny rule matches. Git repositories and worktrees do not need separate approval. Explicit Git target denies still apply.
 - Potentially harmful Bash sub-commands require confirmation, with the dialog showing which parts are harmless, already allowed, or still need approval.
 - Agent `powershell` tool calls are also guarded. Until a PowerShell parser is bundled, each complete non-empty PowerShell script is conservatively treated as potentially harmful and requires approval unless a command rule allows it.
 - Direct commands submitted by `pi-delegate-workers` use the same Bash and PowerShell rules. The guard checks them before they are queued, so background processes never open a permission dialog.
 - User-entered `!` / `!!` bash commands are not intercepted by this extension.
-- `/chill` toggles Chill mode, which reduces Bash prompts without bypassing deny rules, Git target checks, or write/edit path checks.
+- `/chill` toggles Chill mode, which reduces Bash prompts without bypassing command or Git target deny rules, or write/edit path checks.
 - `/yolo` temporarily toggles all tool-guard checks off. While enabled, the Working indicator shows a dancing Kirby animation beside `Vibing...`.
 - Agent Bash and PowerShell tool calls can be allowed or denied with regex rules at four levels: global config, repo config, directory config, and current session.
 - Write confirmations can allow the current operation once or add a scoped write-directory rule for the target file's folder or a custom path.
@@ -51,7 +51,7 @@ This extension depends on `tree-sitter` and `tree-sitter-bash`. In plain Node.js
 /chill
 ```
 
-Run `/chill` to enable Chill mode. The Working indicator shows a dancing Kirby beside `Chilling...`, without adding a footer line. YOLO takes precedence and shows `Vibing...` if both modes are enabled. Run `/chill` again to return to strict mode, the default. In Chill mode, unfamiliar Bash commands can run without approval if the guard can analyze their syntax and no risk rule matches. It still asks about recognized risks (for example, `rm`, file-writing redirects, and mutating Git commands), unresolved Bash, and non-empty PowerShell scripts unless an allow rule applies. Deny rules, Git target checks, and outside-CWD write/edit checks still apply. An unfamiliar command or project script can still write outside the workspace or perform other destructive work. This mode is **not** a sandbox.
+Run `/chill` to enable Chill mode. The Working indicator shows a dancing Kirby beside `Chilling...`, without adding a footer line. YOLO takes precedence and shows `Vibing...` if both modes are enabled. Run `/chill` again to return to strict mode, the default. In Chill mode, unfamiliar Bash commands can run without approval if the guard can analyze their syntax and no risk rule matches. It still asks about recognized risks (for example, `rm`, file-writing redirects, and mutating Git commands), unresolved Bash, and non-empty PowerShell scripts unless an allow rule applies. Command denies, Git target denies, and outside-CWD write/edit checks still apply. An unfamiliar command or project script can still write outside the workspace or perform other destructive work. This mode is **not** a sandbox.
 
 The mode is local to this extension runtime and resets to `strict` when a session starts or the extension reloads. Direct delegated shell calls authorized by this runtime use its mode; separate worker runtimes do not inherit it. `/yolo` still bypasses all checks while active, regardless of the selected mode.
 
@@ -94,16 +94,11 @@ Examples:
 /guard-deny global ^sudo\b
 ```
 
-### Git target approval
+### Git command rules and target denies
 
-Git commands use two independent checks:
+Git commands follow the normal shell rules, with no separate repository or worktree approval. Read-only operations do not prompt when the target resolves and no deny rule matches. Mutating operations still need command approval unless a command rule allows them.
 
-1. Approve the canonical Git metadata directory and working-tree pair.
-2. Check the remaining Git command against the normal command rules, then prompt if needed.
-
-The target prompt shows the original command, Git directory, and working tree. `Allow once` approves that exact target for all sub-commands in this tool call, without saving approval for later calls. Different targets still require separate approval. Unknown targets require approval for each sub-command. `Save Git target allow…` saves an exact target pair in session, directory, repo, or global scope. Approving a target does not approve `push`, `commit`, or any other operation. The repository containing pi's working directory is allowed by default without saving a rule. This applies only to its exact metadata directory and working-tree pair, not to other repositories or linked worktrees. Git operations still have their separate command checks. Other targets need approval even for harmless operations. All targets in a compound call are checked before operation approval.
-
-For example, after approving the target of `git -C /projects/app push origin main`, this rule matches the remaining operation:
+For example, this rule matches the normalized operation in `git -C /projects/app push origin main`:
 
 ```text
 /guard-allow ^git\s+push\b
@@ -113,15 +108,15 @@ Target resolution handles repeated `-C`, `--git-dir`, `--work-tree`, and inherit
 
 Static `cd <directory> && git …` chains resolve Git commands from the destination, including repeated directory changes and `-L` / `-P` symlink behavior. The `cd` command still has its own permission check. External commands such as `gh stack view` or `npm test` do not clear the shell context for later Git commands; they still require their own operation approval. Shell-state changes such as assignments, `export`, `source`, `eval`, and directory-stack commands remain unresolved. Failed, dynamic, or ambiguous directory changes remain unresolved; for example, `cd other; git status` can run Git from either directory.
 
-Git target paths in shell commands accept simple inherited environment variables such as `$HOME` and `${HOME}`. Saved Git target paths in config files expand environment variables in `$NAME` or `${NAME}` form (for example, `"$HOME/.local/share/chezmoi/.git"`). Every referenced variable must exist in pi's environment. Use `"${HOME}/.local/share/chezmoi"` in shell commands to support paths containing spaces. The variable must exist in pi's environment; the guard does not guess `HOME` from `USERPROFILE` on Windows. Single-quoted and escaped variables remain literal. Unquoted expansions that could split arguments or match wildcards, unknown variables, parameter modifiers, command substitutions, and prior shell context changes remain unresolved. Inline Git assignments are evaluated in order; Git command arguments use the inherited environment. Linked worktrees are approved separately by their own metadata directory and working-tree pair. Bare repositories can use explicit `--git-dir` or `--bare`.
+Git target paths in shell commands accept simple inherited environment variables such as `$HOME` and `${HOME}`. Saved Git target paths in config files expand environment variables in `$NAME` or `${NAME}` form (for example, `"$HOME/.local/share/chezmoi/.git"`). Every referenced variable must exist in pi's environment. Use `"${HOME}/.local/share/chezmoi"` in shell commands to support paths containing spaces. The variable must exist in pi's environment; the guard does not guess `HOME` from `USERPROFILE` on Windows. Single-quoted and escaped variables remain literal. Unquoted expansions that could split arguments or match wildcards, unknown variables, parameter modifiers, command substitutions, and prior shell context changes remain unresolved. Inline Git assignments are evaluated in order; Git command arguments use the inherited environment. Git target denies match each linked worktree by its own metadata directory and working-tree pair. Bare repositories can use explicit `--git-dir` or `--bare`.
 
 Static `[include]` config paths are resolved recursively, including relative paths and `~/` paths. Included settings receive the same target-safety checks as the containing config. Missing include files are ignored; conditional includes, invalid paths, and nesting beyond ten includes remain unresolved.
 
 Git environment checks use an explicit list of known overrides, not a blanket `GIT_*` match. `GIT_DIR` and `GIT_WORK_TREE` are resolved as target paths. Known unsupported overrides for repository discovery, storage, config, attributes, executables, tracing, and standard streams make the target unresolved; this includes numbered `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` entries and variables set to empty strings. Unrelated names such as `GIT_INSTALL_ROOT` and `GIT_AUTHOR_NAME` do not prevent target resolution. The explicit list must be maintained as Git adds relevant variables.
 
-Unknown targets require one-time confirmation and cannot be saved or normalized. Examples include unresolved shell expansions, remote SSH Git commands, unsupported Git environment variables or global options, `-c`, unresolved config includes, `core.worktree`, aliases, `init` / `clone`, and shell context changes that cannot be resolved safely. The ordinary command check then uses the original command. Git target approval applies to parsed Bash Git commands, not PowerShell scripts or commands hidden inside wrappers such as `env`.
+If a target cannot be resolved, the guard treats the command as potentially harmful and checks the original text. Examples include unresolved shell expansions, remote SSH Git commands, unsupported Git environment overrides or options, `-c`, unresolved config includes, `core.worktree`, aliases, `init` / `clone`, and ambiguous shell context. Target matching applies to parsed Bash Git commands, not PowerShell scripts or commands hidden inside wrappers such as `env`.
 
-Explicit Git target deny rules override the current-repository default and saved target approvals. They block the command without offering an override prompt. Use `/guard-deny-git` to deny the current repository for this session, or specify scope and repository path:
+Explicit Git target deny rules block matching resolved targets without an override prompt. Command denies check both the original and normalized text. Use `/guard-deny-git` to deny the current repository for this session, or specify scope and repository path:
 
 ```text
 /guard-deny-git
@@ -129,23 +124,12 @@ Explicit Git target deny rules override the current-repository default and saved
 /guard-clear session git-deny all
 ```
 
-`/guard-list` shows the default target and saved allow/deny targets. Clearing a saved allow does not disable the current-repository default; add a deny instead. Target denies use the same exact path-pair format under `git.denyTargets`.
-
-Command deny rules check both the original and normalized command and override target and operation approvals. Existing allow rules for the original `git -C …` text must be changed to match the normalized operation when its target can be resolved.
-
-`/guard-list` includes saved Git targets. Remove them with:
-
-```text
-/guard-clear session git all
-/guard-clear directory git 1
-```
-
-Persistent targets are stored separately from write permissions:
+Target denies use the exact path-pair format under `git.denyTargets`:
 
 ```json
 {
   "git": {
-    "allowTargets": [
+    "denyTargets": [
       { "gitDir": "/projects/app/.git", "workTree": "/projects/app" }
     ]
   }
@@ -153,6 +137,8 @@ Persistent targets are stored separately from write permissions:
 ```
 
 Paths must be absolute. Omit `workTree` for a bare repository. Repo-scoped rules still belong to pi's current repository, not the repository passed to `-C`.
+
+Previously saved Git target allow rules are inactive and remain in config and session files. They are marked inactive in `/guard-list`. Remove them with `/guard-clear session git all` or `/guard-clear directory git 1`.
 
 ### Persistent session, directory, repo, and global rules
 
@@ -234,7 +220,7 @@ The rule editor shows every argument of a supported simple Bash command, includi
 
 `<anypath>` matches a plain relative path, including subdirectories, but not absolute paths, `.` or `..` components, shell syntax, or an argument starting with `-`, `+`, or `@`. Edit it to `docs/<anypath>.md` to require the `docs/` prefix and `.md` suffix. Use a variable rule only when any matching value is acceptable for that command. A path rule matches text, not filesystem permissions or symlink destinations.
 
-For PowerShell and Bash commands that cannot be safely parsed into literal arguments, the editor still offers exact and full-command regex rules. Use `Advanced: Full-command regex…` if the command shape must vary. The editor starts with an exact-match regex. Choose a scope (`session`, `directory`, `repo`, or `global`) and select `Save & allow` to save the draft. A compound call with multiple pending commands also offers `Allow all pending for this session (exact commands)` in the editor. Shell rules do not save Git target approval.
+For PowerShell and Bash commands that cannot be safely parsed into literal arguments, the editor still offers exact and full-command regex rules. Use `Advanced: Full-command regex…` if the command shape must vary. The editor starts with an exact-match regex. Choose a scope (`session`, `directory`, `repo`, or `global`) and select `Save & allow` to save the draft. A compound call with multiple pending commands also offers `Allow all pending for this session (exact commands)` in the editor.
 
 ## Important caveats
 

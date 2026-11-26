@@ -114,6 +114,7 @@ test("Git deny command resolves the current repository, lists denies, and clears
 	assert.equal(gitDenyTargets.length, 1);
 	await commands.get("guard-list").handler("session", ctx);
 	assert.match(notices.at(-1)!, /Session Git deny targets/);
+	assert.match(notices.at(-1)!, /Session Git allow targets \(inactive\)/);
 	await commands.get("guard-clear").handler("session git-deny 1", ctx);
 	assert.deepEqual(gitDenyTargets, []);
 	assert.deepEqual(gitAllowTargets, [target]);

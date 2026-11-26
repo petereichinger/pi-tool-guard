@@ -3,7 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { confirmShell } from "./bash-confirm.ts";
 import { registerGuardCommands } from "./commands.ts";
 import { WRITING_TOOLS, SESSION_RULES_ENTRY_TYPE } from "./constants.ts";
-import { addPersistentGitTarget, canonicalizeGitTarget, addPersistentWriteDirectory, invalidateConfigCache, loadConfigs } from "./config-store.ts";
+import { addPersistentWriteDirectory, invalidateConfigCache, loadConfigs } from "./config-store.ts";
 import { canonicalizeForPolicy, isInside, realpathOrResolve, stripAtPrefix } from "./path-policy.ts";
 import { createPermissionRequestRunner } from "./permission-queue.ts";
 import { persistedSessionRules, loadSessionRules } from "./session-rules.ts";
@@ -12,7 +12,7 @@ import type { BashRule, BashRuleScope, GitTarget, PersistentBashRuleScope } from
 import { registerGuardModes } from "./guard-modes.ts";
 
 const POLICY_PROMPT =
-	"\n\nPermission policy active: read/list/search tools are allowed; write/edit targets inside the current working directory are allowed; write/edit targets outside the current working directory require user confirmation unless they are under a scoped write-directory allow rule; agent bash and PowerShell tool calls are guarded. Bash calls are parsed with tree-sitter-bash and classified command-by-command; PowerShell calls conservatively require approval as a complete script. Command allow/deny rules apply to each parsed Bash sub-command or complete PowerShell script. The current working directory repository target is automatically allowed unless explicitly denied by a Git target rule. Other Git commands first require approval of their canonical Git metadata directory and worktree, including harmless Git commands. Explicit Git target denies override target approvals. Target approval does not approve an operation: ordinary command rules and prompts then apply to the normalized Git command. Unknown Git targets require one-time approval and cannot be saved or normalized. Deny rules match both raw and normalized commands and override all approvals. Other fully harmless Bash lines are allowed automatically unless a deny rule matches. Matching deny regexes override allows and block the shell tool call.";
+	"\n\nPermission policy active: read/list/search tools are allowed; write/edit targets inside the current working directory are allowed; write/edit targets outside the current working directory require user confirmation unless they are under a scoped write-directory allow rule; agent bash and PowerShell tool calls are guarded. Bash calls are parsed with tree-sitter-bash and classified command-by-command; PowerShell calls conservatively require approval as a complete script. Command allow/deny rules apply to each parsed Bash sub-command or complete PowerShell script. Git repositories and worktrees do not need separate approval. Explicit Git target denies still block matching resolved targets. Ordinary command rules and prompts apply to the normalized Git command when the target resolves, or to the original command when it does not. Deny rules match both raw and normalized commands and override all approvals. Other fully harmless Bash lines are allowed automatically unless a deny rule matches. Matching deny regexes override allows and block the shell tool call.";
 const STRICT_PROMPT =
 	" Potentially harmful or unclassified commands require approval unless they match a session, directory, repo, or global allow rule.";
 const CHILL_PROMPT =
@@ -98,21 +98,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 			runPermissionRequest,
 			() => reloadConfigs(ctx),
 			isYoloEnabled,
-			{
-				sessionTargets: gitAllowTargets,
-				sessionDenyTargets: gitDenyTargets,
-				saveTarget: async (scope: BashRuleScope, target: GitTarget) => {
-					const canonical = canonicalizeGitTarget(target);
-					if (scope === "session") {
-						if (!gitAllowTargets.some((entry) => entry.gitDir === canonical.gitDir && entry.workTree === canonical.workTree)) {
-							gitAllowTargets.push(canonical);
-						}
-						saveSessionRules();
-					} else {
-						await addPersistentGitTarget(ctx, scope, canonical);
-					}
-				},
-			},
+			gitDenyTargets,
 			isChillEnabled,
 		);
 	};

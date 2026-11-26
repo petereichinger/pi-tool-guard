@@ -104,7 +104,7 @@ export function registerGuardCommands(pi: ExtensionAPI, state: GuardCommandState
 						const denied = [...gitDenyTargets, ...(config.gitDenyTargets ?? [])].some(
 							(target) => target.gitDir === currentTarget.gitDir && target.workTree === currentTarget.workTree,
 						);
-						sections.push(`Current working directory Git target (${denied ? "explicitly denied" : "automatically allowed"}):`);
+						sections.push(`Current working directory Git target (${denied ? "explicitly denied" : "no target deny"}):`);
 						sections.push(`  Git directory: ${currentTarget.gitDir}${currentTarget.workTree ? `; worktree: ${currentTarget.workTree}` : "; bare repository"}`);
 					}
 				} catch (error: any) {
@@ -139,7 +139,7 @@ export function registerGuardCommands(pi: ExtensionAPI, state: GuardCommandState
 
 			const addGitTargetSection = (title: string, targets: GitTarget[] = [], list: BashRuleList = "allow") => {
 				if (targets.length === 0) return;
-				sections.push(`${title} Git ${list} targets:`);
+				sections.push(`${title} Git ${list} targets${list === "allow" ? " (inactive)" : ""}:`);
 				sections.push(...targets.map((target, index) => `  ${index + 1}. Git directory: ${target.gitDir}${target.workTree ? `; worktree: ${target.workTree}` : "; bare repository"}`));
 			};
 

@@ -422,6 +422,32 @@ test("tool-guard bypasses shell and file mutation checks while yolo mode is enab
 	assert.deepEqual(runtime.entries, []);
 });
 
+test("/chill toggles Bash approval and resumes after YOLO is turned off", async (t) => {
+	const scope = isolate(t);
+	process.env.PI_CODING_AGENT_DIR = scope.temporaryDirectory();
+	const runtime = createRuntime(scope, toolGuard as any);
+	const ctx = Object.assign(runtime.ctx, { cwd: scope.temporaryDirectory(), hasUI: false });
+	const toolCall = runtime.handlers.get("tool_call")![0];
+	const check = (command: string) => toolCall({ toolName: "bash", input: { command } }, ctx);
+	const toggleChill = () => runtime.commands.get("chill").handler("", ctx);
+
+	assert.equal((await check("some-project-tool check"))?.block, true);
+	await toggleChill();
+	assert.equal(runtime.statuses.at(-1)?.value, "Guard: Chill");
+	assert.equal(await check("some-project-tool check"), undefined);
+	assert.equal((await check("rm output.txt"))?.block, true);
+
+	await runtime.toggle();
+	assert.equal(await check("rm output.txt"), undefined);
+	await runtime.toggle();
+	assert.equal((await check("rm output.txt"))?.block, true);
+	assert.equal(await check("some-project-tool check"), undefined);
+
+	await toggleChill();
+	assert.equal(runtime.statuses.at(-1)?.value, undefined);
+	assert.equal((await check("some-project-tool check"))?.block, true);
+});
+
 test("delegated shell authorization uses the same deny and allow rules as ordinary calls", async (t) => {
 	const scope = isolate(t);
 	process.env.PI_CODING_AGENT_DIR = scope.temporaryDirectory();

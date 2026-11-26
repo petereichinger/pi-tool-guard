@@ -22,6 +22,7 @@ export async function confirmShell(
 	reloadConfig?: () => Promise<LoadedConfigState>,
 	isBypassed: () => boolean = () => false,
 	gitOptions?: { sessionTargets: GitTarget[]; sessionDenyTargets?: GitTarget[]; saveTarget: (scope: BashRuleScope, target: GitTarget) => Promise<void> },
+	isRiskyOnly: () => boolean = () => false,
 ) {
 	let activeConfig = config;
 	const shellLabel = shell === "powershell" ? "PowerShell" : "Bash";
@@ -56,7 +57,7 @@ export async function confirmShell(
 		let promptStage: "action" | "save" = "action";
 		while (true) {
 			if (isBypassed()) return undefined;
-			const evaluation = evaluateBashAnalysis(analysis, allowedOnceIndexes, bashAllowRules, bashDenyRules, activeConfig);
+			const evaluation = evaluateBashAnalysis(analysis, allowedOnceIndexes, bashAllowRules, bashDenyRules, activeConfig, shell === "bash" && isRiskyOnly());
 		if (evaluation.denied) {
 			return {
 				block: true,
@@ -114,6 +115,14 @@ export async function confirmShell(
 		promptStage = "action";
 		if (!decision || decision.type === "block") return { block: true, reason: "Blocked by user" } as const;
 		if (decision.type === "allow-once") return undefined;
+		if (decision.type === "allow-session") {
+			for (const pending of evaluation.pendingDangerous) {
+				addExactRule(pending.command, bashAllowRules, "session", "allow");
+			}
+			onSessionRulesChanged();
+			ctx.ui.notify(`Added exact ${shellLabel} session allow rules for all pending commands.`, "info");
+			continue;
+		}
 
 		if (decision.mode === "exact") {
 			if (decision.scope === "session") {

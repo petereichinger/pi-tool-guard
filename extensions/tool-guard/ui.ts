@@ -1,6 +1,4 @@
 import { dirname, resolve } from "node:path";
-import { notifyGuardPrompt } from "./desktop-notify.ts";
-import { GuardSelectionDialog } from "./selection-dialog.ts";
 import { canonicalizeForPolicy, isInside, stripAtPrefix } from "./path-policy.ts";
 import { formatDisplayedBashCommand } from "./rule-utils.ts";
 import type {
@@ -24,19 +22,8 @@ function themed(ctx: any, color: string, text: string, bold = false): string {
 	return theme.fg(color, content);
 }
 
-async function selectAction<T>(ctx: any, getTitle: () => string, choices: DialogChoice<T>[]): Promise<T | undefined> {
-	const labels = choices.map((choice) => choice.label);
-	let selected: string | undefined;
-	if (ctx.mode === "tui" && ctx.ui.theme && ctx.ui.custom) {
-		selected = await ctx.ui.custom((tui: any, theme: any, _keybindings: any, done: (value: string | undefined) => void) =>
-			new GuardSelectionDialog(getTitle, labels, theme, done, () => done(undefined), () => tui.requestRender()),
-		);
-	} else {
-		const displayed = labels.map((label) => themed(ctx, "accent", label));
-		const displayedSelection = await ctx.ui.select(getTitle(), displayed);
-		const selectedIndex = displayed.indexOf(displayedSelection ?? "");
-		selected = selectedIndex >= 0 ? labels[selectedIndex] : displayedSelection;
-	}
+async function selectAction<T>(ctx: any, title: string, choices: DialogChoice<T>[]): Promise<T | undefined> {
+	const selected = await ctx.ui.select(title, choices.map((choice) => choice.label), { blockedKind: "permission" });
 	return choices.find((choice) => choice.label === selected)?.value;
 }
 
@@ -50,21 +37,16 @@ export async function selectGitTargetDecision(
 	const title = `Allow Git target?\n\nCommand: ${command}\n\n${target
 		? `Git directory: ${target.gitDir}\nWorktree: ${target.workTree ?? "(bare repository)"}`
 		: `Unknown target: ${error ?? "cannot resolve Git target"}`}\n\nThis approves the target only, not the command.`;
-	const notification = notifyGuardPrompt(title);
-	try {
-		const action = await selectAction(ctx, () => title, [
-			{ label: "Allow once", value: "once" },
-			{ label: "Deny", value: "deny" },
-			...(target ? [{ label: "Save Git target allow…", value: "save" }] : []),
-		]);
-		if (action === "once") return { type: "allow-once" };
-		if (action !== "save") return { type: "block" };
-		const scopes: BashRuleScope[] = ["session", "directory", ...(config.repoLocation ? ["repo" as const] : []), "global"];
-		const scope = await ctx.ui.select(`Save Git target allow scope\n\nCommand: ${command}`, scopes);
-		return scopes.includes(scope) ? { type: "save", scope } : undefined;
-	} finally {
-		notification.dismiss();
-	}
+	const action = await selectAction(ctx, title, [
+		{ label: "Allow once", value: "once" },
+		{ label: "Deny", value: "deny" },
+		...(target ? [{ label: "Save Git target allow…", value: "save" }] : []),
+	]);
+	if (action === "once") return { type: "allow-once" };
+	if (action !== "save") return { type: "block" };
+	const scopes: BashRuleScope[] = ["session", "directory", ...(config.repoLocation ? ["repo" as const] : []), "global"];
+	const scope = await ctx.ui.select(`Save Git target allow scope\n\nCommand: ${command}`, scopes);
+	return scopes.includes(scope) ? { type: "save", scope } : undefined;
 }
 
 export async function editRegexRule(
@@ -85,7 +67,7 @@ async function selectFileMutationDecisionDialog(
 ): Promise<FileMutationDecision | undefined> {
 	const actionChoice = await selectAction(
 		ctx,
-		() => `${themed(ctx, "warning", "Allow write?", true)}\n\n${themed(ctx, "mdCode", targetReal)}`,
+		`Allow write?\n\n${themed(ctx, "mdCode", targetReal)}`,
 		actionChoices,
 	);
 	if (!actionChoice || actionChoice.type !== "save") return actionChoice;
@@ -108,7 +90,6 @@ export async function confirmFileMutation(
 ) {
 	if (!ctx.hasUI) return { block: true, reason: `Write/edit outside CWD blocked: ${targetReal}` } as const;
 
-	const notification = notifyGuardPrompt(`Write permission needed:\n${targetReal}`);
 	const actionChoices: DialogChoice<FileMutationDecision>[] = [
 		{ label: "Allow once", value: { type: "allow-once" } },
 		{ label: "Deny", value: { type: "block" } },
@@ -116,8 +97,7 @@ export async function confirmFileMutation(
 	];
 	const scopeChoices: BashRuleScope[] = ["session", "directory", ...(config.repoLocation ? (["repo"] as const) : []), "global"];
 
-	const decision = await selectFileMutationDecisionDialog(ctx, targetReal, actionChoices, scopeChoices)
-		.finally(() => notification.dismiss());
+	const decision = await selectFileMutationDecisionDialog(ctx, targetReal, actionChoices, scopeChoices);
 
 	if (!decision || decision.type === "block") return { block: true, reason: "Blocked by user" } as const;
 	if (decision.type === "allow-once") return undefined;
@@ -158,63 +138,49 @@ export async function selectBashDecision(
 	const actionChoices: DialogChoice<BashDialogDecision>[] = [
 		{ label: "Allow once", value: { type: "allow-once" } },
 		{ label: "Deny", value: { type: "block" } },
+		{
+			label: evaluation.pendingDangerous.length > 1
+				? "Allow all pending for session (exact commands)"
+				: "Allow for session (exact command)",
+			value: { type: "allow-session" },
+		},
 		{ label: "Save allow rule…", value: { type: "save", scope: "session", mode: "exact" } },
 	];
 	const scopeChoices: BashRuleScope[] = ["session", "directory", ...(config.repoLocation ? (["repo"] as const) : []), "global"];
-	const promptedCommand = evaluation.commands.find((item) => item.index === targetIndex);
-	const notification = notifyGuardPrompt(`${shellLabel} permission needed:\n${promptedCommand ? formatDisplayedBashCommand(promptedCommand) : "dangerous command"}`);
 
-	try {
-		return await selectBashDecisionDialog(ctx, evaluation, analysis, targetIndex, actionChoices, scopeChoices, initialStage, shellLabel);
-	} finally {
-		notification.dismiss();
-	}
-}
-
-async function selectBashDecisionDialog(
-	ctx: any,
-	evaluation: BashAnalysisEvaluation,
-	analysis: BashAnalysis,
-	targetIndex: number,
-	actionChoices: DialogChoice<BashDialogDecision>[],
-	scopeChoices: BashRuleScope[],
-	initialStage: "action" | "save",
-	shellLabel: string,
-): Promise<BashDialogDecision | undefined> {
 	const shellName = shellLabel.toLowerCase();
-	const getTitle = () => {
-		const commandLines = evaluation.commands.length === 0
-			? [themed(ctx, "muted", " No executable commands detected")]
-			: evaluation.commands.map((item) => {
-				const approved = item.harmless || item.allowedOnce || item.ruleDecision?.type === "allow";
-				const active = item.index === targetIndex;
-				const marker = active ? (approved ? "→ " : "→ 󰹆") : approved ? "  " : "  󰹆";
-				const stateColor = approved ? "success" : active ? "warning" : "muted";
-				return `${themed(ctx, stateColor, marker)} ${themed(ctx, "mdCode", formatDisplayedBashCommand(item), active)}`;
-			});
-		const parserLines = analysis.parserAvailable || !analysis.error
-			? []
-			: [themed(ctx, "error", `Parser error: ${analysis.error}`)];
-		const heading = initialStage === "save"
-			? `Save allow rule for ${shellName} command`
-			: `Allow ${shellName} command?`;
-		return [
-			themed(ctx, initialStage === "save" ? "accent" : "warning", heading, true),
-			"",
-			...commandLines,
-			...parserLines,
-		].join("\n");
-	};
-
 	let action: BashDialogDecision | undefined;
 	if (initialStage === "save") {
 		action = { type: "save", scope: "session", mode: "exact" };
 	} else {
-		action = await selectAction(ctx, getTitle, actionChoices);
+		const pendingIndexes = new Set(evaluation.pendingDangerous.map((item) => item.index));
+		const commandLines = evaluation.commands.length === 0
+			? [themed(ctx, "muted", " No executable commands detected")]
+			: evaluation.commands.map((item) => {
+				const approved = !pendingIndexes.has(item.index) && item.ruleDecision?.type !== "deny";
+				const active = item.index === targetIndex;
+				const marker = active ? (approved ? "→ " : "→ 󰹆") : approved ? "  " : "  󰹆";
+				const stateColor = approved ? "success" : active ? "warning" : "muted";
+				const remembered = pendingIndexes.has(item.index)
+					? ` ${themed(ctx, "muted", "[remember for session]")}` : "";
+				return `${themed(ctx, stateColor, marker)} ${themed(ctx, "mdCode", formatDisplayedBashCommand(item), active)}${remembered}`;
+			});
+		const parserLines = analysis.parserAvailable || !analysis.error
+			? []
+			: [themed(ctx, "error", `Parser error: ${analysis.error}`)];
+		const title = [
+			`Allow ${shellName} command?`,
+			"",
+			...commandLines,
+			"",
+			"Session approval remembers only marked commands (exact match).",
+			...parserLines,
+		].join("\n");
+		action = await selectAction(ctx, title, actionChoices);
 	}
 
 	if (!action || action.type === "block") return { type: "block" };
-	if (action.type === "allow-once") return { type: "allow-once" };
+	if (action.type === "allow-once" || action.type === "allow-session") return action;
 
 	const targetCommand = evaluation.commands.find((item) => item.index === targetIndex);
 	const commandContext = targetCommand ? formatDisplayedBashCommand(targetCommand) : "dangerous command";

@@ -1,21 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { GuardSelectionDialog } from "../extensions/tool-guard/selection-dialog.ts";
 import { editRegexRule, selectBashDecision } from "../extensions/tool-guard/ui.ts";
 
-test("permission prompt entries use one theme color", async () => {
-	let request: { title: string; options: string[] } | undefined;
+test("interactive permissions use Pi's native selector with permission status", async () => {
+	let request: { title: string; options: string[]; status: unknown } | undefined;
 	const theme = {
 		fg: (color: string, text: string) => `<${color}>${text}</${color}>`,
 		bold: (text: string) => `<bold>${text}</bold>`,
 	};
 	const ctx = {
+		mode: "tui",
 		ui: {
 			theme,
-			select: async (title: string, options: string[]) => {
-				request = { title, options };
+			select: async (title: string, options: string[], status: unknown) => {
+				request = { title, options, status };
 				return options[1];
 			},
+			custom: async () => { throw new Error("custom UI should not be used"); },
 		},
 	};
 	const evaluatedCommand = {
@@ -36,37 +37,34 @@ test("permission prompt entries use one theme color", async () => {
 	);
 
 	assert.deepEqual(decision, { type: "block" });
-	assert.match(request!.title, /<warning><bold>Allow bash command\?<\/bold><\/warning>/);
+	assert.match(request!.title, /^Allow bash command\?\n/);
 	assert.match(request!.title, /<mdCode><bold>npm install foo<\/bold><\/mdCode>/);
-	assert.deepEqual(request!.options, [
-		"<accent>Allow once</accent>",
-		"<accent>Deny</accent>",
-		"<accent>Save allow rule…</accent>",
-	]);
+	assert.deepEqual(request!.options, ["Allow once", "Deny", "Allow for session (exact command)", "Save allow rule…"]);
+	assert.deepEqual(request!.status, { blockedKind: "permission" });
 });
 
-test("interactive permission prompt renders only the selected entry in bold", () => {
-	const theme = {
-		fg: (_color: string, text: string) => `\x1b[35m${text}\x1b[39m`,
-		bold: (text: string) => `\x1b[1m${text}\x1b[22m`,
-	};
-	const dialog = new GuardSelectionDialog(
-		() => "Title",
-		["Allow once", "Deny", "Save allow rule…"],
-		theme as any,
-		() => {},
-		() => {},
-		() => {},
+test("session approval marks and remembers all pending commands only", async () => {
+	const commands = ["pwd", "npm install foo", "npm test", "already allowed"].map((command, index) => ({
+		command, index, name: command.split(" ")[0]!, harmless: index === 0,
+		reason: "test", allowedOnce: index === 3,
+	}));
+	let title = "";
+	let calls = 0;
+	const decision = await selectBashDecision(
+		{ ui: { select: async (value: string, options: string[]) => {
+			title = value;
+			calls++;
+			assert.ok(options.includes("Allow all pending for session (exact commands)"));
+			return "Allow all pending for session (exact commands)";
+		} } },
+		{ commands, pendingDangerous: commands.slice(1, 3) },
+		{ parserAvailable: true, commands }, 1, {} as any,
 	);
-
-	let rendered = dialog.render(120).join("\n");
-	assert.match(rendered, /\x1b\[35m\x1b\[1mAllow once\x1b\[22m\x1b\[39m/);
-	assert.doesNotMatch(rendered, /\x1b\[1mDeny/);
-
-	dialog.handleInput("j");
-	rendered = dialog.render(120).join("\n");
-	assert.match(rendered, /\x1b\[35m\x1b\[1mDeny\x1b\[22m\x1b\[39m/);
-	assert.doesNotMatch(rendered, /\x1b\[1mAllow once/);
+	assert.deepEqual(decision, { type: "allow-session" });
+	assert.equal(calls, 1);
+	assert.match(title, /npm install foo \[remember for session\]/);
+	assert.match(title, /npm test \[remember for session\]/);
+	assert.doesNotMatch(title, /pwd \[remember|already allowed \[remember/);
 });
 
 for (const mode of ["tui", "rpc"] as const) {

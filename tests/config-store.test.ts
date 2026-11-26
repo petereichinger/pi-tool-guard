@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-const root = await mkdtemp(join(tmpdir(), "pi-tool-guard-config-"));
+const root = await realpath(await mkdtemp(join(tmpdir(), "pi-tool-guard-config-")));
 const agentDir = join(root, "agent");
 const repository = join(root, "project");
 const cwd = join(repository, "packages", "api");

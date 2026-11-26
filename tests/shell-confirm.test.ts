@@ -74,6 +74,50 @@ test("queued permission requests recheck rules saved by an earlier agent", async
 	assert.equal(allowRules.length, 1);
 });
 
+for (const shell of ["bash", "powershell"] as const) {
+	test(`${shell} first-screen session approval saves exact pending commands`, async () => {
+		const allowRules: BashRule[] = [];
+		let prompts = 0;
+		let changes = 0;
+		const command = shell === "bash" ? "pwd; npm install foo; npm test" : "Get-Item foo; Get-Item bar";
+		const ctx = {
+			cwd: process.cwd(), hasUI: true,
+			ui: {
+				select: async (_title: string, options: string[]) => {
+					prompts++;
+					return options.find((option) => option.startsWith("Allow") && option.includes("for session"));
+				},
+				notify: () => {},
+			},
+		};
+		assert.equal(await confirmShell(ctx, shell, command, allowRules, [], config, () => changes++), undefined);
+		assert.equal(prompts, 1);
+		assert.equal(changes, 1);
+		const expected = shell === "bash" ? ["npm install foo", "npm test"] : [command];
+		assert.equal(allowRules.length, expected.length);
+		for (const [index, rule] of allowRules.entries()) {
+			assert.equal(rule.scope, "session");
+			assert.equal(rule.list, "allow");
+			assert.ok(rule.regex.test(expected[index]!));
+			assert.equal(rule.regex.test(`${expected[index]} extra`), false);
+		}
+		assert.equal(await confirmShell(ctx, shell, command, allowRules, [], config), undefined);
+		assert.equal(prompts, 1);
+	});
+}
+
+test("allow once does not remember pending commands", async () => {
+	const rules: BashRule[] = [];
+	let changes = 0;
+	const result = await confirmShell({
+		cwd: process.cwd(), hasUI: true,
+		ui: { select: async () => "Allow once", notify: () => {} },
+	}, "bash", "npm install foo; npm test", rules, [], config, () => changes++);
+	assert.equal(result, undefined);
+	assert.deepEqual(rules, []);
+	assert.equal(changes, 0);
+});
+
 test("a permission request reloads persistent rules before prompting", async () => {
 	const refreshedConfig = {
 		allowRules: [{ source: "^Get-Item$", regex: /^Get-Item$/, scope: "global", list: "allow" }],

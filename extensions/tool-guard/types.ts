@@ -84,6 +84,7 @@ export type BashCommandRisk = {
 	git?: { target?: GitTarget; error?: string };
 	name: string;
 	harmless: boolean;
+	unfamiliar?: true;
 	reason: string;
 	splitter?: string;
 };
@@ -112,6 +113,7 @@ export type BashSaveMode = "exact" | "regex";
 
 export type BashDialogDecision =
 	| { type: "allow-once" }
+	| { type: "allow-session" }
 	| { type: "block" }
 	| { type: "save"; scope: BashRuleScope; mode: BashSaveMode };
 

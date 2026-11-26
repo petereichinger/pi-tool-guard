@@ -22,6 +22,7 @@ export function evaluateBashAnalysis(
 	sessionAllowRules: BashRule[],
 	sessionDenyRules: BashRule[],
 	config: LoadedConfigState,
+	riskyOnly = false,
 ): BashAnalysisEvaluation {
 	const commands = analysis.commands.map((item, index) => ({
 		...item,
@@ -31,7 +32,8 @@ export function evaluateBashAnalysis(
 	}));
 	const denied = commands.find((item) => item.ruleDecision?.type === "deny");
 	const pendingDangerous = commands.filter(
-		(item) => !item.harmless && !item.allowedOnce && item.ruleDecision?.type !== "allow" && item.ruleDecision?.type !== "deny",
+		(item) => !item.harmless && !(riskyOnly && analysis.parserAvailable && item.unfamiliar) &&
+			!item.allowedOnce && item.ruleDecision === undefined,
 	);
 	return { commands, denied, pendingDangerous };
 }

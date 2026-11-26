@@ -7,30 +7,18 @@ import { addPersistentGitTarget, canonicalizeGitTarget, addPersistentWriteDirect
 import { canonicalizeForPolicy, isInside, realpathOrResolve, stripAtPrefix } from "./path-policy.ts";
 import { createPermissionRequestRunner } from "./permission-queue.ts";
 import { persistedSessionRules, loadSessionRules } from "./session-rules.ts";
-import { setupTerminalFocusTracking } from "./terminal-focus.ts";
 import { confirmFileMutation } from "./ui.ts";
 import type { BashRule, BashRuleScope, GitTarget, PersistentBashRuleScope } from "./types.ts";
 import { registerYoloMode } from "./yolo-mode.ts";
 
 const POLICY_PROMPT =
-	"\n\nPermission policy active: read/list/search tools are allowed; write/edit targets inside the current working directory are allowed; write/edit targets outside the current working directory require user confirmation unless they are under a scoped write-directory allow rule; agent bash and PowerShell tool calls are guarded. Bash calls are parsed with tree-sitter-bash and classified command-by-command; PowerShell calls conservatively require approval as a complete script. Command allow/deny rules apply to each parsed Bash sub-command or complete PowerShell script. The current working directory repository target is automatically allowed unless explicitly denied by a Git target rule. Other Git commands first require approval of their canonical Git metadata directory and worktree, including harmless Git commands. Explicit Git target denies override target approvals. Target approval does not approve an operation: ordinary command rules and prompts then apply to the normalized Git command. Unknown Git targets require one-time approval and cannot be saved or normalized. Deny rules match both raw and normalized commands and override all approvals. Other fully harmless Bash lines are allowed automatically unless a deny rule matches. Potentially harmful commands require approval unless they match a session, directory, repo, or global allow regex. Matching deny regexes override allows and block the shell tool call.";
+	"\n\nPermission policy active: read/list/search tools are allowed; write/edit targets inside the current working directory are allowed; write/edit targets outside the current working directory require user confirmation unless they are under a scoped write-directory allow rule; agent bash and PowerShell tool calls are guarded. Bash calls are parsed with tree-sitter-bash and classified command-by-command; PowerShell calls conservatively require approval as a complete script. Command allow/deny rules apply to each parsed Bash sub-command or complete PowerShell script. The current working directory repository target is automatically allowed unless explicitly denied by a Git target rule. Other Git commands first require approval of their canonical Git metadata directory and worktree, including harmless Git commands. Explicit Git target denies override target approvals. Target approval does not approve an operation: ordinary command rules and prompts then apply to the normalized Git command. Unknown Git targets require one-time approval and cannot be saved or normalized. Deny rules match both raw and normalized commands and override all approvals. Other fully harmless Bash lines are allowed automatically unless a deny rule matches. Matching deny regexes override allows and block the shell tool call.";
+const STRICT_PROMPT =
+	" Potentially harmful or unclassified commands require approval unless they match a session, directory, repo, or global allow regex.";
+const RISKY_ONLY_PROMPT =
+	"\n\nTool Guard risky-only mode is active: statically analyzed Bash commands with no read-only or risk classification may run without approval. Recognized risks, unresolved Bash, and PowerShell still require approval unless explicitly allowed. Deny rules, Git target checks, and write/edit path checks still apply. This mode does not confine shell commands.";
 const YOLO_PROMPT =
 	"\n\nYOLO mode is active: tool-guard allows all shell and file mutation tool calls without confirmation.";
-
-export function registerHerdrPromptBridge(pi: ExtensionAPI) {
-	// Herdr's pi integration owns agent-state reporting and listens on pi's
-	// shared event bus. Bridge pi's native prompt lifecycle so an active guard
-	// dialog supersedes the agent's normal "working" state.
-	pi.on("ui_prompt_start", (event) => {
-		pi.events.emit("herdr:blocked", {
-			active: true,
-			label: event.title || "Waiting for tool-guard approval",
-		});
-	});
-	pi.on("ui_prompt_end", () => {
-		pi.events.emit("herdr:blocked", { active: false });
-	});
-}
 
 export default function toolGuard(pi: ExtensionAPI) {
 	const bashAllowRules: BashRule[] = [];
@@ -41,6 +29,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 	let sessionRuleErrors: string[] = [];
 	const runPermissionRequest = createPermissionRequestRunner();
 	const yoloMode = registerYoloMode(pi);
+	let guardMode: "strict" | "risky-only" = "strict";
 	const reloadConfigs = async (ctx: any) => {
 		invalidateConfigCache();
 		return loadConfigs(ctx);
@@ -77,10 +66,22 @@ export default function toolGuard(pi: ExtensionAPI) {
 		getSessionRuleErrors: () => sessionRuleErrors,
 	});
 
-	registerHerdrPromptBridge(pi);
-
+	pi.registerCommand("guard-mode", {
+		description: "Show or change the shell approval mode: strict or risky-only",
+		handler: async (args, ctx) => {
+			const mode = args.trim();
+			if (mode === "strict" || mode === "risky-only") guardMode = mode;
+			else if (mode) {
+				ctx.ui.notify("Usage: /guard-mode [strict|risky-only]", "warning");
+				return;
+			}
+			ctx.ui.setStatus("tool-guard-mode", guardMode === "risky-only" ? "Guard: risky-only" : undefined);
+			ctx.ui.notify(`Tool Guard mode: ${guardMode}${yoloMode.isEnabled() ? " (/yolo is active and bypasses checks)" : ""}`, "info");
+		},
+	});
 	pi.on("session_start", async (_event, ctx) => {
-		setupTerminalFocusTracking(ctx);
+		guardMode = "strict";
+		if (ctx.hasUI) ctx.ui.setStatus("tool-guard-mode", undefined);
 		const session = loadSessionRules(ctx);
 		const writeAllowDirectoryRules = await Promise.all(
 			session.writeAllowDirectories.map((path) => canonicalizeForPolicy(resolve(ctx.cwd, stripAtPrefix(path)))),
@@ -95,7 +96,8 @@ export default function toolGuard(pi: ExtensionAPI) {
 	});
 
 	pi.on("before_agent_start", async (event) => ({
-		systemPrompt: event.systemPrompt + POLICY_PROMPT + (yoloMode.isEnabled() ? YOLO_PROMPT : ""),
+		systemPrompt: event.systemPrompt + POLICY_PROMPT +
+			(yoloMode.isEnabled() ? YOLO_PROMPT : guardMode === "risky-only" ? RISKY_ONLY_PROMPT : STRICT_PROMPT),
 	}));
 
 	const authorizeShell = async (ctx: ExtensionContext, shell: "bash" | "powershell", command: string) => {
@@ -127,6 +129,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 					}
 				},
 			},
+			() => guardMode === "risky-only",
 		);
 	};
 

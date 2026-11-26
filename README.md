@@ -11,19 +11,17 @@ A small [pi](https://pi.dev) extension that adds a tool guard. **pi 0.84.4 or ne
 - Agent `powershell` tool calls are also guarded. Until a PowerShell parser is bundled, each complete non-empty PowerShell script is conservatively treated as potentially harmful and requires approval unless a command rule allows it.
 - Direct commands submitted by `pi-delegate-workers` use the same Bash and PowerShell rules. The guard checks them before they are queued, so background processes never open a permission dialog.
 - User-entered `!` / `!!` bash commands are not intercepted by this extension.
+- `/guard-mode risky-only` reduces Bash prompts without bypassing deny rules, Git target checks, or write/edit path checks.
 - `/yolo` temporarily toggles all tool-guard checks off. While enabled, the Working indicator shows a dancing Kirby animation beside `Vibing...`.
 - Agent Bash and PowerShell tool calls can be allowed or denied with regex rules at four levels: global config, repo config, directory config, and current session.
 - Write confirmations can allow the current operation once or add a scoped write-directory rule for the target file's folder or a custom path.
-- Guard prompts send a best-effort desktop notification when the pi terminal is not focused. It includes at most the first two command lines and is dismissed when a decision is made (where supported by the desktop notification service). On Linux, clicking it focuses the relevant terminal window; kitty, Ghostty, WezTerm, and tmux sessions also attempt to select the exact tab or pane.
 - Interactive and RPC modes use the same standard dialog flow (`select` / `input` / `editor`), so permission requests behave consistently and RPC clients can proxy or answer them.
 - Concurrent permission requests are handled one at a time and recheck current rules when their turn begins, so a rule saved for one agent can automatically satisfy another agent's queued request.
-- When running in a [Herdr](https://herdr.dev) pane, Tool Guard bridges pi's native `ui_prompt_start` / `ui_prompt_end` lifecycle to the Herdr pi integration, which reports active guard dialogs as waiting for input. Tool Guard does not invoke `herdr pane report-agent` or maintain a separate Herdr state source. Herdr remains optional.
+- In terminals that support OSC 7501, such as [Herdr Desktop](https://herdr.dev), pi reports active guard dialogs as waiting for input. All approval screens use pi's built-in dialogs. Status reporting requires pi 1.1.0 or newer. No Herdr extension is required.
 
 > This is a convenience guard, not a security sandbox. Pi extensions run with your full user permissions. For hard isolation, use OS permissions, containers, VMs, or sandboxing.
 
 ## Install
-
-This package requires pi 0.84.4 or newer because it relies on pi's native UI prompt lifecycle.
 
 After this repo is pushed to GitHub:
 
@@ -46,6 +44,16 @@ pi -e /path/to/pi-tool-guard
 This extension depends on `tree-sitter` and `tree-sitter-bash`. In plain Node.js, normal package resolution is usually enough. In pi's compiled runtime, bare package resolution for extension dependencies can fail even when the packages are installed. The extension therefore falls back to direct `node_modules` entry paths for those parser packages.
 
 ## Commands
+
+### Shell approval mode
+
+```text
+/guard-mode [strict|risky-only]
+```
+
+Run `/guard-mode` to show the current mode. `strict` is the default. In `risky-only`, unfamiliar Bash commands can run without approval if the guard can analyze their syntax and no risk rule matches. It still asks about recognized risks (for example, `rm`, file-writing redirects, and mutating Git commands), unresolved Bash, and non-empty PowerShell scripts unless an allow rule applies. Deny rules, Git target checks, and outside-CWD write/edit checks still apply. An unfamiliar command or project script can still write outside the workspace or perform other destructive work. This mode is **not** a sandbox.
+
+The mode is local to this extension runtime and resets to `strict` when a session starts or the extension reloads. Direct delegated shell calls authorized by this runtime use its mode; separate worker runtimes do not inherit it. `/yolo` still bypasses all checks while active, regardless of the selected mode.
 
 ### YOLO mode
 
@@ -217,8 +225,9 @@ Known read-only Bash commands such as `ls`, `cat`, `grep`, `rg`, safe `fd`, safe
 
 When a potentially harmful agent Bash or PowerShell tool call is requested, interactive and RPC modes use the same sequential `select` dialogs and a prefilled `editor` for regex rules. PowerShell scripts are currently evaluated as one conservative, potentially harmful command; no PowerShell syntax is assumed harmless. The prompt shows each analyzed command part, including any parser error. Each rule-saving request repeats the current sub-command so it remains visible as one dialog replaces the next. Rule saving happens per dangerous parsed sub-command: if some dangerous parts are already allowed by rules, only the remaining dangerous parts are prompted for. For each prompted sub-command, the dialog uses a two-stage flow:
 
-- Stage 1: `Allow once`, `Deny`, or `Save allow rule`
+- Stage 1: `Allow once`, `Deny`, `Allow for session (exact command)` (or `Allow all pending for session (exact commands)`), or `Save allow rule…`
 - `Allow once` approves the whole shell tool call once
+- Session approval approves the call and saves exact rules for only the marked pending commands. It does not save Git target approval.
 - `Save allow rule` switches into per-sub-command rule-saving mode, highlighting one dangerous sub-command at a time
 - In that mode you choose scope (`session`, `directory`, `repo`, or `global`) and exact-vs-regex for the highlighted sub-command, then continue to the next remaining dangerous sub-command
 - If you choose regex, it opens an editor showing the current sub-command and prefilled with an exact-match regex; the submitted regex is validated before it is saved

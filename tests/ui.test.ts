@@ -14,7 +14,7 @@ test("interactive permissions use Pi's native selector with permission status", 
 			theme,
 			select: async (title: string, options: string[], status: unknown) => {
 				request = { title, options, status };
-				return options[1];
+				return options[2];
 			},
 			custom: async () => { throw new Error("custom UI should not be used"); },
 		},
@@ -39,7 +39,7 @@ test("interactive permissions use Pi's native selector with permission status", 
 	assert.deepEqual(decision, { type: "block" });
 	assert.match(request!.title, /^Allow bash command\?\n/);
 	assert.match(request!.title, /<mdCode><bold>npm install foo<\/bold><\/mdCode>/);
-	assert.deepEqual(request!.options, ["Allow once", "Deny", "Allow for session (exact command)", "Save allow rule…"]);
+	assert.deepEqual(request!.options, ["Allow for session (exact command)", "Allow once", "Deny", "Save allow rule…"]);
 	assert.deepEqual(request!.status, { blockedKind: "permission" });
 });
 
@@ -156,7 +156,6 @@ for (const mode of ["tui", "rpc"] as const) {
 			{ parserAvailable: true, commands: [evaluatedCommand] },
 			0,
 			{ repoLocation: undefined } as any,
-			"action",
 			"PowerShell",
 		);
 

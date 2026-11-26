@@ -85,7 +85,7 @@ for (const shell of ["bash", "powershell"] as const) {
 			ui: {
 				select: async (_title: string, options: string[]) => {
 					prompts++;
-					return options.find((option) => option.startsWith("Allow") && option.includes("for session"));
+					return shell === "bash" ? "Allow all pending for session (exact commands)" : options[0];
 				},
 				notify: () => {},
 			},
@@ -105,6 +105,24 @@ for (const shell of ["bash", "powershell"] as const) {
 		assert.equal(prompts, 1);
 	});
 }
+
+test("default session approval remembers only the highlighted sub-command", async () => {
+	const rules: BashRule[] = [];
+	let prompts = 0;
+	const result = await confirmShell({
+		cwd: process.cwd(), hasUI: true,
+		ui: {
+			select: async (_title: string, options: string[]) => {
+				assert.deepEqual(options.slice(0, 2), ["Allow for session (exact command)", "Allow once"]);
+				return options[prompts++ === 0 ? 0 : 1];
+			},
+			notify: () => {},
+		},
+	}, "bash", "npm install foo; npm test", rules, [], config);
+	assert.equal(result, undefined);
+	assert.equal(prompts, 2);
+	assert.deepEqual(rules.map((rule) => rule.source), ["^npm install foo$"]);
+});
 
 test("allow once does not remember pending commands", async () => {
 	const rules: BashRule[] = [];

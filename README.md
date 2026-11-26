@@ -223,13 +223,13 @@ Agent bash tool calls are parsed with Tree-sitter, so compound lines such as `ls
 
 Known read-only Bash commands such as `ls`, `cat`, `grep`, `rg`, safe `fd`, safe `find`, safe `sed`, and read-only `git` subcommands are treated as harmless unless they write through shell redirection. A `cd` to the current working directory or one of its subdirectories is also harmless; native Linux paths, Windows drive paths, and Windows Git Bash/MSYS drive paths such as `/d/source/repo` are supported. Destinations outside that tree or containing unresolved shell expansion still require confirmation. Redirecting output to `/dev/null` (for example, `>/dev/null`, `2>/dev/null`, or `&>/dev/null`) remains harmless. `fd`/`fdfind` calls that use exec actions (`-x`/`--exec` or `-X`/`--exec-batch`) are treated as potentially harmful. Unknown commands and known mutating patterns are treated as potentially harmful.
 
-When a potentially harmful agent Bash or PowerShell tool call is requested, interactive and RPC modes use the same sequential `select` dialogs and a prefilled `editor` for regex rules. PowerShell scripts are currently evaluated as one conservative, potentially harmful command; no PowerShell syntax is assumed harmless. The prompt shows each analyzed command part, including any parser error. Each rule-saving request repeats the current sub-command so it remains visible as one dialog replaces the next. Rule saving happens per dangerous parsed sub-command: if some dangerous parts are already allowed by rules, only the remaining dangerous parts are prompted for. For each prompted sub-command, the dialog uses a two-stage flow:
+When a potentially harmful agent Bash or PowerShell tool call is requested, interactive and RPC modes use the same sequential `select` dialogs and a prefilled `editor` for regex rules. PowerShell scripts are currently evaluated as one conservative, potentially harmful command; no PowerShell syntax is assumed harmless. The prompt shows each analyzed command part, including any parser error. Each rule-saving request repeats the current sub-command so it remains visible as one dialog replaces the next. Rule saving happens per dangerous parsed sub-command: if some dangerous parts are already allowed by rules, only the remaining dangerous parts are prompted for. For each prompted sub-command, the dialog offers:
 
-- Stage 1: `Allow once`, `Deny`, `Allow for session (exact command)` (or `Allow all pending for session (exact commands)`), or `Save allow rule…`
-- `Allow once` approves the whole shell tool call once
-- Session approval approves the call and saves exact rules for only the marked pending commands. It does not save Git target approval.
-- `Save allow rule` switches into per-sub-command rule-saving mode, highlighting one dangerous sub-command at a time
-- In that mode you choose scope (`session`, `directory`, `repo`, or `global`) and exact-vs-regex for the highlighted sub-command, then continue to the next remaining dangerous sub-command
+- `Allow for session (exact command)` is selected first and saves an exact rule for the highlighted command without extra dialogs.
+- `Allow once` approves the whole tool call without saving a rule.
+- `Deny` blocks the call.
+- `Allow all pending for session (exact commands)` saves exact rules for all marked commands when more than one remains. Shell rules do not save Git target approval.
+- `Save allow rule…` lets you choose a scope (`session`, `directory`, `repo`, or `global`) and an exact or regex match for the highlighted command.
 - If you choose regex, it opens an editor showing the current sub-command and prefilled with an exact-match regex; the submitted regex is validated before it is saved
 
 ## Important caveats

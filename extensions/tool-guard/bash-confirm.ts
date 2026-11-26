@@ -54,7 +54,6 @@ export async function confirmShell(
 		const allowedOnceIndexes = new Set<number>();
 		const approvedGitIndexes = new Set<number>();
 		const approvedGitTargets: GitTarget[] = [];
-		let promptStage: "action" | "save" = "action";
 		while (true) {
 			if (isBypassed()) return undefined;
 			const evaluation = evaluateBashAnalysis(analysis, allowedOnceIndexes, bashAllowRules, bashDenyRules, activeConfig, shell === "bash" && isRiskyOnly());
@@ -109,10 +108,8 @@ export async function confirmShell(
 			analysis,
 			target.index,
 			activeConfig,
-			promptStage,
 			shellLabel,
 		);
-		promptStage = "action";
 		if (!decision || decision.type === "block") return { block: true, reason: "Blocked by user" } as const;
 		if (decision.type === "allow-once") return undefined;
 		if (decision.type === "allow-session") {
@@ -129,7 +126,6 @@ export async function confirmShell(
 				addExactRule(target.command, bashAllowRules, "session", "allow");
 				onSessionRulesChanged();
 				ctx.ui.notify(`Added exact ${shellLabel} allow rule for this command in this session.`, "info");
-				promptStage = "save";
 				continue;
 			}
 
@@ -137,7 +133,6 @@ export async function confirmShell(
 				await addPersistentRule(ctx, decision.scope, "allow", exactRuleSource(target.command));
 				activeConfig = await loadConfigs(ctx);
 				ctx.ui.notify(`Added exact ${shellLabel} allow rule for this command in ${decision.scope} scope.`, "info");
-				promptStage = "save";
 				continue;
 			} catch (error: any) {
 				ctx.ui.notify(`Could not save ${decision.scope} rule: ${error.message}`, "error");
@@ -167,7 +162,6 @@ export async function confirmShell(
 
 			regex.lastIndex = 0;
 			if (regex.test(target.command)) {
-				promptStage = "save";
 				continue;
 			}
 			return { block: true, reason: `Added regex /${source}/ does not match this sub-command: ${target.command}` } as const;

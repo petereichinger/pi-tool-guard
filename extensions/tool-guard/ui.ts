@@ -132,56 +132,46 @@ export async function selectBashDecision(
 	analysis: BashAnalysis,
 	targetIndex: number,
 	config: LoadedConfigState,
-	initialStage: "action" | "save" = "action",
 	shellLabel = "Bash",
 ): Promise<BashDialogDecision | undefined> {
-	const actionChoices: DialogChoice<BashDialogDecision>[] = [
-		{ label: "Allow once", value: { type: "allow-once" } },
-		{ label: "Deny", value: { type: "block" } },
-		{
-			label: evaluation.pendingDangerous.length > 1
-				? "Allow all pending for session (exact commands)"
-				: "Allow for session (exact command)",
-			value: { type: "allow-session" },
-		},
-		{ label: "Save allow rule…", value: { type: "save", scope: "session", mode: "exact" } },
-	];
-	const scopeChoices: BashRuleScope[] = ["session", "directory", ...(config.repoLocation ? (["repo"] as const) : []), "global"];
-
 	const shellName = shellLabel.toLowerCase();
-	let action: BashDialogDecision | undefined;
-	if (initialStage === "save") {
-		action = { type: "save", scope: "session", mode: "exact" };
-	} else {
-		const pendingIndexes = new Set(evaluation.pendingDangerous.map((item) => item.index));
-		const commandLines = evaluation.commands.length === 0
-			? [themed(ctx, "muted", " No executable commands detected")]
-			: evaluation.commands.map((item) => {
-				const approved = !pendingIndexes.has(item.index) && item.ruleDecision?.type !== "deny";
-				const active = item.index === targetIndex;
-				const marker = active ? (approved ? "→ " : "→ 󰹆") : approved ? "  " : "  󰹆";
-				const stateColor = approved ? "success" : active ? "warning" : "muted";
-				const remembered = pendingIndexes.has(item.index)
-					? ` ${themed(ctx, "muted", "[remember for session]")}` : "";
-				return `${themed(ctx, stateColor, marker)} ${themed(ctx, "mdCode", formatDisplayedBashCommand(item), active)}${remembered}`;
-			});
-		const parserLines = analysis.parserAvailable || !analysis.error
-			? []
-			: [themed(ctx, "error", `Parser error: ${analysis.error}`)];
-		const title = [
-			`Allow ${shellName} command?`,
-			"",
-			...commandLines,
-			"",
-			"Session approval remembers only marked commands (exact match).",
-			...parserLines,
-		].join("\n");
-		action = await selectAction(ctx, title, actionChoices);
-	}
+	const pendingIndexes = new Set(evaluation.pendingDangerous.map((item) => item.index));
+	const commandLines = evaluation.commands.length === 0
+		? [themed(ctx, "muted", " No executable commands detected")]
+		: evaluation.commands.map((item) => {
+			const approved = !pendingIndexes.has(item.index) && item.ruleDecision?.type !== "deny";
+			const active = item.index === targetIndex;
+			const marker = active ? (approved ? "→ " : "→ 󰹆") : approved ? "  " : "  󰹆";
+			const stateColor = approved ? "success" : active ? "warning" : "muted";
+			const remembered = pendingIndexes.has(item.index)
+				? ` ${themed(ctx, "muted", "[remember for session]")}` : "";
+			return `${themed(ctx, stateColor, marker)} ${themed(ctx, "mdCode", formatDisplayedBashCommand(item), active)}${remembered}`;
+		});
+	const parserLines = analysis.parserAvailable || !analysis.error
+		? []
+		: [themed(ctx, "error", `Parser error: ${analysis.error}`)];
+	const title = [
+		`Allow ${shellName} command?`,
+		"",
+		...commandLines,
+		"",
+		"Session approval saves the highlighted command. The batch option saves all marked commands.",
+		...parserLines,
+	].join("\n");
+	const action = await selectAction(ctx, title, [
+		{ label: "Allow for session (exact command)", value: "session" },
+		{ label: "Allow once", value: "once" },
+		{ label: "Deny", value: "deny" },
+		...(evaluation.pendingDangerous.length > 1
+			? [{ label: "Allow all pending for session (exact commands)", value: "all" }] : []),
+		{ label: "Save allow rule…", value: "custom" },
+	]);
+	if (action === "session") return { type: "save", scope: "session", mode: "exact" };
+	if (action === "once") return { type: "allow-once" };
+	if (action === "all") return { type: "allow-session" };
+	if (action !== "custom") return { type: "block" };
 
-	if (!action || action.type === "block") return { type: "block" };
-	if (action.type === "allow-once" || action.type === "allow-session") return action;
-
+	const scopeChoices: BashRuleScope[] = ["session", "directory", ...(config.repoLocation ? ["repo" as const] : []), "global"];
 	const targetCommand = evaluation.commands.find((item) => item.index === targetIndex);
 	const commandContext = targetCommand ? formatDisplayedBashCommand(targetCommand) : "dangerous command";
 	const scope = await ctx.ui.select(`Save ${shellName} allow rule scope\n\nCommand: ${commandContext}`, scopeChoices);

@@ -1,4 +1,5 @@
 import { fork, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import toolGuard from "../../extensions/tool-guard/main.ts";
@@ -34,7 +35,7 @@ toolGuard({
 	on(name: string, handler: any) {
 		if (name === "tool_call") guardToolCall = handler;
 	},
-	events: { emit: () => {} },
+	events: new EventEmitter(),
 	appendEntry: (...args: unknown[]) => entries.push(args),
 } as any);
 

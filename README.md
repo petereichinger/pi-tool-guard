@@ -9,6 +9,7 @@ A small [pi](https://pi.dev) extension that adds a tool guard. **pi 0.84.4 or ne
 - Harmless agent Bash commands are allowed automatically unless a deny rule matches. Git targets outside pi's current repository require approval; explicit Git target denies override all target approvals.
 - Potentially harmful Bash sub-commands require confirmation, with the dialog showing which parts are harmless, already allowed, or still need approval.
 - Agent `powershell` tool calls are also guarded. Until a PowerShell parser is bundled, each complete non-empty PowerShell script is conservatively treated as potentially harmful and requires approval unless a command rule allows it.
+- Direct commands submitted by `pi-delegate-workers` use the same Bash and PowerShell rules. The guard checks them before they are queued, so background processes never open a permission dialog.
 - User-entered `!` / `!!` bash commands are not intercepted by this extension.
 - `/yolo` temporarily toggles all tool-guard checks off. While enabled, the Working indicator shows a dancing Kirby animation beside `Vibing...`.
 - Agent Bash and PowerShell tool calls can be allowed or denied with regex rules at four levels: global config, repo config, directory config, and current session.

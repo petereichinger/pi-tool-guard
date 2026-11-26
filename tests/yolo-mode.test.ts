@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { fork, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -58,7 +59,7 @@ function createRuntime(scope: ReturnType<typeof isolate>, extension = registerYo
 		on(name: string, handler: (event: any, ctx: any) => Promise<any>) {
 			handlers.set(name, [...(handlers.get(name) ?? []), handler]);
 		},
-		events: { emit: () => {} },
+		events: new EventEmitter(),
 		appendEntry: (...args: unknown[]) => entries.push(args),
 	};
 	const ctx = {
@@ -78,7 +79,7 @@ function createRuntime(scope: ReturnType<typeof isolate>, extension = registerYo
 	};
 	scope.cleanup.push(() => lifecycle("session_shutdown"));
 	return {
-		mode, ctx, handlers, statuses, workingMessages, workingIndicators, notifications, entries,
+		mode, ctx, handlers, statuses, workingMessages, workingIndicators, notifications, entries, commands, events: pi.events,
 		start: (reason = "startup") => lifecycle("session_start", { reason }),
 		turn: () => lifecycle("turn_start"),
 		shutdown: () => lifecycle("session_shutdown"),
@@ -419,4 +420,28 @@ test("tool-guard bypasses shell and file mutation checks while yolo mode is enab
 		assert.equal(await toolCall(event, runtime.ctx), undefined);
 	}
 	assert.deepEqual(runtime.entries, []);
+});
+
+test("delegated shell authorization uses the same deny and allow rules as ordinary calls", async (t) => {
+	const scope = isolate(t);
+	process.env.PI_CODING_AGENT_DIR = scope.temporaryDirectory();
+	const runtime = createRuntime(scope, toolGuard as any);
+	const ctx = Object.assign(runtime.ctx, { cwd: scope.temporaryDirectory(), hasUI: false });
+	const authorize = (command: string) => {
+		let result: Promise<string | null> | undefined;
+		runtime.events.emit("tool-guard:authorize-shell:v1", {
+			ctx, command, shell: "powershell",
+			respond: (decision: Promise<string | null>) => { result = decision; },
+		});
+		assert.ok(result);
+		return result;
+	};
+	const command = "Write-Output 'delegated'";
+	assert.match((await authorize(command))!, /no UI is available/);
+	await runtime.commands.get("guard-allow-exact").handler(command, ctx);
+	assert.equal(await authorize(command), null);
+	await runtime.commands.get("guard-deny-exact").handler(command, ctx);
+	const result = await runtime.handlers.get("tool_call")![0]({ toolName: "powershell", input: { command } }, ctx);
+	assert.match(result.reason, /denied/);
+	assert.equal(await authorize(command), result.reason);
 });

@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { confirmShell } from "./bash-confirm.ts";
 import { registerGuardCommands } from "./commands.ts";
 import { WRITING_TOOLS, SESSION_RULES_ENTRY_TYPE } from "./constants.ts";
@@ -98,40 +98,57 @@ export default function toolGuard(pi: ExtensionAPI) {
 		systemPrompt: event.systemPrompt + POLICY_PROMPT + (yoloMode.isEnabled() ? YOLO_PROMPT : ""),
 	}));
 
-	pi.on("tool_call", async (event, ctx) => {
+	const authorizeShell = async (ctx: ExtensionContext, shell: "bash" | "powershell", command: string) => {
 		if (yoloMode.isEnabled()) return undefined;
-
-		if (event.toolName === "bash" || event.toolName === "powershell") {
-			const command = String((event.input as any).command ?? "");
-			const config = await reloadConfigs(ctx);
-			return confirmShell(
-				ctx,
-				event.toolName,
-				command,
-				bashAllowRules,
-				bashDenyRules,
-				config,
-				saveSessionRules,
-				runPermissionRequest,
-				() => reloadConfigs(ctx),
-				yoloMode.isEnabled,
-				{
-					sessionTargets: gitAllowTargets,
-					sessionDenyTargets: gitDenyTargets,
-					saveTarget: async (scope: BashRuleScope, target: GitTarget) => {
-						const canonical = canonicalizeGitTarget(target);
-						if (scope === "session") {
-							if (!gitAllowTargets.some((entry) => entry.gitDir === canonical.gitDir && entry.workTree === canonical.workTree)) {
-								gitAllowTargets.push(canonical);
-							}
-							saveSessionRules();
-						} else {
-							await addPersistentGitTarget(ctx, scope, canonical);
+		const config = await reloadConfigs(ctx);
+		return confirmShell(
+			ctx,
+			shell,
+			command,
+			bashAllowRules,
+			bashDenyRules,
+			config,
+			saveSessionRules,
+			runPermissionRequest,
+			() => reloadConfigs(ctx),
+			yoloMode.isEnabled,
+			{
+				sessionTargets: gitAllowTargets,
+				sessionDenyTargets: gitDenyTargets,
+				saveTarget: async (scope: BashRuleScope, target: GitTarget) => {
+					const canonical = canonicalizeGitTarget(target);
+					if (scope === "session") {
+						if (!gitAllowTargets.some((entry) => entry.gitDir === canonical.gitDir && entry.workTree === canonical.workTree)) {
+							gitAllowTargets.push(canonical);
 						}
-					},
+						saveSessionRules();
+					} else {
+						await addPersistentGitTarget(ctx, scope, canonical);
+					}
 				},
-			);
+			},
+		);
+	};
+
+	type AuthorizationRequest = {
+		ctx: ExtensionContext;
+		shell: "bash" | "powershell";
+		command: string;
+		respond: (decision: Promise<string | null>) => void;
+	};
+	pi.events.on("tool-guard:authorize-shell:v1", (data) => {
+		const request = data as Partial<AuthorizationRequest> | undefined;
+		if (!request?.ctx || (request.shell !== "bash" && request.shell !== "powershell") ||
+			typeof request.command !== "string" || typeof request.respond !== "function") return;
+		request.respond(authorizeShell(request.ctx, request.shell, request.command)
+			.then((decision) => decision?.block ? decision.reason : null));
+	});
+
+	pi.on("tool_call", async (event, ctx) => {
+		if (event.toolName === "bash" || event.toolName === "powershell") {
+			return authorizeShell(ctx, event.toolName, String((event.input as any).command ?? ""));
 		}
+		if (yoloMode.isEnabled()) return undefined;
 
 		if (!WRITING_TOOLS.has(event.toolName)) return undefined;
 

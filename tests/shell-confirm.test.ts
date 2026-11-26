@@ -136,6 +136,78 @@ test("allow once does not remember pending commands", async () => {
 	assert.equal(changes, 0);
 });
 
+test("argument editor saves a numeric and a path choice without broadening the rest of the command", async () => {
+	const rules: BashRule[] = [];
+	const script = [
+		[/^Allow bash command/, "Allow with variable arguments…"],
+		[/^Save Bash argument rule/, "Argument 2: 123  [Exact]"],
+		[/^Argument 2:/, "Any number"],
+		[/^Save Bash argument rule/, "Argument 4: docs/blabla.md  [Exact]"],
+		[/^Argument 4:/, "Path pattern…"],
+		[/^Save Bash argument rule/, "Save & allow"],
+	] as const;
+	let selected = 0;
+	let edits = 0;
+	let changes = 0;
+	const cwd = process.cwd();
+	const command = "review-tool --limit 123 -- docs/blabla.md";
+	const result = await confirmShell({
+		cwd, hasUI: true,
+		ui: {
+			select: async (title: string, options: string[]) => {
+				const [expectedTitle, choice] = script[selected++]!;
+				assert.match(title, expectedTitle);
+				assert.ok(options.includes(choice), `Missing ${choice} in ${options.join(", ")}`);
+				if (choice === "Save & allow") {
+					assert.ok(options.includes("Argument 2: 123  [Any number]"));
+					assert.ok(options.includes("Argument 4: docs/blabla.md  [docs/<anypath>.md]"));
+				}
+				return choice;
+			},
+			editor: async (title: string, prefill: string) => {
+				assert.match(title, /^Edit Bash path pattern\n\nOriginal: docs\/blabla\.md/);
+				assert.equal(prefill, edits++ === 0 ? "<anypath>" : "other/<anypath>.md");
+				return edits === 1 ? "other/<anypath>.md" : "docs/<anypath>.md";
+			},
+			notify: () => {},
+		},
+	}, "bash", command, rules, [], config, () => changes++);
+	assert.equal(result, undefined);
+	assert.equal(selected, script.length);
+	assert.equal(edits, 2);
+	assert.equal(changes, 1);
+	assert.equal(rules.length, 1);
+
+	const check = (next: string, denies: BashRule[] = []) => confirmShell({ cwd, hasUI: false }, "bash", next, rules, denies, config);
+	const match = "review-tool --limit 456 -- docs/subdir/topic.md";
+	assert.equal(await check(match), undefined);
+	for (const next of [
+		"review-tool --limit x -- docs/topic.md",
+		"review-tool --limit 456 -- docs/subdir/topic.txt",
+		"review-tool --limit 456 -- docs/../topic.md",
+		"review-tool --limit 456 -- docs/topic.md --extra",
+		"review-tool --limit 456 -- docs/topic.md > output",
+	]) assert.equal((await check(next))?.block, true, next);
+	const denied = await check(match, [{ source: "subdir", regex: /subdir/, scope: "session", list: "deny" }]);
+	assert.match(denied?.reason ?? "", /denied by/);
+});
+
+test("cancelling the argument editor returns to approval without saving a rule", async () => {
+	const rules: BashRule[] = [];
+	const responses = ["Allow with variable arguments…", "Cancel", "Deny"];
+	const result = await confirmShell({
+		cwd: process.cwd(), hasUI: true,
+		ui: { select: async (_title: string, options: string[]) => {
+			const response = responses.shift()!;
+			assert.ok(options.includes(response));
+			return response;
+		} },
+	}, "bash", "gh run view 123", rules, [], config);
+	assert.equal(result?.block, true);
+	assert.deepEqual(responses, []);
+	assert.deepEqual(rules, []);
+});
+
 test("a permission request reloads persistent rules before prompting", async () => {
 	const refreshedConfig = {
 		allowRules: [{ source: "^Get-Item$", regex: /^Get-Item$/, scope: "global", list: "allow" }],

@@ -115,7 +115,8 @@ export type BashDialogDecision =
 	| { type: "allow-once" }
 	| { type: "allow-session" }
 	| { type: "block" }
-	| { type: "save"; scope: BashRuleScope; mode: BashSaveMode };
+	| { type: "save"; scope: BashRuleScope; mode: BashSaveMode }
+	| { type: "save"; scope: BashRuleScope; mode: "arguments"; source: string };
 
 export type FileMutationSaveMode = "folder" | "custom";
 

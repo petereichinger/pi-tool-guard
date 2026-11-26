@@ -228,9 +228,11 @@ When a potentially harmful agent Bash or PowerShell tool call is requested, inte
 - `Allow for session (exact command)` is selected first and saves an exact rule for the highlighted command without extra dialogs.
 - `Allow once` approves the whole tool call without saving a rule.
 - `Deny` blocks the call.
-- `Allow all pending for session (exact commands)` saves exact rules for all marked commands when more than one remains. Shell rules do not save Git target approval.
-- `Save allow rule…` lets you choose a scope (`session`, `directory`, `repo`, or `global`) and an exact or regex match for the highlighted command.
-- If you choose regex, it opens an editor showing the current sub-command and prefilled with an exact-match regex; the submitted regex is validated before it is saved
+- `Allow all pending for session (exact commands)` saves exact rules for all pending commands when more than one remains. Shell rules do not save Git target approval.
+- `Save allow rule…` lets you choose a scope (`session`, `directory`, `repo`, or `global`) and an exact or regex match for the highlighted command. The regex editor starts with an exact-match regex.
+- `Allow with variable arguments…` is available for simple Bash commands with eligible arguments. Each candidate starts as `Exact`. For a standalone number, such as the ID in `gh run view 123`, choose `Any number` to match one or more digits. For a path-shaped argument, choose `Path pattern…` to open an editor prefilled with `<anypath>`.
+
+`<anypath>` matches a plain relative path, including subdirectories, but not absolute paths, `.` or `..` components, shell syntax, or an argument starting with `-`, `+`, or `@`. Edit it to `docs/<anypath>.md` to require the `docs/` prefix and `.md` suffix. The pattern must match the current argument. Quoted and dynamic arguments are not offered as candidates in this editor. Everything not selected stays exact, including spacing. Choose a scope (session by default), then `Save & allow` to approve and save. Use a variable rule only when any matching value is acceptable for that command. A path rule matches text, not filesystem permissions or symlink destinations.
 
 ## Important caveats
 

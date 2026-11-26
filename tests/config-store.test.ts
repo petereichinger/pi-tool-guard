@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import type { BashRule } from "../extensions/tool-guard/types.ts";
 
 const root = await realpath(await mkdtemp(join(tmpdir(), "pi-tool-guard-config-")));
 const agentDir = join(root, "agent");
@@ -116,4 +117,38 @@ test("persists directory rules through the shared atomic writer", async () => {
 		reloaded.allowRules.map((rule) => rule.source),
 		["^directory$", "^npm\\s+test$", "^repo$", "^global$"],
 	);
+});
+
+test("saves an argument rule in the chosen directory scope and reloads it", async () => {
+	const { confirmShell } = await import("../extensions/tool-guard/bash-confirm.ts");
+	const context = { cwd, isProjectTrusted: () => true };
+	const answers = [
+		"Allow with variable arguments…", "Argument 1: docs/example.md  [Exact]", "Path pattern…",
+		"Scope: session", "directory", "Save & allow",
+	];
+	const sessionRules: BashRule[] = [];
+	const result = await confirmShell({
+		...context, hasUI: true,
+		ui: {
+			select: async (_title: string, options: string[]) => {
+				const answer = answers.shift()!;
+				assert.ok(options.includes(answer));
+				return answer;
+			},
+			editor: async (_title: string, prefill: string) => {
+				assert.equal(prefill, "<anypath>");
+				return prefill;
+			},
+			notify: () => {},
+		},
+	}, "bash", "review-tool docs/example.md", sessionRules, [], await loadConfigs(context));
+	assert.equal(result, undefined);
+	assert.deepEqual(answers, []);
+	assert.deepEqual(sessionRules, []);
+
+	invalidateConfigCache();
+	const reloaded = await loadConfigs(context);
+	const variant = "review-tool subdir/elsewhere.txt";
+	assert.equal(reloaded.allowRules.find((rule) => rule.regex.test(variant))?.scope, "directory");
+	assert.equal(await confirmShell({ ...context, hasUI: false }, "bash", variant, [], [], reloaded), undefined);
 });

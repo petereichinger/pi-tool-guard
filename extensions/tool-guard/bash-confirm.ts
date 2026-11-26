@@ -121,54 +121,41 @@ export async function confirmShell(
 			continue;
 		}
 
-		if (decision.mode === "exact") {
-			if (decision.scope === "session") {
-				addExactRule(target.command, bashAllowRules, "session", "allow");
-				onSessionRulesChanged();
-				ctx.ui.notify(`Added exact ${shellLabel} allow rule for this command in this session.`, "info");
-				continue;
-			}
-
-			try {
-				await addPersistentRule(ctx, decision.scope, "allow", exactRuleSource(target.command));
-				activeConfig = await loadConfigs(ctx);
-				ctx.ui.notify(`Added exact ${shellLabel} allow rule for this command in ${decision.scope} scope.`, "info");
-				continue;
-			} catch (error: any) {
-				ctx.ui.notify(`Could not save ${decision.scope} rule: ${error.message}`, "error");
-				return { block: true, reason: `Could not save ${decision.scope} rule: ${error.message}` } as const;
-			}
-		}
-
-		const source = (await editRegexRule(
-			ctx,
-			`${shellLabel} allow regex for command`,
-			target.command,
-			exactRuleSource(target.command),
-		))?.trim();
+		const source = decision.mode === "exact" ? exactRuleSource(target.command)
+			: decision.mode === "arguments" ? decision.source
+			: (await editRegexRule(
+				ctx,
+				`${shellLabel} allow regex for command`,
+				target.command,
+				exactRuleSource(target.command),
+			))?.trim();
 		if (!source) return { block: true, reason: "Blocked by user" } as const;
 
+		let regex: RegExp;
 		try {
-			const regex = new RegExp(source);
+			regex = new RegExp(source);
+		} catch (error: any) {
+			ctx.ui.notify(`Invalid regex: ${error.message}`, "error");
+			return { block: true, reason: `Invalid regex: ${error.message}` } as const;
+		}
+
+		try {
 			if (decision.scope === "session") {
 				bashAllowRules.push({ source, regex, scope: "session", list: "allow" });
 				onSessionRulesChanged();
-				ctx.ui.notify(`Added session ${shellLabel} allow rule for commands: /${source}/`, "info");
 			} else {
 				await addPersistentRule(ctx, decision.scope, "allow", source);
 				activeConfig = await loadConfigs(ctx);
-				ctx.ui.notify(`Added ${decision.scope} ${shellLabel} allow rule for commands: /${source}/`, "info");
 			}
+		} catch (error: any) {
+			ctx.ui.notify(`Could not save ${decision.scope} rule: ${error.message}`, "error");
+			return { block: true, reason: `Could not save ${decision.scope} rule: ${error.message}` } as const;
+		}
 
-			regex.lastIndex = 0;
-			if (regex.test(target.command)) {
-				continue;
-			}
-			return { block: true, reason: `Added regex /${source}/ does not match this sub-command: ${target.command}` } as const;
-			} catch (error: any) {
-				ctx.ui.notify(`Invalid regex: ${error.message}`, "error");
-				return { block: true, reason: `Invalid regex: ${error.message}` } as const;
-			}
+		const ruleKind = decision.mode === "arguments" ? "argument" : decision.mode;
+		ctx.ui.notify(`Added ${ruleKind} ${shellLabel} allow rule in ${decision.scope} scope.`, "info");
+		if (regex.test(target.command)) continue;
+		return { block: true, reason: `Added regex /${source}/ does not match this sub-command: ${target.command}` } as const;
 		}
 	});
 }

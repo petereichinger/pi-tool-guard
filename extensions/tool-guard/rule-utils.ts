@@ -1,6 +1,6 @@
 import type { BashCommandRisk, BashRule, BashRuleList, BashRuleScope } from "./types.ts";
 
-function escapeRegExp(value: string): string {
+export function escapeRegExp(value: string): string {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 

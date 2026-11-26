@@ -43,7 +43,7 @@ test("interactive permissions use Pi's native selector with permission status", 
 	assert.deepEqual(request!.status, { blockedKind: "permission" });
 });
 
-test("session approval marks and remembers all pending commands only", async () => {
+test("the batch session option uses the pending command indicators", async () => {
 	const commands = ["pwd", "npm install foo", "npm test", "already allowed"].map((command, index) => ({
 		command, index, name: command.split(" ")[0]!, harmless: index === 0,
 		reason: "test", allowedOnce: index === 3,
@@ -62,9 +62,11 @@ test("session approval marks and remembers all pending commands only", async () 
 	);
 	assert.deepEqual(decision, { type: "allow-session" });
 	assert.equal(calls, 1);
-	assert.match(title, /npm install foo \[remember for session\]/);
-	assert.match(title, /npm test \[remember for session\]/);
-	assert.doesNotMatch(title, /pwd \[remember|already allowed \[remember/);
+	assert.match(title, /^→ 󰹆 npm install foo$/m);
+	assert.match(title, /^  󰹆 npm test$/m);
+	assert.match(title, /^   pwd$/m);
+	assert.match(title, /^   already allowed$/m);
+	assert.doesNotMatch(title, /\[remember for session\]/);
 });
 
 for (const mode of ["tui", "rpc"] as const) {

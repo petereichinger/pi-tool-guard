@@ -140,10 +140,10 @@ export async function selectBashDecision(
 		if (action === "once") return { type: "allow-once" };
 		if (action !== "save" || !targetCommand) return { type: "block" };
 
-		const literal = shellLabel === "Bash" && analysis.parserAvailable
+		const argumentCommand = shellLabel === "Bash" && analysis.parserAvailable
 			? await parseBashArgumentCommand(targetCommand.command) : undefined;
 		const scopes: BashRuleScope[] = ["session", "directory", ...(config.repoLocation ? ["repo" as const] : []), "global"];
-		const decision = await editShellAllowRule(ctx.ui, shellLabel, targetCommand.command, literal, scopes, evaluation.pendingDangerous.length > 1);
+		const decision = await editShellAllowRule(ctx.ui, shellLabel, targetCommand.command, argumentCommand, scopes, evaluation.pendingDangerous.length > 1);
 		if (decision) return decision;
 	}
 }

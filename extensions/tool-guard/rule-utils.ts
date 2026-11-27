@@ -1,5 +1,5 @@
 import { compileBashArgumentPattern, formatBashArgumentPattern, matchesBashArgumentPattern } from "./bash-argument-rules.ts";
-import type { BashLiteralCommand } from "./bash-argument-rules.ts";
+import type { BashArgumentCommand } from "./bash-argument-rules.ts";
 import { escapeRegExp } from "./regex.ts";
 import type { BashCommandRisk, BashRegexRule, BashRule, BashRuleList, BashRuleScope, StoredBashRule } from "./types.ts";
 
@@ -67,10 +67,10 @@ export function storedBashRule(rule: BashRule): StoredBashRule {
 		: { source: rule.source, ...description };
 }
 
-export function matchingBashRule(command: string, rules: BashRule[], literalCommand?: BashLiteralCommand): BashRule | undefined {
+export function matchingBashRule(command: string, rules: BashRule[], argumentCommand?: BashArgumentCommand): BashRule | undefined {
 	return rules.find((rule) => {
 		if (rule.argumentPattern !== undefined) {
-			return rule.list === "allow" && literalCommand !== undefined && matchesBashArgumentPattern(rule.argumentPattern, literalCommand);
+			return rule.list === "allow" && argumentCommand !== undefined && matchesBashArgumentPattern(rule.argumentPattern, argumentCommand);
 		}
 		rule.regex.lastIndex = 0;
 		return rule.regex.test(command);

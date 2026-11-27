@@ -9,12 +9,12 @@ import {
 	parseBashArgumentCommand,
 	type BashArgumentChoice,
 	type BashArgumentPattern,
-	type BashLiteralCommand,
+	type BashArgumentCommand,
 	type CompiledBashArgumentPattern,
 } from "../extensions/tool-guard/bash-argument-rules.ts";
 import { escapeRegExp } from "../extensions/tool-guard/regex.ts";
 
-async function literal(command: string): Promise<BashLiteralCommand> {
+async function literal(command: string): Promise<BashArgumentCommand> {
 	const parsed = await parseBashArgumentCommand(command);
 	assert.ok(parsed, JSON.stringify(command));
 	return parsed;
@@ -87,7 +87,7 @@ test("rejects compound structure, redirects, assignments, expansions, and unsupp
 		"tool 12 | other", "(tool 12)", "{ tool 12; }", "! tool 12", "if true; then tool 12; fi",
 		"for x in a; do tool 12; done", "while true; do tool 12; done", "f() { tool 12; }",
 		"tool 12 > out.md", "tool 12 < in.md", "tool 12 2>/dev/null", "tool 12 <<< text", "tool 12 <<EOF\nx\nEOF",
-		"X=1 tool 12", "X=1", "tool 12 $X", 'tool 12 "$X"', "tool 12 ${X:-default}", "tool 12 $(other)",
+		"X=1 tool 12", "X=1", "tool 12 $X", "tool 12 ${X:-default}", 'tool 12 "${X:-default}"', "tool 12 $(other)",
 		"tool 12 `other`", "tool 12 $((1+2))", "tool 12 <(other)", "tool 12 *.md", "tool 12 a?.md",
 		"tool 12 [ab].md", "tool 12 {a,b}.md", "tool 12 {1..3}", "tool 12 ~/a.md", "tool x=~/a.md", "tool 12 # comment", "tool 12\n",
 		"tool 12\nother", "tool 12\r", "tool 12\0", "tool 'unterminated 12",
@@ -97,6 +97,24 @@ test("rejects compound structure, redirects, assignments, expansions, and unsupp
 	]) {
 		assert.equal(await parseBashArgumentCommand(command), undefined, JSON.stringify(command));
 	}
+});
+
+test("quoted variable references can stay exact while a literal argument varies", async () => {
+	const compiled = await pattern('tool 12 "$input"', [[0, { kind: "number" }]]);
+	assert.ok(await matches(compiled, 'tool 99 "$input"'));
+	assert.equal(await matches(compiled, 'tool 99 "$output"'), false);
+	assert.equal(await matches(compiled, 'tool 99 "${input}"'), false);
+	assert.equal(await matches(compiled, "tool 99 '$input'"), false);
+});
+
+test("variable reference and literal regexes cannot match each other's argument class", async () => {
+	const expansion = await pattern('tool "$input"', [[0, { kind: "expansion-regex", source: ".*" }]]);
+	assert.ok(await matches(expansion, 'tool "${output}"'));
+	assert.equal(await matches(expansion, "tool '$input'"), false);
+	assert.equal(await matches(expansion, 'tool "${input:-fallback}"'), false);
+	const literal = await pattern("tool '$input'", [[0, { kind: "regex", source: ".*" }]]);
+	assert.ok(await matches(literal, "tool '$output'"));
+	assert.equal(await matches(literal, 'tool "$output"'), false);
 });
 
 test("exact arguments and executable keep raw spelling while separator whitespace is irrelevant", async () => {

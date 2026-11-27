@@ -267,6 +267,88 @@ test("custom argument regex fixes the executable and surrounding parsed argument
 	assert.equal((await check(command, "powershell"))?.block, true);
 });
 
+for (const expansion of ['"$tmp"', '"${tmp}"']) {
+	test(`argument editor matches literals and the shell spelling of ${expansion}`, async () => {
+		const rules: BashRule[] = [];
+		const command = `review-tool -n '^alpha$' ${expansion}`;
+		const literalRegex = String.raw`\^(?:alpha|beta)\$`;
+		const expansionRegex = String.raw`"\$.*"`;
+		const responses = [
+			"Save allow rule…",
+			"Argument 2: '^alpha$'  [Exact]", "Custom regex…",
+			`Argument 3: ${expansion}  [Exact]`, "Custom regex…",
+			"Save & allow",
+		];
+		let edits = 0;
+		let changes = 0;
+		const result = await confirmShell({
+			cwd: process.cwd(), hasUI: true,
+			ui: {
+				select: async (title: string, options: string[]) => {
+					if (title.startsWith("Save Bash allow rule")) {
+						assert.match(title, /Executable: review-tool \(fixed\)/);
+						assert.ok(options.includes("Argument 1: -n  [Exact]"));
+						assert.equal(options.some((option) => option.startsWith("Argument 4:")), false);
+					}
+					if (title.startsWith("Argument 2:") || title.startsWith("Argument 3:")) {
+						assert.deepEqual(options, ["Exact", "Custom regex…", "Back"]);
+					}
+					const response = responses.shift()!;
+					assert.ok(options.includes(response), `${response} not in ${options}`);
+					if (response === "Save & allow") {
+						assert.ok(options.includes(`Argument 2: '^alpha$'  [Regex: /${literalRegex}/]`));
+						assert.ok(options.includes(`Argument 3: ${expansion}  [Expansion regex: /${expansionRegex}/]`));
+					}
+					return response;
+				},
+				editor: async (title: string, prefill: string) => {
+					if (edits++ === 0) {
+						assert.match(title, /^Custom regex · Argument 2\n\nOriginal: \^alpha\$/);
+						assert.match(title, /Matches the entire argument value/);
+						assert.equal(prefill, String.raw`\^alpha\$`);
+						return literalRegex;
+					}
+					assert.match(title, /^Custom regex · Argument 3/);
+					assert.ok(title.includes(`Original: ${expansion}`));
+					assert.match(title, /shell spelling/i);
+					assert.ok(new RegExp(`^(?:${prefill})$`).test(expansion));
+					return expansionRegex;
+				},
+				notify: () => {},
+			},
+		}, "bash", command, rules, [], config, () => changes++);
+		assert.equal(result, undefined);
+		assert.deepEqual(responses, []);
+		assert.equal(edits, 2);
+		assert.equal(changes, 1);
+		assert.equal(rules.length, 1);
+		assert.ok(rules[0]!.argumentPattern);
+		assert.equal(rules[0]!.regex, undefined);
+
+		const check = (next: string) => confirmShell({ cwd: process.cwd(), hasUI: false }, "bash", next, rules, [], config);
+		for (const next of [command, `review-tool -n '^beta$' "$other"`, `review-tool -n '^beta$' "\${other}"`]) {
+			assert.equal(await check(next), undefined, next);
+		}
+		for (const next of [
+			`other-tool -n '^alpha$' ${expansion}`,
+			`review-tool -i '^alpha$' ${expansion}`,
+			`review-tool -n '^gamma$' ${expansion}`,
+			`review-tool -n '^alphasuffix$' ${expansion}`,
+			`review-tool -n '^alpha$' ${expansion} --extra`,
+			`review-tool -n '^alpha$' ${expansion} > output`,
+			`review-tool -n '^alpha$' $tmp`,
+			`review-tool -n '^alpha$' \${tmp}`,
+			`review-tool -n '^alpha$' '$tmp'`,
+			`review-tool -n '^alpha$' "resolved-value"`,
+			`review-tool -n '^alpha$' "$(echo tmp)"`,
+			"review-tool -n '^alpha$' \"`echo tmp`\"",
+			`review-tool -n '^alpha$' "$tmp/suffix"`,
+			`review-tool -n '^alpha$' "\${tmp:-fallback}"`,
+			`review-tool -n '^alpha$' "$1"`,
+		]) assert.equal((await check(next))?.block, true, next);
+	});
+}
+
 for (const save of [false, true]) {
 	test(`advanced full-command regex is ${save ? "committed only by Save & allow" : "discarded on cancel"}`, async () => {
 		const rules: BashRule[] = [];

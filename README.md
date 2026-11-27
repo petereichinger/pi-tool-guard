@@ -218,9 +218,11 @@ When a potentially harmful agent Bash or PowerShell tool call is requested, inte
 
 The rule editor shows every argument of a supported simple Bash command, including fixed flags and literal quoted arguments. Each starts as `Exact`. `Custom regex…` matches the entire value of one parsed argument. For example, set the rule for `--run-id=123` to `--run-id=[0-9]+`. The executable, argument count and order, and exact arguments stay fixed. The regex cannot match across arguments or absorb shell syntax. A standalone number also offers `Any number`, and a plain path-shaped argument offers `Path pattern…`, prefilled with `<anypath>`.
 
+Standalone quoted variable references such as `"$tmp"` and `"${tmp}"` also get an argument row. Their custom regex matches the full shell spelling, including quotes, not the variable's value. A literal argument regex cannot match a variable reference, and a variable reference regex cannot match a literal, unquoted expansion, or command substitution.
+
 `<anypath>` matches a plain relative path, including subdirectories, but not absolute paths, `.` or `..` components, shell syntax, or an argument starting with `-`, `+`, or `@`. Edit it to `docs/<anypath>.md` to require the `docs/` prefix and `.md` suffix. Use a variable rule only when any matching value is acceptable for that command. A path rule matches text, not filesystem permissions or symlink destinations.
 
-For PowerShell and Bash commands that cannot be safely parsed into literal arguments, the editor still offers exact and full-command regex rules. Use `Advanced: Full-command regex…` if the command shape must vary. The editor starts with an exact-match regex. Choose a scope (`session`, `directory`, `repo`, or `global`) and select `Save & allow` to save the draft. A compound call with multiple pending commands also offers `Allow all pending for this session (exact commands)` in the editor.
+For PowerShell and unsupported Bash syntax, such as redirections or command substitutions in the command being edited, the editor still offers exact and full-command regex rules. Use `Advanced: Full-command regex…` if the command shape must vary. The editor starts with an exact-match regex. Choose a scope (`session`, `directory`, `repo`, or `global`) and select `Save & allow` to save the draft. A compound call with multiple pending commands also offers `Allow all pending for this session (exact commands)` in the editor.
 
 ## Important caveats
 

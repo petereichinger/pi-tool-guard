@@ -2,19 +2,19 @@ import { escapeRegExp, fullMatchRegex } from "./regex.ts";
 import { staticShellWord } from "./shell-word.ts";
 import { getBashParser } from "./tree-sitter.ts";
 
-export type BashLiteralArgument = { raw: string; value: string; kind?: "number" | "path" };
-export type BashLiteralCommand = { executable: string; arguments: BashLiteralArgument[] };
+export type BashArgument = { raw: string; value: string; kind?: "number" | "path" | "expansion" };
+export type BashArgumentCommand = { executable: string; arguments: BashArgument[] };
 export type BashArgumentChoice =
 	| { kind: "number" }
 	| { kind: "path"; pattern: string }
-	| { kind: "regex"; source: string };
+	| { kind: "regex" | "expansion-regex"; source: string };
 export type BashArgumentPattern = {
 	executable: string;
 	arguments: ({ kind: "exact"; raw: string } | BashArgumentChoice)[];
 };
 export type CompiledBashArgumentPattern = {
 	pattern: BashArgumentPattern;
-	matches: readonly ((argument: BashLiteralArgument) => boolean)[];
+	matches: readonly ((argument: BashArgument) => boolean)[];
 };
 
 const NON_DOT = "[A-Za-z0-9_+@%-]";
@@ -32,7 +32,7 @@ function isPlainPath(value: string): boolean {
 		value.split("/").every((component) => component !== "" && component !== "." && component !== "..");
 }
 
-function candidateKind(raw: string, value: string): BashLiteralArgument["kind"] {
+function candidateKind(raw: string, value: string): "number" | "path" | undefined {
 	if (raw !== value) return undefined;
 	if (/^[0-9]+$/.test(value)) return "number";
 	if (isPlainPath(value) && (value.includes("/") || /\.[A-Za-z0-9][A-Za-z0-9_+@%-]*$/.test(value))) return "path";
@@ -63,7 +63,11 @@ function isLiteralNode(node: any): boolean {
 	return node.namedChildren.every(isLiteralNode);
 }
 
-export async function parseBashArgumentCommand(command: string): Promise<BashLiteralCommand | undefined> {
+function isQuotedParameter(raw: string): boolean {
+	return /^"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})"$/.test(raw) && !CONTROL.test(raw);
+}
+
+export async function parseBashArgumentCommand(command: string): Promise<BashArgumentCommand | undefined> {
 	if (CONTROL.test(command)) return undefined;
 	const { parser } = await getBashParser();
 	if (!parser) return undefined;
@@ -81,16 +85,21 @@ export async function parseBashArgumentCommand(command: string): Promise<BashLit
 		const executable = name.text;
 		const executableValue = literalValue(executable);
 		if (executableValue === undefined || DECLARATIONS.has(executableValue)) return undefined;
-		const args: BashLiteralArgument[] = [];
+		const args: BashArgument[] = [];
 		let previousEnd = name.endIndex;
 		for (const child of simple.children) {
 			if (child.startIndex === name.startIndex && child.endIndex === name.endIndex) continue;
-			if (!child.isNamed || !isLiteralNode(child) || !/^[ \t]+$/.test(command.slice(previousEnd, child.startIndex))) return undefined;
+			if (!child.isNamed || !/^[ \t]+$/.test(command.slice(previousEnd, child.startIndex))) return undefined;
 			const raw = child.text;
-			const value = literalValue(raw);
-			if (value === undefined) return undefined;
-			const kind = candidateKind(raw, value);
-			args.push(kind ? { raw, value, kind } : { raw, value });
+			if (child.type === "string" && isQuotedParameter(raw)) {
+				args.push({ raw, value: raw, kind: "expansion" });
+			} else {
+				if (!isLiteralNode(child)) return undefined;
+				const value = literalValue(raw);
+				if (value === undefined) return undefined;
+				const kind = candidateKind(raw, value);
+				args.push(kind ? { raw, value, kind } : { raw, value });
+			}
 			previousEnd = child.endIndex;
 		}
 		if (!/^[ \t]*$/.test(command.slice(previousEnd, simple.endIndex))) return undefined;
@@ -112,7 +121,7 @@ function hasKeys(value: Record<string, unknown>, keys: string[]): boolean {
 	return actual.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
 
-function compileChoice(value: unknown): { choice: BashArgumentChoice; matches: (argument: BashLiteralArgument) => boolean } {
+function compileChoice(value: unknown): { choice: BashArgumentChoice; matches: (argument: BashArgument) => boolean } {
 	if (!record(value)) throw new Error("Invalid Bash argument choice.");
 	if (value.kind === "number" && hasKeys(value, ["kind"])) {
 		const regex = fullMatchRegex("[0-9]+");
@@ -129,9 +138,15 @@ function compileChoice(value: unknown): { choice: BashArgumentChoice; matches: (
 			matches: (argument) => argument.raw === argument.value && isPlainPath(argument.value) && regex.test(argument.value),
 		};
 	}
-	if (value.kind === "regex" && hasKeys(value, ["kind", "source"]) && typeof value.source === "string") {
+	if ((value.kind === "regex" || value.kind === "expansion-regex") && hasKeys(value, ["kind", "source"]) && typeof value.source === "string") {
+		const kind = value.kind;
 		const regex = fullMatchRegex(value.source);
-		return { choice: { kind: "regex", source: value.source }, matches: (argument) => regex.test(argument.value) };
+		return {
+			choice: { kind, source: value.source },
+			matches: (argument) => kind === "expansion-regex"
+				? argument.kind === "expansion" && regex.test(argument.raw)
+				: argument.kind !== "expansion" && regex.test(argument.value),
+		};
 	}
 	throw new Error("Invalid Bash argument choice.");
 }
@@ -142,9 +157,10 @@ export function compileBashArgumentPattern(pattern: unknown): CompiledBashArgume
 		throw new Error("Invalid Bash argument pattern.");
 	}
 	const entries: BashArgumentPattern["arguments"] = [];
-	const matchers: ((argument: BashLiteralArgument) => boolean)[] = [];
+	const matchers: ((argument: BashArgument) => boolean)[] = [];
 	for (const entry of pattern.arguments) {
-		if (record(entry) && entry.kind === "exact" && hasKeys(entry, ["kind", "raw"]) && typeof entry.raw === "string" && literalValue(entry.raw) !== undefined) {
+		if (record(entry) && entry.kind === "exact" && hasKeys(entry, ["kind", "raw"]) && typeof entry.raw === "string" &&
+			(literalValue(entry.raw) !== undefined || isQuotedParameter(entry.raw))) {
 			const raw = entry.raw;
 			entries.push({ kind: "exact", raw });
 			matchers.push((argument) => argument.raw === raw);
@@ -159,7 +175,7 @@ export function compileBashArgumentPattern(pattern: unknown): CompiledBashArgume
 }
 
 export function createBashArgumentPattern(
-	command: BashLiteralCommand,
+	command: BashArgumentCommand,
 	choices: ReadonlyMap<number, BashArgumentChoice>,
 ): BashArgumentPattern {
 	if (choices.size === 0) throw new Error("Select at least one argument.");
@@ -167,8 +183,10 @@ export function createBashArgumentPattern(
 		if (!Number.isInteger(index) || index < 0 || index >= command.arguments.length) throw new Error("Invalid Bash argument index.");
 	}
 	for (const argument of command.arguments) {
-		if (typeof argument.raw !== "string" || typeof argument.value !== "string" || literalValue(argument.raw) !== argument.value) {
-			throw new Error("Invalid Bash literal argument.");
+		if (typeof argument.raw !== "string" || typeof argument.value !== "string" || (argument.kind === "expansion"
+			? !isQuotedParameter(argument.raw) || argument.value !== argument.raw
+			: literalValue(argument.raw) !== argument.value)) {
+			throw new Error("Invalid Bash argument.");
 		}
 	}
 	const compiled = compileBashArgumentPattern({
@@ -179,7 +197,7 @@ export function createBashArgumentPattern(
 	return compiled.pattern;
 }
 
-export function matchesBashArgumentPattern(compiled: CompiledBashArgumentPattern, command: BashLiteralCommand): boolean {
+export function matchesBashArgumentPattern(compiled: CompiledBashArgumentPattern, command: BashArgumentCommand): boolean {
 	return compiled.pattern.executable === command.executable && compiled.matches.length === command.arguments.length &&
 		compiled.matches.every((matches, index) => matches(command.arguments[index]));
 }
@@ -190,6 +208,6 @@ export function formatBashArgumentPattern(pattern: BashArgumentPattern): string 
 		if (entry.kind === "exact") return entry.raw;
 		if (entry.kind === "number") return "<number>";
 		if (entry.kind === "path") return entry.pattern;
-		return `<regex ${JSON.stringify(entry.source)}>`;
+		return `<${entry.kind === "expansion-regex" ? "expansion regex" : "regex"} ${JSON.stringify(entry.source)}>`;
 	})].join(" ");
 }

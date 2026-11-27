@@ -1,4 +1,4 @@
-import type { BashLiteralCommand } from "./bash-argument-rules.ts";
+import type { BashArgumentCommand } from "./bash-argument-rules.ts";
 import { matchingBashRule } from "./rule-utils.ts";
 import type { BashAnalysis, BashAnalysisEvaluation, BashRule, BashRuleDecision, LoadedConfigState } from "./types.ts";
 
@@ -8,12 +8,12 @@ function bashRuleDecisionForCommand(
 	sessionAllowRules: BashRule[],
 	sessionDenyRules: BashRule[],
 	config: LoadedConfigState,
-	literalCommand: BashLiteralCommand | undefined,
+	argumentCommand: BashArgumentCommand | undefined,
 ): BashRuleDecision | undefined {
 	const denyRules = [...sessionDenyRules, ...config.denyRules];
 	const deny = matchingBashRule(command, denyRules) ?? (originalCommand ? matchingBashRule(originalCommand, denyRules) : undefined);
 	if (deny) return { type: "deny", rule: deny };
-	const allow = matchingBashRule(command, [...sessionAllowRules, ...config.allowRules], literalCommand);
+	const allow = matchingBashRule(command, [...sessionAllowRules, ...config.allowRules], argumentCommand);
 	if (allow) return { type: "allow", rule: allow };
 	return undefined;
 }
@@ -25,14 +25,14 @@ export function evaluateBashAnalysis(
 	sessionDenyRules: BashRule[],
 	config: LoadedConfigState,
 	riskyOnly = false,
-	literalCommands?: ReadonlyMap<string, BashLiteralCommand | undefined>,
+	argumentCommands?: ReadonlyMap<string, BashArgumentCommand | undefined>,
 ): BashAnalysisEvaluation {
 	const commands = analysis.commands.map((item, index) => ({
 		...item,
 		index,
 		allowedOnce: allowedOnceIndexes.has(index),
 		ruleDecision: bashRuleDecisionForCommand(
-			item.command, item.originalCommand, sessionAllowRules, sessionDenyRules, config, literalCommands?.get(item.command),
+			item.command, item.originalCommand, sessionAllowRules, sessionDenyRules, config, argumentCommands?.get(item.command),
 		),
 	}));
 	const denied = commands.find((item) => item.ruleDecision?.type === "deny");

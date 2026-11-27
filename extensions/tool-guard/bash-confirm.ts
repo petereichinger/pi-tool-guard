@@ -1,6 +1,6 @@
 import { addPersistentRule, loadConfigs } from "./config-store.ts";
 import { analyzeBash, formatBashAnalysis } from "./bash-analysis.ts";
-import { compileBashArgumentPattern, parseBashArgumentCommand, type BashLiteralCommand } from "./bash-argument-rules.ts";
+import { compileBashArgumentPattern, parseBashArgumentCommand, type BashArgumentCommand } from "./bash-argument-rules.ts";
 import { evaluateBashAnalysis } from "./bash-evaluation.ts";
 import { analyzePowerShell } from "./powershell-analysis.ts";
 import { addExactRule, exactRuleSource, formatDisplayedBashCommand, matchingBashRule, ruleLabel } from "./rule-utils.ts";
@@ -49,22 +49,22 @@ export async function confirmShell(
 		if (shell === "bash" && analysis.commands.some((item) => item.git)) analysis = await analyzeBash(command, ctx.cwd);
 
 		const allowedOnceIndexes = new Set<number>();
-		const literalCommands = new Map<string, BashLiteralCommand | undefined>();
-		const getLiteral = async (candidate: string) => {
+		const argumentCommands = new Map<string, BashArgumentCommand | undefined>();
+		const getArgumentCommand = async (candidate: string) => {
 			if (shell !== "bash" || !analysis.parserAvailable) return undefined;
-			if (!literalCommands.has(candidate)) literalCommands.set(candidate, await parseBashArgumentCommand(candidate));
-			return literalCommands.get(candidate);
+			if (!argumentCommands.has(candidate)) argumentCommands.set(candidate, await parseBashArgumentCommand(candidate));
+			return argumentCommands.get(candidate);
 		};
 		while (true) {
 			if (isBypassed()) return undefined;
 			if (shell === "bash" && [...bashAllowRules, ...activeConfig.allowRules].some((rule) => rule.argumentPattern !== undefined)) {
 				for (const item of analysis.commands) {
-					if (!item.harmless) await getLiteral(item.command);
+					if (!item.harmless) await getArgumentCommand(item.command);
 				}
 				if (isBypassed()) return undefined;
 			}
 			const evaluation = evaluateBashAnalysis(
-				analysis, allowedOnceIndexes, bashAllowRules, bashDenyRules, activeConfig, shell === "bash" && isRiskyOnly(), literalCommands,
+				analysis, allowedOnceIndexes, bashAllowRules, bashDenyRules, activeConfig, shell === "bash" && isRiskyOnly(), argumentCommands,
 			);
 			if (evaluation.denied) {
 				return {
@@ -117,8 +117,8 @@ export async function confirmShell(
 				const rule: BashRule = typeof entry === "string"
 					? { ...metadata, source: entry, regex: new RegExp(entry) }
 					: { ...metadata, argumentPattern: compileBashArgumentPattern(entry) };
-				const literal = decision.mode === "arguments" ? await getLiteral(target.command) : undefined;
-				if (!matchingBashRule(target.command, [rule], literal)) {
+				const argumentCommand = decision.mode === "arguments" ? await getArgumentCommand(target.command) : undefined;
+				if (!matchingBashRule(target.command, [rule], argumentCommand)) {
 					return { block: true, reason: `The allow rule does not match this sub-command: ${target.command}` } as const;
 				}
 				if (decision.scope === "session") {

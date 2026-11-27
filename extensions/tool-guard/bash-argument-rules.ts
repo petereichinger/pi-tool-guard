@@ -1,3 +1,4 @@
+import { parseBashArgumentSet, suggestArgumentSets } from "./bash-argument-sets.ts";
 import { escapeRegExp, fullMatchRegex } from "./regex.ts";
 import { staticShellWord } from "./shell-word.ts";
 import { getBashParser } from "./tree-sitter.ts";
@@ -5,30 +6,42 @@ import { getBashParser } from "./tree-sitter.ts";
 export type BashArgument = { raw: string; value: string; kind?: "number" | "path" | "expansion" };
 export type BashArgumentCommand = { executable: string; arguments: BashArgument[] };
 export type BashArgumentChoice =
+	| { kind: "set"; syntax: "csv-fields" | "jq-fields"; values: string[] }
 	| { kind: "number" }
 	| { kind: "path"; pattern: string }
 	| { kind: "regex" | "expansion-regex"; source: string };
+export type BashGroupItem = BashArgumentChoice | { kind: "exact"; raw: string } | { kind: "wildcard" } |
+	{ kind: "attached-option"; name: string; source: string };
+export type BashArgumentGroup = { kind: "group"; items: readonly BashGroupItem[] };
+export type BashArgumentRepeat = { choice: BashArgumentChoice; min: number; max?: number };
 export type BashArgumentPattern = {
 	executable: string;
-	arguments: ({ kind: "exact"; raw: string } | BashArgumentChoice)[];
+	arguments: ({ kind: "exact"; raw: string } | BashArgumentChoice | BashArgumentGroup)[];
+	repeat?: BashArgumentRepeat;
 };
 export type CompiledBashArgumentPattern = {
 	pattern: BashArgumentPattern;
-	matches: readonly ((argument: BashArgument) => boolean)[];
+	segments: readonly { items: readonly ((argument: BashArgument) => boolean)[]; repeated: boolean }[];
+	repeatMatches?: (argument: BashArgument) => boolean;
 };
 
-const NON_DOT = "[A-Za-z0-9_+@%-]";
-const PATH_CHARACTER = "[A-Za-z0-9._+@%-]";
 const PATH_TEXT = /^[A-Za-z0-9._+@%/-]+$/;
-const COMPONENT = `(?:\\.?${NON_DOT}${PATH_CHARACTER}*|\\.\\.${PATH_CHARACTER}+)`;
-const RELATIVE_PATH = `${COMPONENT}(?:/${COMPONENT})*`;
+const DECODED_PATH_TEXT = /^[A-Za-z0-9._+@% /-]+$/;
+
+function relativePathSource(allowSpaces: boolean): string {
+	const space = allowSpaces ? " " : "";
+	const nonDot = `[A-Za-z0-9_+@%${space}-]`;
+	const char = `[A-Za-z0-9._+@%${space}-]`;
+	const component = `(?:\\.?${nonDot}${char}*|\\.\\.${char}+)`;
+	return `${component}(?:/${component})*`;
+}
 const PLACEHOLDER = "<anypath>";
 const CONTROL = /[\x00-\x08\x0a-\x1f\x7f]/;
 const LITERAL_NODES = new Set(["word", "number", "string", "raw_string", "concatenation"]);
 const DECLARATIONS = new Set(["declare", "typeset", "export", "readonly", "local", "unset", "unsetenv"]);
 
-function isPlainPath(value: string): boolean {
-	return PATH_TEXT.test(value) && !/^[-+@]/.test(value) &&
+function isPlainPath(value: string, allowSpaces = false): boolean {
+	return (allowSpaces ? DECODED_PATH_TEXT : PATH_TEXT).test(value) && !/^[-+@]/.test(value) &&
 		value.split("/").every((component) => component !== "" && component !== "." && component !== "..");
 }
 
@@ -121,21 +134,34 @@ function hasKeys(value: Record<string, unknown>, keys: string[]): boolean {
 	return actual.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
 
-function compileChoice(value: unknown): { choice: BashArgumentChoice; matches: (argument: BashArgument) => boolean } {
+function compileChoice(value: unknown, matchDecodedPath = false): { choice: BashArgumentChoice; matches: (argument: BashArgument) => boolean } {
 	if (!record(value)) throw new Error("Invalid Bash argument choice.");
+	if (value.kind === "set" && hasKeys(value, ["kind", "syntax", "values"]) &&
+		(value.syntax === "csv-fields" || value.syntax === "jq-fields") && Array.isArray(value.values) &&
+		value.values.length > 0 && value.values.every((field) => typeof field === "string" && /^[A-Za-z_][A-Za-z0-9_]*(?![\s\S])/.test(field)) &&
+		new Set(value.values).size === value.values.length) {
+		const syntax = value.syntax;
+		const values: string[] = [...value.values];
+		const allowed = new Set(values);
+		return {
+			choice: { kind: "set", syntax, values },
+			matches: (argument) => argument.kind !== "expansion" &&
+				parseBashArgumentSet(syntax, argument.value)?.every((field) => allowed.has(field)) === true,
+		};
+	}
 	if (value.kind === "number" && hasKeys(value, ["kind"])) {
 		const regex = fullMatchRegex("[0-9]+");
 		return { choice: { kind: "number" }, matches: (argument) => argument.raw === argument.value && regex.test(argument.value) };
 	}
 	if (value.kind === "path" && hasKeys(value, ["kind", "pattern"]) && typeof value.pattern === "string") {
 		const parts = value.pattern.split(PLACEHOLDER);
-		if (parts.length !== 2 || parts.some((part) => part !== "" && !PATH_TEXT.test(part)) || !isPlainPath(parts.join("x"))) {
-			throw new Error("A path pattern must contain exactly one <anypath> and plain relative path characters.");
+		if (parts.length !== 2 || !isPlainPath(parts.join("x"), matchDecodedPath)) {
+			throw new Error("A path pattern must contain exactly one <anypath> and form a relative path.");
 		}
-		const regex = fullMatchRegex(`${escapeRegExp(parts[0])}${RELATIVE_PATH}${escapeRegExp(parts[1])}`);
+		const regex = fullMatchRegex(`${escapeRegExp(parts[0])}${relativePathSource(matchDecodedPath)}${escapeRegExp(parts[1])}`);
 		return {
 			choice: { kind: "path", pattern: value.pattern },
-			matches: (argument) => argument.raw === argument.value && isPlainPath(argument.value) && regex.test(argument.value),
+			matches: (argument) => (matchDecodedPath || argument.raw === argument.value) && isPlainPath(argument.value, matchDecodedPath) && regex.test(argument.value),
 		};
 	}
 	if ((value.kind === "regex" || value.kind === "expansion-regex") && hasKeys(value, ["kind", "source"]) && typeof value.source === "string") {
@@ -151,36 +177,102 @@ function compileChoice(value: unknown): { choice: BashArgumentChoice; matches: (
 	throw new Error("Invalid Bash argument choice.");
 }
 
+function compileGroupItem(value: unknown): { item: BashGroupItem; matches: (argument: BashArgument) => boolean } {
+	if (record(value) && value.kind === "exact" && hasKeys(value, ["kind", "raw"]) &&
+		typeof value.raw === "string" && literalValue(value.raw) !== undefined) {
+		const raw = value.raw;
+		return { item: { kind: "exact", raw }, matches: (argument) => argument.kind !== "expansion" && argument.raw === raw };
+	}
+	if (record(value) && value.kind === "wildcard" && hasKeys(value, ["kind"])) {
+		return { item: { kind: "wildcard" }, matches: (argument) => argument.kind !== "expansion" && !argument.value.startsWith("-") };
+	}
+	if (record(value) && value.kind === "attached-option" && hasKeys(value, ["kind", "name", "source"]) &&
+		typeof value.name === "string" && /^--[A-Za-z0-9][A-Za-z0-9-]*$/.test(value.name) && typeof value.source === "string") {
+		const { name, source } = value;
+		const prefix = `${name}=`;
+		const regex = fullMatchRegex(source);
+		return {
+			item: { kind: "attached-option", name, source },
+			matches: (argument) => argument.kind !== "expansion" && argument.value.startsWith(prefix) && regex.test(argument.value.slice(prefix.length)),
+		};
+	}
+	const compiled = compileChoice(value, true);
+	if (compiled.choice.kind === "set") throw new Error("Set arguments require a fixed recognized position.");
+	if (compiled.choice.kind === "expansion-regex") throw new Error("Grouped arguments must have known literal values.");
+	return {
+		item: compiled.choice,
+		matches: (argument) => argument.kind !== "expansion" && !argument.value.startsWith("-") && compiled.matches(argument),
+	};
+}
+
 export function compileBashArgumentPattern(pattern: unknown): CompiledBashArgumentPattern {
-	if (!record(pattern) || !hasKeys(pattern, ["executable", "arguments"]) || typeof pattern.executable !== "string" ||
+	if (!record(pattern) || !(hasKeys(pattern, ["executable", "arguments"]) || hasKeys(pattern, ["executable", "arguments", "repeat"])) || typeof pattern.executable !== "string" ||
 		literalValue(pattern.executable) === undefined || DECLARATIONS.has(literalValue(pattern.executable)!) || !Array.isArray(pattern.arguments)) {
 		throw new Error("Invalid Bash argument pattern.");
 	}
 	const entries: BashArgumentPattern["arguments"] = [];
-	const matchers: ((argument: BashArgument) => boolean)[] = [];
+	const segments: { items: ((argument: BashArgument) => boolean)[]; repeated: boolean }[] = [];
 	for (const entry of pattern.arguments) {
+		if (record(entry) && entry.kind === "group") {
+			if (!hasKeys(entry, ["kind", "items"]) || !Array.isArray(entry.items) || entry.items.length === 0) {
+				throw new Error("Invalid Bash argument group.");
+			}
+			const items = entry.items.map(compileGroupItem);
+			entries.push({ kind: "group", items: items.map((item) => item.item) });
+			segments.push({ items: items.map((item) => item.matches), repeated: true });
+			continue;
+		}
 		if (record(entry) && entry.kind === "exact" && hasKeys(entry, ["kind", "raw"]) && typeof entry.raw === "string" &&
 			(literalValue(entry.raw) !== undefined || isQuotedParameter(entry.raw))) {
 			const raw = entry.raw;
 			entries.push({ kind: "exact", raw });
-			matchers.push((argument) => argument.raw === raw);
+			segments.push({ items: [(argument) => argument.raw === raw], repeated: false });
 		} else {
 			const compiled = compileChoice(entry);
 			entries.push(compiled.choice);
-			matchers.push(compiled.matches);
+			segments.push({ items: [compiled.matches], repeated: false });
 		}
 	}
-	if (!entries.some((entry) => entry.kind !== "exact")) throw new Error("Select at least one argument.");
-	return { pattern: { executable: pattern.executable, arguments: entries }, matches: matchers };
+	let repeat: BashArgumentRepeat | undefined;
+	let repeatMatches: ((argument: BashArgument) => boolean) | undefined;
+	if (Object.hasOwn(pattern, "repeat")) {
+		const value = pattern.repeat;
+		if (!record(value) || !Object.hasOwn(value, "choice") ||
+			Object.keys(value).some((key) => !["choice", "min", "max"].includes(key))) {
+			throw new Error("Invalid Bash argument repeat.");
+		}
+		const min = Object.hasOwn(value, "min") ? value.min : 1;
+		const max = value.max;
+		if (typeof min !== "number" || !Number.isSafeInteger(min) || min < 0 ||
+			(Object.hasOwn(value, "max") && (typeof max !== "number" || !Number.isSafeInteger(max) || max < min))) {
+			throw new Error("Invalid Bash argument repeat bounds.");
+		}
+		const compiled = compileChoice(value.choice);
+		if (compiled.choice.kind === "set") throw new Error("Set arguments require a fixed recognized position.");
+		if (compiled.choice.kind === "expansion-regex") throw new Error("Repeated arguments must have known literal values.");
+		repeat = { choice: compiled.choice, min, ...(typeof max === "number" ? { max } : {}) };
+		repeatMatches = (argument) => argument.kind !== "expansion" && !argument.value.startsWith("-") && compiled.matches(argument);
+	}
+	if (!repeat && !entries.some((entry) => entry.kind !== "exact")) throw new Error("Select at least one argument.");
+	return {
+		pattern: { executable: pattern.executable, arguments: entries, ...(repeat ? { repeat } : {}) },
+		segments,
+		...(repeatMatches ? { repeatMatches } : {}),
+	};
 }
 
 export function createBashArgumentPattern(
 	command: BashArgumentCommand,
 	choices: ReadonlyMap<number, BashArgumentChoice>,
+	repeat?: { start: number; choice: BashArgumentChoice; min: number; max?: number },
 ): BashArgumentPattern {
-	if (choices.size === 0) throw new Error("Select at least one argument.");
+	if (choices.size === 0 && !repeat) throw new Error("Select at least one argument.");
+	const prefixLength = repeat ? repeat.start : command.arguments.length;
+	if (!Number.isInteger(prefixLength) || prefixLength < 0 || prefixLength > command.arguments.length) {
+		throw new Error("Invalid Bash argument repeat start.");
+	}
 	for (const index of choices.keys()) {
-		if (!Number.isInteger(index) || index < 0 || index >= command.arguments.length) throw new Error("Invalid Bash argument index.");
+		if (!Number.isInteger(index) || index < 0 || index >= prefixLength) throw new Error("Invalid Bash argument index.");
 	}
 	for (const argument of command.arguments) {
 		if (typeof argument.raw !== "string" || typeof argument.value !== "string" || (argument.kind === "expansion"
@@ -191,23 +283,210 @@ export function createBashArgumentPattern(
 	}
 	const compiled = compileBashArgumentPattern({
 		executable: command.executable,
-		arguments: command.arguments.map((argument, index) => choices.has(index) ? choices.get(index) : { kind: "exact", raw: argument.raw }),
+		arguments: command.arguments.slice(0, prefixLength).map((argument, index) => choices.has(index) ? choices.get(index) : { kind: "exact", raw: argument.raw }),
+		...(repeat ? { repeat: { choice: repeat.choice, min: repeat.min, ...(repeat.max !== undefined ? { max: repeat.max } : {}) } } : {}),
 	});
 	if (!matchesBashArgumentPattern(compiled, command)) throw new Error("The pattern must match every complete original argument.");
 	return compiled.pattern;
 }
 
+export function createBashGroupedArgumentPattern(
+	command: BashArgumentCommand,
+	choices: Map<number, BashArgumentChoice>,
+	groups: readonly { start: number; end: number; items: readonly BashGroupItem[] }[],
+): BashArgumentPattern {
+	const sorted = [...groups].sort((left, right) => left.start - right.start);
+	let end = 0;
+	for (const group of sorted) {
+		if (!Number.isInteger(group.start) || !Number.isInteger(group.end) || group.start < end ||
+			group.start < 0 || group.end <= group.start || group.end > command.arguments.length) {
+			throw new Error("Invalid Bash argument group range.");
+		}
+		end = group.end;
+	}
+	for (const index of choices.keys()) {
+		if (!Number.isInteger(index) || index < 0 || index >= command.arguments.length ||
+			sorted.some((group) => index >= group.start && index < group.end)) throw new Error("Invalid Bash argument index.");
+	}
+	// Validate the snapshot even when every argument belongs to a group.
+	for (const argument of command.arguments) {
+		if (typeof argument.raw !== "string" || typeof argument.value !== "string" || (argument.kind === "expansion"
+			? !isQuotedParameter(argument.raw) || argument.value !== argument.raw
+			: literalValue(argument.raw) !== argument.value)) throw new Error("Invalid Bash argument.");
+	}
+	const entries: BashArgumentPattern["arguments"] = [];
+	let index = 0;
+	for (const group of sorted) {
+		while (index < group.start) {
+			entries.push(choices.get(index) ?? { kind: "exact", raw: command.arguments[index].raw });
+			index += 1;
+		}
+		const segment = compileBashArgumentPattern({ executable: command.executable, arguments: [{ kind: "group", items: group.items }] });
+		if (!matchesBashArgumentPattern(segment, { executable: command.executable, arguments: command.arguments.slice(group.start, group.end) })) {
+			throw new Error("The group must match every complete original argument in its range.");
+		}
+		entries.push(segment.pattern.arguments[0]);
+		index = group.end;
+	}
+	while (index < command.arguments.length) {
+		entries.push(choices.get(index) ?? { kind: "exact", raw: command.arguments[index].raw });
+		index += 1;
+	}
+	const compiled = compileBashArgumentPattern({ executable: command.executable, arguments: entries });
+	if (!matchesBashArgumentPattern(compiled, command)) throw new Error("The pattern must match every complete original argument.");
+	return compiled.pattern;
+}
+
 export function matchesBashArgumentPattern(compiled: CompiledBashArgumentPattern, command: BashArgumentCommand): boolean {
-	return compiled.pattern.executable === command.executable && compiled.matches.length === command.arguments.length &&
-		compiled.matches.every((matches, index) => matches(command.arguments[index]));
+	if (compiled.pattern.executable !== command.executable) return false;
+	const args = command.arguments;
+	const recognized = compiled.pattern.arguments.some(({ kind }) => kind === "set") ? suggestArgumentSets(command) : undefined;
+	const matchesSetPosition = (segmentIndex: number, argIndex: number) => {
+		const entry = compiled.pattern.arguments[segmentIndex];
+		return entry.kind !== "set" || recognized?.get(argIndex)?.syntax === entry.syntax;
+	};
+	const repeat = compiled.pattern.repeat;
+	if (!compiled.segments.some(({ repeated }) => repeated)) {
+		const count = args.length - compiled.segments.length;
+		if (repeat ? count < repeat.min || (repeat.max !== undefined && count > repeat.max) : count !== 0) return false;
+		return compiled.segments.every(({ items }, index) => matchesSetPosition(index, index) && items[0](args[index])) &&
+			(!repeat || args.slice(compiled.segments.length).every(compiled.repeatMatches!));
+	}
+	let reachable = new Uint8Array(args.length + 1);
+	let next = new Uint8Array(args.length + 1);
+	reachable[0] = 1;
+	for (const [index, segment] of compiled.segments.entries()) {
+		next.fill(0);
+		const width = segment.items.length;
+		for (let start = 0; start + width <= args.length; start += 1) {
+			if (!(reachable[start] || (segment.repeated && next[start]))) continue;
+			if (matchesSetPosition(index, start) && segment.items.every((matches, offset) => matches(args[start + offset]))) next[start + width] = 1;
+		}
+		[reachable, next] = [next, reachable];
+	}
+	if (!repeat) return reachable[args.length] === 1;
+	let suffixStart = args.length;
+	while (suffixStart > 0 && compiled.repeatMatches!(args[suffixStart - 1])) suffixStart -= 1;
+	for (let start = suffixStart; start <= args.length; start += 1) {
+		const count = args.length - start;
+		if (reachable[start] && count >= repeat.min && (repeat.max === undefined || count <= repeat.max)) return true;
+	}
+	return false;
+}
+
+export function bindBashArgumentPattern(
+	compiled: CompiledBashArgumentPattern,
+	command: BashArgumentCommand,
+): ({ start: number; end: number } | undefined)[] | undefined {
+	if (compiled.pattern.executable !== command.executable) return undefined;
+	if (!compiled.segments.some(({ repeated }) => repeated)) {
+		return matchesBashArgumentPattern(compiled, command)
+			? compiled.segments.map((_, start) => ({ start, end: start + 1 }))
+			: undefined;
+	}
+	const args = command.arguments;
+	const recognized = compiled.pattern.arguments.some(({ kind }) => kind === "set") ? suggestArgumentSets(command) : undefined;
+	const units = compiled.segments.map((segment, index) => {
+		const matches = new Uint8Array(args.length + 1);
+		const entry = compiled.pattern.arguments[index];
+		for (let start = 0; start + segment.items.length <= args.length; start += 1) {
+			if ((entry.kind !== "set" || recognized?.get(start)?.syntax === entry.syntax) &&
+				segment.items.every((match, offset) => match(args[start + offset]))) matches[start] = 1;
+		}
+		return matches;
+	});
+	const forward = [new Uint8Array(args.length + 1)];
+	forward[0][0] = 1;
+	for (const [index, segment] of compiled.segments.entries()) {
+		const next = new Uint8Array(args.length + 1);
+		for (let start = 0; start + segment.items.length <= args.length; start += 1) {
+			if (units[index][start] && (forward[index][start] || (segment.repeated && next[start]))) {
+				next[start + segment.items.length] = 1;
+			}
+		}
+		forward.push(next);
+	}
+	let suffix = new Uint8Array(args.length + 1);
+	const repeat = compiled.pattern.repeat;
+	if (repeat) {
+		let suffixStart = args.length;
+		while (suffixStart > 0 && compiled.repeatMatches!(args[suffixStart - 1])) suffixStart -= 1;
+		for (let start = suffixStart; start <= args.length; start += 1) {
+			const count = args.length - start;
+			if (count >= repeat.min && (repeat.max === undefined || count <= repeat.max)) suffix[start] = 1;
+		}
+	} else suffix[args.length] = 1;
+	if (!suffix.some((allowed, index) => allowed && forward[compiled.segments.length][index])) return undefined;
+	const bindings: ({ start: number; end: number } | undefined)[] = new Array(compiled.segments.length);
+	for (let index = compiled.segments.length - 1; index >= 0; index -= 1) {
+		const segment = compiled.segments[index];
+		const previous = new Uint8Array(args.length + 1);
+		let firstStart: number | undefined;
+		let firstEnd: number | undefined;
+		let ambiguous = false;
+		for (let start = args.length; start >= 0; start -= 1) {
+			const end = start + segment.items.length;
+			if (units[index][start] && (suffix[end] || (segment.repeated && previous[end]))) previous[start] = 1;
+			if (forward[index][start] && previous[start]) {
+				if (firstStart !== undefined) ambiguous = true;
+				firstStart = start;
+			}
+			if (forward[index + 1][start] && suffix[start]) {
+				if (firstEnd !== undefined) ambiguous = true;
+				firstEnd = start;
+			}
+		}
+		bindings[index] = ambiguous ? undefined : { start: firstStart!, end: firstEnd! };
+		suffix = previous;
+	}
+	return bindings;
+}
+
+export function expandBashArgumentSets(
+	compiled: CompiledBashArgumentPattern,
+	command: BashArgumentCommand,
+): { pattern: BashArgumentPattern; additions: { index: number; values: string[] }[] } | undefined {
+	const { pattern } = compiled;
+	if (pattern.executable !== command.executable || !pattern.arguments.some(({ kind }) => kind === "set")) return undefined;
+	const recognized = [...suggestArgumentSets(command)];
+	const additions: { index: number; values: string[] }[] = [];
+	const used = new Set<number>();
+	const entries = [...pattern.arguments];
+	for (const [index, entry] of pattern.arguments.entries()) {
+		if (entry.kind !== "set") continue;
+		const flag = pattern.arguments[index - 1];
+		if (flag?.kind !== "exact") return undefined;
+		const matches = recognized.filter(([argIndex, set]) => set.syntax === entry.syntax && command.arguments[argIndex - 1]?.raw === flag.raw);
+		if (matches.length !== 1 || used.has(matches[0][0])) return undefined;
+		const [argIndex, candidate] = matches[0];
+		used.add(argIndex);
+		const values = candidate.values.filter((field) => !entry.values.includes(field));
+		if (!values.length) continue;
+		additions.push({ index: argIndex, values });
+		entries[index] = { ...entry, values: [...entry.values, ...values] };
+	}
+	if (!additions.length) return undefined;
+	const expanded = compileBashArgumentPattern({ ...pattern, arguments: entries });
+	if (!matchesBashArgumentPattern(expanded, command)) return undefined;
+	return { pattern: expanded.pattern, additions };
 }
 
 export function formatBashArgumentPattern(pattern: BashArgumentPattern): string {
 	const validated = compileBashArgumentPattern(pattern).pattern;
-	return [validated.executable, ...validated.arguments.map((entry) => {
+	const format = (entry: BashArgumentPattern["arguments"][number] | BashGroupItem): string => {
+		if (entry.kind === "group") return `[${entry.items.map(format).join(" ")}]{1,}`;
+		if (entry.kind === "wildcard") return "<literal wildcard>";
+		if (entry.kind === "attached-option") return `${entry.name}=<regex ${JSON.stringify(entry.source)}>`;
 		if (entry.kind === "exact") return entry.raw;
+		if (entry.kind === "set") return `<${entry.syntax} ${entry.values.join(",")}>`;
 		if (entry.kind === "number") return "<number>";
 		if (entry.kind === "path") return entry.pattern;
 		return `<${entry.kind === "expansion-regex" ? "expansion regex" : "regex"} ${JSON.stringify(entry.source)}>`;
-	})].join(" ");
+	};
+	const parts = [validated.executable, ...validated.arguments.map(format)];
+	if (validated.repeat) {
+		const { choice, min, max } = validated.repeat;
+		parts.push(`[${format(choice)}]{${min},${max ?? ""}}`);
+	}
+	return parts.join(" ");
 }

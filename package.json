@@ -26,12 +26,14 @@
     "test": "node --test tests/*.test.ts"
   },
   "dependencies": {
+    "graphql": "^16.15.0",
     "pi-scoped-config": "git+https://github.com/petereichinger/pi-scoped-config.git#v0.1.1",
-    "tree-sitter": "^0.21.1",
-    "tree-sitter-bash": "^0.23.3"
+    "tree-sitter": "^0.25.1",
+    "tree-sitter-bash": "^0.25.1"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=0.84.4"
+    "@earendil-works/pi-coding-agent": "^1.6.1",
+    "@earendil-works/pi-tui": "^1.6.1"
   },
   "pi": {
     "extensions": [
@@ -39,9 +41,8 @@
     ]
   },
   "allowScripts": {
-    "@google/genai@1.52.0": true,
-    "protobufjs@7.6.5": true,
-    "tree-sitter@0.21.1": true,
-    "tree-sitter-bash@0.23.3": true
+    "protobufjs@7.6.6": true,
+    "tree-sitter@0.25.1": true,
+    "tree-sitter-bash@0.25.1": true
   }
 }

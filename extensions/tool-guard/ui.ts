@@ -1,5 +1,6 @@
 import { dirname, resolve } from "node:path";
 import { parseBashArgumentCommand } from "./bash-argument-rules.ts";
+import { editShellAllowRuleTui } from "./shell-rule-tui.ts";
 import { editShellAllowRule } from "./shell-rule-ui.ts";
 import { canonicalizeForPolicy, isInside, stripAtPrefix } from "./path-policy.ts";
 import { formatDisplayedBashCommand } from "./rule-utils.ts";
@@ -8,6 +9,7 @@ import type {
 	BashAnalysisEvaluation,
 	BashDialogDecision,
 	BashRuleScope,
+	BashSetUpdate,
 	FileMutationDecision,
 	LoadedConfigState,
 } from "./types.ts";
@@ -103,6 +105,7 @@ export async function selectBashDecision(
 	targetIndex: number,
 	config: LoadedConfigState,
 	shellLabel = "Bash",
+	setUpdate?: BashSetUpdate,
 ): Promise<BashDialogDecision | undefined> {
 	const shellName = shellLabel.toLowerCase();
 	const pendingIndexes = new Set(evaluation.pendingDangerous.map((item) => item.index));
@@ -142,8 +145,25 @@ export async function selectBashDecision(
 
 		const argumentCommand = shellLabel === "Bash" && analysis.parserAvailable
 			? await parseBashArgumentCommand(targetCommand.command) : undefined;
-		const scopes: BashRuleScope[] = ["session", "directory", ...(config.repoLocation ? ["repo" as const] : []), "global"];
-		const decision = await editShellAllowRule(ctx.ui, shellLabel, targetCommand.command, argumentCommand, scopes, evaluation.pendingDangerous.length > 1);
+		let update = setUpdate;
+		if (setUpdate?.mismatch) {
+			const { previous, current } = setUpdate.mismatch;
+			const action = await selectAction(ctx, `Similar ${setUpdate.scope} rule\n\n${targetCommand.command}\n\nPR number: ${previous} → ${current}`, [
+				{ label: "Review existing rule…", value: "review" },
+				{ label: "Create a new rule…", value: "new" },
+				{ label: "Back", value: "back" },
+			]);
+			if (!action || action === "back") continue;
+			if (action === "new") update = undefined;
+		}
+		const scopes: BashRuleScope[] = ["session"];
+		if (!update || ctx.isProjectTrusted?.()) {
+			scopes.push("directory");
+			if (config.repoLocation) scopes.push("repo");
+		}
+		scopes.push("global");
+		const editRule = ctx.mode === "tui" ? editShellAllowRuleTui : editShellAllowRule;
+		const decision = await editRule(ctx.ui, shellLabel, targetCommand.command, argumentCommand, scopes, evaluation.pendingDangerous.length > 1, update);
 		if (decision) return decision;
 	}
 }

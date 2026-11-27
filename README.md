@@ -15,9 +15,9 @@ A small [pi](https://pi.dev) extension that adds a tool guard. **pi 0.84.4 or ne
 - `/yolo` temporarily toggles all tool-guard checks off. While enabled, the Working indicator shows a dancing Kirby animation beside `Vibing...`.
 - Agent Bash and PowerShell tool calls can be allowed or denied with regex rules at four levels: global config, repo config, directory config, and current session.
 - Write confirmations can allow the current operation once or add a scoped write-directory rule for the target file's folder or a custom path.
-- Interactive and RPC modes use the same standard dialog flow (`select` / `input` / `editor`), so permission requests behave consistently and RPC clients can proxy or answer them.
+- Interactive mode has a keyboard-driven shell rule editor. RPC mode keeps pi's standard dialogs so RPC clients can answer permission requests.
 - Concurrent permission requests are handled one at a time and recheck current rules when their turn begins, so a rule saved for one agent can automatically satisfy another agent's queued request.
-- In terminals that support OSC 7501, such as [Herdr Desktop](https://herdr.dev), pi reports active guard dialogs as waiting for input. All approval screens use pi's built-in dialogs. Status reporting requires pi 1.1.0 or newer. No Herdr extension is required.
+- In terminals that support OSC 7501, such as [Herdr Desktop](https://herdr.dev), pi reports active guard dialogs and the custom shell rule editor as waiting for permission. Requires pi 1.6.1 or newer. No Herdr extension is required.
 
 > This is a convenience guard, not a security sandbox. Pi extensions run with your full user permissions. For hard isolation, use OS permissions, containers, VMs, or sandboxing.
 
@@ -41,7 +41,7 @@ pi -e git:github.com/petereichinger/pi-tool-guard
 pi -e /path/to/pi-tool-guard
 ```
 
-This extension depends on `tree-sitter` and `tree-sitter-bash`. In plain Node.js, normal package resolution is usually enough. In pi's compiled runtime, bare package resolution for extension dependencies can fail even when the packages are installed. The extension therefore falls back to direct `node_modules` entry paths for those parser packages.
+This extension uses `tree-sitter` and `tree-sitter-bash` to parse Bash, and GraphQL.js to parse supported GitHub GraphQL queries. In plain Node.js, normal package resolution is usually enough. In pi's compiled runtime, bare package resolution for extension dependencies can fail even when the packages are installed. The extension therefore falls back to direct `node_modules` entry paths for those parser packages.
 
 ## Commands
 
@@ -209,20 +209,38 @@ Agent bash tool calls are parsed with Tree-sitter, so compound lines such as `ls
 
 Known read-only Bash commands such as `ls`, `cat`, `grep`, `rg`, safe `fd`, safe `find`, safe `sed`, and read-only `git` subcommands are treated as harmless unless they write through shell redirection. A `cd` to the current working directory or one of its subdirectories is also harmless; native Linux paths, Windows drive paths, and Windows Git Bash/MSYS drive paths such as `/d/source/repo` are supported. Destinations outside that tree or containing unresolved shell expansion still require confirmation. Redirecting output to `/dev/null` (for example, `>/dev/null`, `2>/dev/null`, or `&>/dev/null`) remains harmless. `fd`/`fdfind` calls that use exec actions (`-x`/`--exec` or `-X`/`--exec-batch`) are treated as potentially harmful. Unknown commands and known mutating patterns are treated as potentially harmful.
 
-When a potentially harmful agent Bash or PowerShell tool call is requested, interactive and RPC modes use the same sequential `select` dialogs and a prefilled `editor` for regex rules. PowerShell scripts are currently evaluated as one conservative, potentially harmful command; no PowerShell syntax is assumed harmless. The prompt shows each analyzed command part, including any parser error. Each rule-saving request repeats the current sub-command so it remains visible as one dialog replaces the next. Rule saving happens per dangerous parsed sub-command: if some dangerous parts are already allowed by rules, only the remaining dangerous parts are prompted for. For each prompted sub-command, the dialog offers:
+When a potentially harmful agent Bash or PowerShell tool call is requested, interactive and RPC modes begin with the same approval prompt. PowerShell scripts are currently evaluated as one conservative, potentially harmful command; no PowerShell syntax is assumed harmless. The prompt shows each analyzed command part, including any parser error. Each rule-saving request repeats the current sub-command so it remains visible as one dialog replaces the next. Rule saving happens per dangerous parsed sub-command: if some dangerous parts are already allowed by rules, only the remaining dangerous parts are prompted for. For each prompted sub-command, the dialog offers:
 
 - `Allow for this session` is first. It saves an exact rule for the highlighted command without extra dialogs.
 - `Save allow rule…` opens the rule editor for the highlighted command.
 - `Allow once` approves the whole tool call without saving a rule.
 - `Deny` blocks the call.
 
-The rule editor shows every argument of a supported simple Bash command, including fixed flags and literal quoted arguments. Each starts as `Exact`. `Custom regex…` matches the entire value of one parsed argument. For example, set the rule for `--run-id=123` to `--run-id=[0-9]+`. The executable, argument count and order, and exact arguments stay fixed. The regex cannot match across arguments or absorb shell syntax. A standalone number also offers `Any number`, and a plain path-shaped argument offers `Path pattern…`, prefilled with `<anypath>`.
+The TUI rule editor opens on the command's arguments by default, with each argument initially set to `Exact`. Use `Tab` and `Shift+Tab` to change the rule scope (`session`, `directory`, `repo`, or `global`). `Custom regex…` matches the entire value of one parsed argument. For example, set the rule for `--run-id=123` to `--run-id=[0-9]+`. The executable, argument count and order, and exact arguments stay fixed. The regex cannot match across arguments or absorb shell syntax. A standalone number also offers `Any number`, and a plain path-shaped argument offers `Path pattern…`, prefilled with `<anypath>`. The editor validates the rule against the current command before saving.
+
+The editor groups adjacent paths (including quoted or escaped paths), numbers, URLs, repeated `--name=value` options, and known option–value pairs such as `gcc -I src -I vendor`. It also groups operands after `--`. Automatic path, number, and URL groups start in their type-specific match mode. Known compiler options such as `gcc -I` keep the flag fixed and match directory values. Other groups and individual arguments start exact. Use **Advanced… → Change argument groups…** to select a range manually or ungroup an existing range.
+
+Each row starts with its matching mode, for example `[Exact] --output` or `[Any path] docs/a.md docs/b.md`. The values align in a second column, and exact modes are dimmed. On the main argument screen, press `Ctrl+Enter` to save and allow at the displayed scope. To allow variation, open the group and choose its type-specific action (selected by default) or `Wildcard (.*)`. `Match paths`, `Match numbers`, and `Match URLs` apply built-in patterns without opening an editor. `Match paths` includes relative and absolute path-shaped values. For a narrower rule, choose `Path pattern…` on a path group. For example, `docs/<anypath>` matches one or more relative paths under `docs/`, including paths with quoted spaces, but not `src/` or `..` traversal. It checks argument text, not where symlinks lead. `Match option values…` lets you edit a regex. These rules match one or more items anywhere in the command, with no count to set. All rules before and after the group must still match in order. The wildcard accepts empty and quoted literal values, but it cannot introduce options or shell expansions. Option names stay fixed, and an option–value pair repeats as a unit. Git pathspecs are not necessarily literal filenames.
+
+Recognized unordered argument sets start as **Approved set**. For example, `gh pr view 13310 --json isDraft,headRefOid,state --jq '{isDraft,headRefOid,state}'` saves separate sets for `--json` and `--jq`. Each option accepts a non-empty subset in any order. Complex jq filters, aliases, duplicate fields, and unrecognized syntax do not use set matching. Recognition is specific to the command and option, not inferred from punctuation. The initial contracts cover `gh pr view` and `gh pr list` with separate option values.
+
+If a command only needs new set members and exactly one existing rule can be updated, **Save allow rule…** lists the additions per option and selects **Update rule** at the existing scope. Change the scope to **Move and update rule** instead. This moves the entire rule, including previously approved values. Both actions preserve rule metadata and start with the original match conditions. You can edit another condition when it maps to one argument or group in the current command. For example, change an exact pull request number to **Any number**. Edited conditions apply to all approved values. Deny rules still take precedence.
+
+For `gh pr view`, **Save allow rule…** can offer **Review existing rule…** if exactly one structured rule matches apart from a changed numeric PR number and, optionally, new set members. The operation and option layout must stay fixed. The editor highlights the saved and requested numbers. It does not replace or widen the number unless you choose to do so, and it blocks updating until the draft matches the request.
+
+For supported `gh api graphql` calls, **Save allow rule…** shows the pinned host, repository, query, and typed PR number separately. The PR number defaults to **Exact**; select **Any number** to allow a different positive GraphQL `Int` for the same query and repository. For example:
+
+```bash
+gh api graphql --hostname github.com -f 'query=query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){title}}}' -f owner=octocat -f repo=Hello-World -F number=13310
+```
+
+The rule accepts formatting changes to the single-line query, but not changes to fields, aliases, order, or nesting. Only this read-query shape with explicit `github.com`, literal inputs, and these three variables is supported. File and stdin payloads, extra options, mutations, directives, and fragments use normal approval. Deny rules still take precedence.
 
 Standalone quoted variable references such as `"$tmp"` and `"${tmp}"` also get an argument row. Their custom regex matches the full shell spelling, including quotes, not the variable's value. A literal argument regex cannot match a variable reference, and a variable reference regex cannot match a literal, unquoted expansion, or command substitution.
 
 `<anypath>` matches a plain relative path, including subdirectories, but not absolute paths, `.` or `..` components, shell syntax, or an argument starting with `-`, `+`, or `@`. Edit it to `docs/<anypath>.md` to require the `docs/` prefix and `.md` suffix. Use a variable rule only when any matching value is acceptable for that command. A path rule matches text, not filesystem permissions or symlink destinations.
 
-For PowerShell and unsupported Bash syntax, such as redirections or command substitutions in the command being edited, the editor still offers exact and full-command regex rules. Use `Advanced: Full-command regex…` if the command shape must vary. The editor starts with an exact-match regex. Choose a scope (`session`, `directory`, `repo`, or `global`) and select `Save & allow` to save the draft. A compound call with multiple pending commands also offers `Allow all pending for this session (exact commands)` in the editor.
+For PowerShell and unsupported Bash syntax, such as redirections or command substitutions, the editor offers exact and full-command regex rules. Use `Advanced…` → `Full-command regex…` to edit a regex for the entire command. `Advanced…` also offers `Allow all pending for this session (exact commands)` for compound calls with multiple pending commands. RPC uses the built-in selectors and regex editor without grouping or scope shortcuts.
 
 ## Important caveats
 

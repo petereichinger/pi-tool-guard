@@ -1,12 +1,13 @@
-import { addPersistentRule, loadConfigs } from "./config-store.ts";
+import { addPersistentRule, loadConfigs, updateBashAllowRule } from "./config-store.ts";
 import { analyzeBash, formatBashAnalysis } from "./bash-analysis.ts";
-import { compileBashArgumentPattern, parseBashArgumentCommand, type BashArgumentCommand } from "./bash-argument-rules.ts";
+import { compileBashArgumentPattern, expandBashArgumentSets, matchesBashArgumentPattern, parseBashArgumentCommand, type BashArgumentCommand } from "./bash-argument-rules.ts";
+import { suggestSimilarBashRule } from "./bash-rule-similarity.ts";
 import { evaluateBashAnalysis } from "./bash-evaluation.ts";
 import { analyzePowerShell } from "./powershell-analysis.ts";
-import { addExactRule, exactRuleSource, formatDisplayedBashCommand, matchingBashRule, ruleLabel } from "./rule-utils.ts";
+import { addExactRule, compileStoredBashRule, exactRuleSource, formatDisplayedBashCommand, matchingBashRule, ruleLabel } from "./rule-utils.ts";
 import type { PermissionRequestRunner } from "./permission-queue.ts";
 import { selectBashDecision } from "./ui.ts";
-import type { BashRule, GitTarget, LoadedConfigState } from "./types.ts";
+import type { BashRule, BashSetUpdate, GitTarget, LoadedConfigState } from "./types.ts";
 
 const runImmediately: PermissionRequestRunner = (request) => request();
 
@@ -90,6 +91,21 @@ export async function confirmShell(
 			}
 
 			const target = evaluation.pendingDangerous[0]!;
+			const parsed = argumentCommands.get(target.command);
+			const candidates = parsed ? [...bashAllowRules, ...activeConfig.allowRules].flatMap((rule) => {
+				if (!rule.argumentPattern || "graphqlPattern" in rule.argumentPattern) return [];
+				const expansion = expandBashArgumentSets(rule.argumentPattern, parsed);
+				const update = expansion ? { ...expansion, mismatch: undefined } : suggestSimilarBashRule(rule.argumentPattern, parsed);
+				return update ? [{ rule, update }] : [];
+			}) : [];
+			const exactUpdates = candidates.filter(({ update }) => !update.mismatch);
+			const eligible = exactUpdates.length ? exactUpdates : candidates;
+			const candidate = eligible.length === 1 ? eligible[0] : undefined;
+			const review: BashSetUpdate | undefined = candidate && parsed ? {
+				scope: candidate.rule.scope, pattern: candidate.update.pattern,
+				additions: candidate.update.additions.map(({ index, values }) => ({ index, argument: parsed.arguments[index - 1]!.value, values })),
+				mismatch: candidate.update.mismatch,
+			} : undefined;
 			const decision = await selectBashDecision(
 				ctx,
 				evaluation,
@@ -97,6 +113,7 @@ export async function confirmShell(
 				target.index,
 				activeConfig,
 				shellLabel,
+				review,
 			);
 			if (!decision || decision.type === "block") return { block: true, reason: "Blocked by user" } as const;
 			if (decision.type === "allow-once") return undefined;
@@ -109,15 +126,37 @@ export async function confirmShell(
 				continue;
 			}
 
+			if (decision.type === "expand-set-rule") {
+				if (!candidate) return { block: true, reason: "No unambiguous matching rule to update" } as const;
+				const { rule, update } = candidate;
+				try {
+					const pattern = decision.pattern ?? update.pattern;
+					if (!parsed || !matchesBashArgumentPattern(compileBashArgumentPattern(pattern), parsed)) {
+						throw new Error("The edited rule does not match this sub-command.");
+					}
+					await updateBashAllowRule(ctx, rule, pattern, decision.scope, bashAllowRules, onSessionRulesChanged);
+					if (rule.scope !== "session" || decision.scope !== "session") activeConfig = await loadConfigs(ctx);
+				} catch (error) {
+					const reason = `Could not update ${rule.scope} rule: ${error instanceof Error ? error.message : String(error)}`;
+					ctx.ui.notify(reason, "error");
+					return { block: true, reason } as const;
+				}
+				ctx.ui.notify(rule.scope === decision.scope ? `Updated ${rule.scope} Bash allow rule.` :
+					`Moved Bash allow rule from ${rule.scope} to ${decision.scope} and updated it.`, "info");
+				continue;
+			}
+
 			const entry = decision.mode === "exact" ? exactRuleSource(target.command)
-				: decision.mode === "arguments" ? decision.pattern : decision.source;
+				: decision.mode === "regex" ? decision.source : decision.pattern;
 
 			try {
 				const metadata = { scope: decision.scope, list: "allow" as const };
 				const rule: BashRule = typeof entry === "string"
 					? { ...metadata, source: entry, regex: new RegExp(entry) }
-					: { ...metadata, argumentPattern: compileBashArgumentPattern(entry) };
-				const argumentCommand = decision.mode === "arguments" ? await getArgumentCommand(target.command) : undefined;
+					: "kind" in entry
+						? compileStoredBashRule({ argumentPattern: entry }, decision.scope, "allow")
+						: { ...metadata, argumentPattern: compileBashArgumentPattern(entry) };
+				const argumentCommand = typeof entry === "string" ? undefined : await getArgumentCommand(target.command);
 				if (!matchingBashRule(target.command, [rule], argumentCommand)) {
 					return { block: true, reason: `The allow rule does not match this sub-command: ${target.command}` } as const;
 				}

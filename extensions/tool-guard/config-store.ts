@@ -1,5 +1,7 @@
 import { createScopedJsonStore, resolveScopedConfigLocations } from "pi-scoped-config";
 import { realpathSync } from "node:fs";
+import { stat } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { canonicalizeForPolicy, stripAtPrefix } from "./path-policy.ts";
 import type { BashArgumentPattern } from "./bash-argument-rules.ts";
@@ -7,12 +9,15 @@ import { compileStoredBashRule, compileStoredBashRules, storedBashRule } from ".
 import type {
 	BashRule,
 	BashRuleList,
+	BashRuleScope,
 	GitTarget,
 	LoadedConfigFile,
 	LoadedConfigState,
 	PermissionConfig,
 	PersistentBashRuleScope,
 	RepoConfigLocation,
+	StoredBashRule,
+	StructuredBashPattern,
 	StoredWriteDirectoryRule,
 	WriteDirectoryRule,
 } from "./types.ts";
@@ -239,7 +244,7 @@ export function invalidateConfigCache() {
 async function loadWritableConfig(
 	ctx: any,
 	scope: PersistentBashRuleScope,
-): Promise<{ path: string; config: PermissionConfig }> {
+): Promise<{ path: string; sourcePath?: string; config: PermissionConfig }> {
 	const trusted = projectIsTrusted(ctx);
 	if (scope !== "global" && !trusted) {
 		throw new Error(`Cannot write ${scope} config for an untrusted project`);
@@ -251,8 +256,10 @@ async function loadWritableConfig(
 		if (scope === "repo") throw new Error("Not inside a Git repository; repo scope is unavailable");
 		throw new Error(`${scope} config is unavailable`);
 	}
+	if (file.errors.length > 0) throw new Error(file.errors.join("\n"));
 	return {
 		path: file.writePath,
+		sourcePath: file.sourcePath,
 		config: structuredClone(file.value ?? defaultConfig()) as PermissionConfig,
 	};
 }
@@ -261,7 +268,7 @@ async function saveConfigFile(path: string, config: PermissionConfig) {
 	await configStore.write(path, config);
 }
 
-export async function addPersistentRule(ctx: any, scope: PersistentBashRuleScope, list: BashRuleList, sourceOrPattern: string | BashArgumentPattern) {
+export async function addPersistentRule(ctx: any, scope: PersistentBashRuleScope, list: BashRuleList, sourceOrPattern: string | StructuredBashPattern) {
 	const entry = typeof sourceOrPattern === "string" ? { source: sourceOrPattern } : { argumentPattern: sourceOrPattern };
 	const rule = compileStoredBashRule(entry, scope, list);
 	const file = await loadWritableConfig(ctx, scope);
@@ -270,6 +277,129 @@ export async function addPersistentRule(ctx: any, scope: PersistentBashRuleScope
 	file.config.bash.deny ??= [];
 	file.config.bash[list]!.push(storedBashRule(rule));
 	await saveConfigFile(file.path, file.config);
+}
+
+type BashAllowRuleStore = {
+	entries: StoredBashRule[];
+	paths: string[];
+	save(entries: StoredBashRule[]): Promise<void>;
+};
+
+async function sameConfigFile(first: string, second: string): Promise<boolean> {
+	if (await canonicalizeForPolicy(first) === await canonicalizeForPolicy(second)) return true;
+	const metadata = await Promise.all([first, second].map(async (path) => {
+		try { return await stat(path, { bigint: true }); }
+		catch (error: any) {
+			if (error.code === "ENOENT") return undefined;
+			throw error;
+		}
+	}));
+	return metadata[0] !== undefined && metadata[1] !== undefined
+		&& metadata[0].dev === metadata[1].dev && metadata[0].ino === metadata[1].ino;
+}
+
+export async function updateBashAllowRule(
+	ctx: any,
+	rule: BashRule,
+	pattern: BashArgumentPattern,
+	destination: BashRuleScope,
+	sessionRules: BashRule[],
+	onSessionRulesChanged: () => void,
+): Promise<void> {
+	if (rule.list !== "allow") throw new Error("Only Bash allow rules can be updated");
+	const original = storedBashRule(rule);
+	const replacement = { ...(typeof original === "string" ? {} : original), argumentPattern: pattern };
+	delete replacement.source;
+	const compiled = compileStoredBashRule(replacement, destination, "allow");
+	const updated = storedBashRule(compiled);
+	invalidateConfigCache();
+
+	const openStore = async (scope: BashRuleScope): Promise<BashAllowRuleStore> => {
+		if (scope === "session") {
+			const rules = [...sessionRules];
+			const entries = rules.map(storedBashRule);
+			return {
+				entries, paths: [],
+				async save(next) {
+					const previous = [...sessionRules];
+					const nextRules = next.map((entry) => {
+						const index = entries.findIndex((candidate) => isDeepStrictEqual(candidate, entry));
+						return index === -1 ? compileStoredBashRule(entry, "session", "allow") : rules[index];
+					});
+					sessionRules.splice(0, sessionRules.length, ...nextRules);
+					try { onSessionRulesChanged(); }
+					catch (error) {
+						sessionRules.splice(0, sessionRules.length, ...previous);
+						try { onSessionRulesChanged(); }
+						catch (rollbackError) {
+							throw new AggregateError([error, rollbackError], "Session rule save failed; rollback failed", { cause: error });
+						}
+						throw error;
+					}
+				},
+			};
+		}
+		const file = await loadWritableConfig(ctx, scope);
+		return {
+			entries: file.config.bash?.allow ?? [],
+			paths: [...new Set([file.path, file.sourcePath].filter((path): path is string => path !== undefined))],
+			async save(entries) {
+				const config = structuredClone(file.config);
+				config.bash ??= {};
+				config.bash.allow = entries;
+				if (Array.isArray(config.bashAllowRules)) config.bashAllowRules = entries;
+				await saveConfigFile(file.path, config);
+			},
+		};
+	};
+
+	try {
+		const source = await openStore(rule.scope);
+		const indices = source.entries.flatMap((entry, index) => isDeepStrictEqual(entry, original) ? [index] : []);
+		if (indices.length !== 1) {
+			throw new Error(`The ${rule.scope} Bash allow rule no longer exists or has changed, or is not unique`);
+		}
+		const index = indices[0];
+		const target = destination === rule.scope ? source : await openStore(destination);
+		if (target !== source) {
+			for (const sourcePath of source.paths) {
+				for (const targetPath of target.paths) {
+					if (await sameConfigFile(sourcePath, targetPath)) {
+						throw new Error("Cannot move Bash allow rules between scopes that use the same config file");
+					}
+				}
+			}
+		}
+		const duplicate = target.entries.some((entry, entryIndex) => {
+			if (target === source && entryIndex === index) return false;
+			try {
+				const candidate = compileStoredBashRule(entry, destination, "allow");
+				return candidate.argumentPattern !== undefined && "pattern" in candidate.argumentPattern
+					&& compiled.argumentPattern !== undefined && "pattern" in compiled.argumentPattern
+					&& isDeepStrictEqual(candidate.argumentPattern.pattern, compiled.argumentPattern.pattern);
+			} catch { return false; }
+		});
+		if (duplicate) throw new Error(`The ${destination} scope already contains this Bash allow rule`);
+
+		const remaining = source.entries.filter((_entry, entryIndex) => entryIndex !== index);
+		if (target === source) {
+			const entries = [...source.entries];
+			entries[index] = updated;
+			await source.save(entries);
+			return;
+		}
+		await source.save(remaining);
+		try { await target.save([...target.entries, updated]); }
+		catch (error) {
+			try { await source.save(source.entries); }
+			catch (rollbackError) {
+				throw new AggregateError([error, rollbackError], "Bash allow rule move failed; rollback failed to restore the original source rule", { cause: error });
+			}
+			throw error;
+		}
+	} finally {
+		invalidateConfigCache();
+	}
 }
 
 export async function addPersistentWriteDirectory(ctx: any, scope: PersistentBashRuleScope, directory: string) {

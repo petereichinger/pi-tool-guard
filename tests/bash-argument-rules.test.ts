@@ -295,6 +295,94 @@ test("formats typed patterns with fixed raw arguments and readable variable slot
 	assert.equal(formatBashArgumentPattern(compiled.pattern), "'tool' 'fixed argument' <number> docs/<anypath>.md <regex \"\">");
 });
 
+test("trailing repeats preserve fixed prefix choices and match each parsed argument independently", async () => {
+	const created = createBashArgumentPattern(await literal("git show 12 docs/a.md docs/b.md"),
+		new Map([[1, { kind: "number" }]]),
+		{ start: 2, choice: { kind: "path", pattern: "docs/<anypath>.md" }, min: 1 });
+	assert.deepEqual(created.arguments, [{ kind: "exact", raw: "show" }, { kind: "number" }]);
+	const compiled = compileBashArgumentPattern(created);
+	for (const command of ["git show 99 docs/c.md", "git show 0 docs/a.md docs/sub/b.md docs/c.md"]) {
+		assert.ok(await matches(compiled, command), command);
+	}
+	for (const command of ["git show 99", "git diff 99 docs/a.md", "git show x docs/a.md",
+		"git show 99 docs/a.md other/b.md", "git show 99 'docs/a.md docs/b.md'",
+		"git show 99 docs/a.md; other", "git show 99 docs/a.md > out", "git show 99 docs/*.md"]) {
+		assert.equal(await matches(compiled, command), false, command);
+	}
+});
+
+test("repeat bounds support default one-or-more, zero minimum, and inclusive maximum", async () => {
+	const base = { executable: "tool", arguments: [{ kind: "exact", raw: "fixed" }] };
+	const defaultRepeat = compileBashArgumentPattern({ ...base, repeat: { choice: { kind: "number" } } });
+	assert.equal(defaultRepeat.pattern.repeat?.min, 1);
+	assert.equal(await matches(defaultRepeat, "tool fixed"), false);
+	assert.ok(await matches(defaultRepeat, "tool fixed 1 2 3"));
+	for (const [min, max] of [[0, 0], [0, 2], [1, 2], [2, 2]]) {
+		const compiled = compileBashArgumentPattern({ ...base, repeat: { choice: { kind: "number" }, min, max } });
+		for (let count = 0; count < 4; count += 1) {
+			assert.equal(await matches(compiled, `tool fixed${" 1".repeat(count)}`), count >= min && count <= max);
+		}
+		assert.equal(await matches(compiled, "tool"), false);
+	}
+	const empty = createBashArgumentPattern(await literal("tool fixed"), new Map(),
+		{ start: 1, choice: { kind: "number" }, min: 0, max: 0 });
+	assert.ok(await matches(compileBashArgumentPattern(empty), "tool fixed"));
+});
+
+test("broad repeat regexes cannot consume boundaries, flags, or unknown expansion values", async () => {
+	const compiled = compileBashArgumentPattern(createBashArgumentPattern(await literal("git show a"), new Map(),
+		{ start: 1, choice: { kind: "regex", source: ".*" }, min: 1 }));
+	for (const command of ["git show a b", "git show 'a b'", "git show ''", "git show 'literal; > text'"]) {
+		assert.ok(await matches(compiled, command), command);
+	}
+	for (const command of ["git show --output=file", "git show '-p'", 'git show "--help"',
+		"git show a --exec=other", 'git show "$input"', "git show a && other", "git show $(other)"]) {
+		assert.equal(await matches(compiled, command), false, command);
+	}
+	const separate = compileBashArgumentPattern({ executable: "tool", arguments: [],
+		repeat: { choice: { kind: "regex", source: "a b" } } });
+	assert.ok(await matches(separate, "tool 'a b'"));
+	assert.equal(await matches(separate, "tool a b"), false);
+});
+
+test("repeat validation rejects malformed shapes, bounds, overlapping choices, and nonmatching originals", async () => {
+	const base = { executable: "tool", arguments: [], repeat: { choice: { kind: "number" }, min: 1 } };
+	for (const repeat of [undefined, null, [], {}, { ...base.repeat, extra: true },
+		{ choice: { kind: "exact", raw: "1" } }, { choice: { kind: "expansion-regex", source: ".*" } },
+		...[undefined, null, -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "1"].flatMap((value) => [
+			{ ...base.repeat, min: value }, { ...base.repeat, max: value },
+		]), { ...base.repeat, min: 2, max: 1 }, { ...base.repeat, choice: { kind: "regex", source: "[" } }]) {
+		assert.throws(() => compileBashArgumentPattern({ ...base, repeat }), Error, JSON.stringify(repeat));
+	}
+	const command = await literal("tool fixed 1 2");
+	for (const start of [-1, 0.5, NaN, 4]) {
+		assert.throws(() => createBashArgumentPattern(command, new Map(), { start, choice: { kind: "number" }, min: 1 }));
+	}
+	assert.throws(() => createBashArgumentPattern(command, new Map([[1, { kind: "number" }]]),
+		{ start: 1, choice: { kind: "number" }, min: 1 }));
+	for (const repeat of [
+		{ start: 0, choice: { kind: "number" } as BashArgumentChoice, min: 1 },
+		{ start: 1, choice: { kind: "number" } as BashArgumentChoice, min: 3 },
+		{ start: 1, choice: { kind: "number" } as BashArgumentChoice, min: 0, max: 1 },
+	]) assert.throws(() => createBashArgumentPattern(command, new Map(), repeat));
+	const flagCommand = await literal("git --help");
+	assert.throws(() => createBashArgumentPattern(flagCommand, new Map(),
+		{ start: 0, choice: { kind: "regex", source: ".*" }, min: 1 }));
+});
+
+test("repeat patterns round trip without retaining input references and format their bounds", async () => {
+	const choice: BashArgumentChoice = { kind: "regex", source: "a|b" };
+	const created = createBashArgumentPattern(await literal("tool fixed a"), new Map(), { start: 1, choice, min: 1, max: 3 });
+	choice.source = "no";
+	const persisted = JSON.parse(JSON.stringify(created));
+	const compiled = compileBashArgumentPattern(persisted);
+	persisted.repeat.choice.source = "no";
+	persisted.repeat.min = 4;
+	assert.deepEqual(compiled.pattern, created);
+	assert.ok(await matches(compiled, "tool fixed b a"));
+	assert.equal(formatBashArgumentPattern(created), 'tool fixed [<regex "a|b">]{1,3}');
+});
+
 test("parsed snapshots remain valid after more parses and native tree release", async () => {
 	const command = await literal("tool 12 docs/a.md");
 	await Promise.all(Array.from({ length: 50 }, (_, index) => literal(`other ${index} other/file.md`)));

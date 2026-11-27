@@ -50,9 +50,8 @@ function withBunCompat<T>(load: () => T): T {
 		else if (descriptor?.configurable) delete versions.bun;
 		return load();
 	} finally {
-		if (!hadBun) return;
-		if (descriptor) Object.defineProperty(versions, "bun", { ...descriptor, value: bunVersion });
-		else if (bunVersion) versions.bun = bunVersion;
+		if (hadBun && descriptor) Object.defineProperty(versions, "bun", { ...descriptor, value: bunVersion });
+		else if (hadBun && bunVersion) versions.bun = bunVersion;
 	}
 }
 

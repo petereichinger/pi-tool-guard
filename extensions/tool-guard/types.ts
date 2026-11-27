@@ -1,4 +1,7 @@
 import type { BashArgumentPattern, CompiledBashArgumentPattern } from "./bash-argument-rules.ts";
+import type { GhGraphqlPattern } from "./gh-graphql-rule.ts";
+
+export type StructuredBashPattern = BashArgumentPattern | GhGraphqlPattern;
 
 export type BashRuleScope = "session" | "directory" | "repo" | "global";
 export type PersistentBashRuleScope = Exclude<BashRuleScope, "session">;
@@ -18,7 +21,7 @@ export type BashRegexRule = BashRuleCommon & {
 
 export type BashArgumentRule = BashRuleCommon & {
 	list: "allow";
-	argumentPattern: CompiledBashArgumentPattern;
+	argumentPattern: CompiledBashArgumentPattern | { graphqlPattern: GhGraphqlPattern };
 	source?: never;
 	regex?: never;
 };
@@ -124,13 +127,22 @@ export type BashAnalysisEvaluation = {
 	pendingDangerous: EvaluatedBashCommand[];
 };
 
+export type BashSetUpdate = {
+	scope: BashRuleScope;
+	pattern: BashArgumentPattern;
+	additions: readonly { index: number; argument: string; values: readonly string[] }[];
+	mismatch?: { index: number; patternIndex: number; previous: string; current: string };
+};
+
 export type BashDialogDecision =
 	| { type: "allow-once" }
 	| { type: "allow-session" }
+	| { type: "expand-set-rule"; scope: BashRuleScope; pattern?: BashArgumentPattern }
 	| { type: "block" }
 	| { type: "save"; scope: BashRuleScope; mode: "exact" }
 	| { type: "save"; scope: BashRuleScope; mode: "regex"; source: string }
-	| { type: "save"; scope: BashRuleScope; mode: "arguments"; pattern: BashArgumentPattern };
+	| { type: "save"; scope: BashRuleScope; mode: "arguments"; pattern: BashArgumentPattern }
+	| { type: "save"; scope: BashRuleScope; mode: "graphql"; pattern: GhGraphqlPattern };
 
 export type FileMutationSaveMode = "folder" | "custom";
 

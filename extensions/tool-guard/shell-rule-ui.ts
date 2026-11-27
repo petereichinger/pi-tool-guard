@@ -1,7 +1,10 @@
-import { createBashArgumentPattern, type BashArgumentChoice, type BashArgumentCommand } from "./bash-argument-rules.ts";
+import { createBashArgumentPattern, type BashArgument, type BashArgumentChoice, type BashArgumentCommand, type BashArgumentPattern } from "./bash-argument-rules.ts";
+import { suggestArgumentSets } from "./bash-argument-sets.ts";
+import { recognizeGhGraphqlRequest } from "./gh-graphql-rule.ts";
 import { escapeRegExp } from "./regex.ts";
-import { exactRuleSource } from "./rule-utils.ts";
-import type { BashDialogDecision, BashRuleScope } from "./types.ts";
+import { exactRuleSource, updateRuleLabel } from "./rule-utils.ts";
+import { createShellRuleUpdateDraft } from "./shell-rule-update.ts";
+import type { BashDialogDecision, BashRuleScope, BashSetUpdate } from "./types.ts";
 
 const permission = { blockedKind: "permission" } as const;
 const fullRegex = "Advanced: Full-command regex…";
@@ -35,6 +38,42 @@ async function editPattern(ui: ShellRuleUI, title: string, prefill: string, vali
 	}
 }
 
+function argumentLabel(choice?: BashArgumentChoice): string {
+	if (choice?.kind === "number") return "Any number";
+	if (choice?.kind === "set") return "Approved set";
+	if (choice?.kind === "path") return choice.pattern;
+	if (choice?.kind === "regex") return `Regex: ${displayRegex(choice.source)}`;
+	if (choice?.kind === "expansion-regex") return `Expansion regex: ${displayRegex(choice.source)}`;
+	return "Exact";
+}
+
+async function editArgument(
+	ui: ShellRuleUI, argument: BashArgument, index: number, previous: BashArgumentChoice | undefined,
+	set: BashArgumentChoice | undefined, validate: (choice: BashArgumentChoice) => void, replaceExact = false,
+): Promise<BashArgumentChoice | null | undefined> {
+	const exact = replaceExact ? `Replace exact value with ${argument.raw}` : "Exact";
+	const mode = await ui.select(`Argument ${index + 1}: ${argument.raw}`, [
+		exact, ...(set ? ["Approved set (any order)"] : []),
+		...(argument.kind === "number" ? ["Any number"] : []),
+		...(argument.kind === "path" ? ["Path pattern…"] : []), "Custom regex…", "Back",
+	], permission);
+	if (mode === exact) return null;
+	if (mode === "Approved set (any order)") return set;
+	if (mode === "Any number" && argument.kind === "number") return { kind: "number" };
+	if (mode !== "Custom regex…" && (mode !== "Path pattern…" || argument.kind !== "path")) return undefined;
+	const path = mode === "Path pattern…";
+	const regexKind = argument.kind === "expansion" ? "expansion-regex" : "regex";
+	const prefill = path ? (previous?.kind === "path" ? previous.pattern : "<anypath>")
+		: (previous?.kind === regexKind ? previous.source : escapeRegExp(argument.value));
+	const heading = path ? "Edit Bash path pattern" : `Custom regex · Argument ${index + 1}`;
+	const hint = path ? "<anypath> matches a relative path, including subfolders. Example: docs/<anypath>.md"
+		: regexKind === "expansion-regex" ? "Matches the complete shell spelling, including quotes, not the variable's value. No ^ or $ needed."
+		: "Matches the entire argument value. No ^ or $ needed.";
+	const toChoice = (input: string): BashArgumentChoice => path ? { kind: "path", pattern: input } : { kind: regexKind, source: input };
+	const pattern = await editPattern(ui, `${heading}\n\nOriginal: ${argument.value}\n${hint}`, prefill, (input) => validate(toChoice(input)));
+	return pattern === undefined ? undefined : toChoice(pattern);
+}
+
 export async function editShellAllowRule(
 	ui: ShellRuleUI,
 	shellLabel: string,
@@ -42,8 +81,70 @@ export async function editShellAllowRule(
 	parsed: BashArgumentCommand | undefined,
 	scopes: BashRuleScope[],
 	canSaveBatch: boolean,
+	setUpdate?: BashSetUpdate,
 ): Promise<BashDialogDecision | undefined> {
-	const choices = new Map<number, BashArgumentChoice>();
+	if (setUpdate && parsed) {
+		const draft = createShellRuleUpdateDraft(setUpdate, parsed);
+		type Entry = BashArgumentPattern["arguments"][number];
+		let scope = setUpdate.scope;
+		const additions = setUpdate.additions.map(({ argument, values }) => `${argument}: add ${values.join(", ")}`);
+		while (true) {
+			const action = updateRuleLabel(setUpdate.scope, scope);
+			const scopeRow = `Scope: ${scope}`;
+			const title = [`Save ${shellLabel} allow rule`, "", `Command: ${command}`, "", ...additions,
+				...(setUpdate.scope === scope ? [] : ["", "Moves the entire rule, including previously approved values."]),
+				...(draft.changed() ? ["Edited conditions apply to all approved values."] : []),
+				...(setUpdate.mismatch && !draft.ready() ? [`PR number: ${setUpdate.mismatch.previous} → ${setUpdate.mismatch.current}. Resolve the mismatch before updating.`] : []),
+			].join("\n");
+			const rows = new Map([...draft.byArgument()].filter(([, binding]) => binding.editable).map(([index, binding]) => {
+				const { entry, end } = binding;
+				const label = entry.kind === "group" ? `Group ${index + 1}: ${parsed.arguments.slice(index, end).map(({ raw }) => raw).join(" ")}` :
+					`Argument ${index + 1}: ${parsed.arguments[index]!.raw}  [${argumentLabel(entry.kind === "exact" ? undefined : entry)}]`;
+				return [label, binding] as const;
+			}));
+			const selected = await ui.select(title, [...(draft.ready() ? [action] : []), ...rows.keys(), scopeRow, "Cancel"], permission);
+			if (draft.ready() && selected === action) return draft.decision(scope);
+			if (selected === scopeRow) {
+				const next = await ui.select(`Save ${shellLabel} allow rule scope`, scopes, permission);
+				scope = scopes.find((candidate) => candidate === next) ?? scope;
+				continue;
+			}
+			const binding = selected ? rows.get(selected) : undefined;
+			if (!binding) return undefined;
+			const { entry, index, start, end } = binding;
+			const args = parsed.arguments.slice(start, end);
+			if (entry.kind !== "group") {
+				const replacement = (choice: BashArgumentChoice | null): Entry[] => [choice ?? { kind: "exact", raw: args[0]!.raw }];
+				const choice = await editArgument(ui, args[0]!, start, entry.kind === "exact" ? undefined : entry, undefined,
+					(value) => draft.validate(index, replacement(value)), setUpdate.mismatch?.index === start && !draft.ready());
+				if (choice !== undefined) draft.replace(index, replacement(choice));
+				continue;
+			}
+			const last = entry.items.at(-1)!;
+			const first = entry.items[0];
+			const canEditValue = last.kind !== "exact" && (entry.items.length === 1 || (entry.items.length === 2 && first.kind === "exact" && first.raw.startsWith("-")));
+			const mode = await ui.select(selected!, ["Keep exact list", ...(canEditValue ? ["Custom value regex…"] : []), "Back"], permission);
+			if (mode === "Keep exact list") draft.replace(index, args.map(({ raw }) => ({ kind: "exact", raw })));
+			if (mode === "Custom value regex…" && canEditValue) {
+				const replacement = (source: string): Entry[] => [{ kind: "group", items: [...entry.items.slice(0, -1),
+					last.kind === "attached-option" ? { ...last, source } : { kind: "regex", source }] }];
+				const values = (entry.items.length === 2 ? args.filter((_, i) => i % 2 === 1) : args).map(({ value }) =>
+					last.kind === "attached-option" ? value.slice(last.name.length + 1) : value);
+				const prefill = last.kind === "regex" || last.kind === "attached-option" ? last.source : [...new Set(values.map(escapeRegExp))].join("|");
+				const source = await editPattern(ui, "Matches each complete group value", prefill, (value) => draft.validate(index, replacement(value)));
+				if (source !== undefined) draft.replace(index, replacement(source));
+			}
+		}
+	}
+	const graphql = recognizeGhGraphqlRequest(parsed);
+	let anyPrNumber = false;
+	const sets = parsed ? suggestArgumentSets(parsed) : new Map();
+	const choices = new Map<number, BashArgumentChoice>(sets);
+	const setChoice = (index: number, choice: BashArgumentChoice) => {
+		if (choice.kind === "set") choices.delete(index - 1);
+		if (choices.get(index + 1)?.kind === "set") choices.delete(index + 1);
+		choices.set(index, choice);
+	};
 	let scope: BashRuleScope = "session";
 	let commandRegex: string | undefined;
 	let draftRegex = exactRuleSource(command);
@@ -52,14 +153,12 @@ export async function editShellAllowRule(
 		: "No editable Bash arguments. You can save the exact command or use a full-command regex.";
 
 	while (true) {
-		const rows = commandRegex === undefined ? parsed?.arguments.map(({ raw }, index) => {
-			const choice = choices.get(index);
-			const mode = choice?.kind === "number" ? "Any number"
-				: choice?.kind === "path" ? choice.pattern
-				: choice?.kind === "regex" ? `Regex: ${displayRegex(choice.source)}`
-				: choice?.kind === "expansion-regex" ? `Expansion regex: ${displayRegex(choice.source)}` : "Exact";
-			return `Argument ${index + 1}: ${raw}  [${mode}]`;
-		}) ?? [] : [];
+		const numberRow = graphql && `PR variable: number=${graphql.number} (Int)  [${anyPrNumber ? "Any number" : "Exact"}]`;
+		const rows = commandRegex !== undefined ? [] : graphql ? [
+			`Host: ${graphql.host}  [Exact]`, `Repository: ${graphql.owner}/${graphql.repo}  [Exact]`,
+			`Query: ${graphql.query}  [Exact]`, numberRow!,
+		] : (parsed?.arguments.map(({ raw }, index) =>
+			`Argument ${index + 1}: ${raw}  [${argumentLabel(choices.get(index))}]`) ?? []);
 		const scopeRow = `Scope: ${scope}`;
 		const regexRow = commandRegex === undefined ? fullRegex : `Full-command regex: ${displayRegex(commandRegex)}`;
 		const useExact = parsed ? "Use argument rules" : "Use exact command";
@@ -76,6 +175,7 @@ export async function editShellAllowRule(
 		if (selected === saveBatch && canSaveBatch) return { type: "allow-session" };
 		if (selected === "Save & allow") {
 			if (commandRegex !== undefined) return { type: "save", scope, mode: "regex", source: commandRegex };
+			if (graphql) return { type: "save", scope, mode: "graphql", pattern: { ...graphql, number: anyPrNumber ? null : graphql.number } };
 			if (!parsed || choices.size === 0) return { type: "save", scope, mode: "exact" };
 			return { type: "save", scope, mode: "arguments", pattern: createBashArgumentPattern(parsed, choices) };
 		}
@@ -97,33 +197,19 @@ export async function editShellAllowRule(
 			continue;
 		}
 
+		if (graphql) {
+			if (selected === numberRow) {
+				const mode = await ui.select(numberRow, ["Exact", "Any number", "Back"], permission);
+				if (mode === "Exact" || mode === "Any number") anyPrNumber = mode === "Any number";
+			}
+			continue;
+		}
 		const index = rows.indexOf(selected);
 		const argument = parsed?.arguments[index];
 		if (!parsed || !argument) return undefined;
-		const mode = await ui.select(`Argument ${index + 1}: ${argument.raw}`, [
-			"Exact",
-			...(argument.kind === "number" ? ["Any number"] : []),
-			...(argument.kind === "path" ? ["Path pattern…"] : []),
-			"Custom regex…",
-			"Back",
-		], permission);
-		if (mode === "Exact") choices.delete(index);
-		if (mode === "Any number" && argument.kind === "number") choices.set(index, { kind: "number" });
-		if (mode !== "Custom regex…" && (mode !== "Path pattern…" || argument.kind !== "path")) continue;
-
-		const previous = choices.get(index);
-		const path = mode === "Path pattern…";
-		const regexKind = argument.kind === "expansion" ? "expansion-regex" : "regex";
-		const prefill = path ? (previous?.kind === "path" ? previous.pattern : "<anypath>")
-			: (previous?.kind === regexKind ? previous.source : escapeRegExp(argument.value));
-		const patternHeading = path ? "Edit Bash path pattern" : `Custom regex · Argument ${index + 1}`;
-		const patternHint = path ? "<anypath> matches a relative path, including subfolders. Example: docs/<anypath>.md"
-			: regexKind === "expansion-regex" ? "Matches the complete shell spelling, including quotes, not the variable's value. No ^ or $ needed."
-			: "Matches the entire argument value. No ^ or $ needed.";
-		const toChoice = (input: string): BashArgumentChoice => path ? { kind: "path", pattern: input } : { kind: regexKind, source: input };
-		const pattern = await editPattern(ui, `${patternHeading}\n\nOriginal: ${argument.value}\n${patternHint}`, prefill, (input) => {
-			createBashArgumentPattern(parsed, new Map([[index, toChoice(input)]]));
-		});
-		if (pattern !== undefined) choices.set(index, toChoice(pattern));
+		const choice = await editArgument(ui, argument, index, choices.get(index), sets.get(index),
+			(value) => { createBashArgumentPattern(parsed, new Map([[index, value]])); });
+		if (choice === null) choices.delete(index);
+		else if (choice) setChoice(index, choice);
 	}
 }

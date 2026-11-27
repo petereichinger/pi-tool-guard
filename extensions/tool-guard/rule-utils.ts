@@ -1,7 +1,15 @@
 import { compileBashArgumentPattern, formatBashArgumentPattern, matchesBashArgumentPattern } from "./bash-argument-rules.ts";
 import type { BashArgumentCommand } from "./bash-argument-rules.ts";
+import { compileGhGraphqlPattern, matchesGhGraphqlPattern } from "./gh-graphql-rule.ts";
 import { escapeRegExp } from "./regex.ts";
 import type { BashCommandRisk, BashRegexRule, BashRule, BashRuleList, BashRuleScope, StoredBashRule } from "./types.ts";
+
+export const scopeLabels = { session: "Session", directory: "Directory", repo: "Repo", global: "Global" };
+
+export function updateRuleLabel(source: BashRuleScope, destination: BashRuleScope): string {
+	return source === destination ? `Update rule · ${scopeLabels[source]}` :
+		`Move and update rule · ${scopeLabels[source]} → ${scopeLabels[destination]}`;
+}
 
 const originalStoredRules = new WeakMap<BashRule, StoredBashRule>();
 
@@ -27,7 +35,11 @@ export function compileStoredBashRule(entry: unknown, scope: BashRuleScope, list
 	if (object && "argumentPattern" in object) {
 		if (list !== "allow") throw new Error("structured argument rules are only supported in allow lists");
 		if ("source" in object) throw new Error("a rule cannot contain both source and argumentPattern");
-		rule = { argumentPattern: compileBashArgumentPattern(object.argumentPattern), scope, list, description };
+		const pattern = object.argumentPattern as Record<string, unknown> | undefined;
+		const argumentPattern = pattern?.kind === "gh-graphql"
+			? { graphqlPattern: compileGhGraphqlPattern(pattern) }
+			: compileBashArgumentPattern(pattern);
+		rule = { argumentPattern, scope, list, description };
 	} else {
 		const source = typeof entry === "string" ? entry : object?.source;
 		if (typeof source !== "string" || !source) throw new Error("missing string source");
@@ -63,14 +75,16 @@ export function storedBashRule(rule: BashRule): StoredBashRule {
 	if (original !== undefined) return structuredClone(original);
 	const description = rule.description === undefined ? {} : { description: rule.description };
 	return rule.argumentPattern !== undefined
-		? { argumentPattern: structuredClone(rule.argumentPattern.pattern), ...description }
+		? { argumentPattern: structuredClone("graphqlPattern" in rule.argumentPattern ? rule.argumentPattern.graphqlPattern : rule.argumentPattern.pattern), ...description }
 		: { source: rule.source, ...description };
 }
 
 export function matchingBashRule(command: string, rules: BashRule[], argumentCommand?: BashArgumentCommand): BashRule | undefined {
 	return rules.find((rule) => {
 		if (rule.argumentPattern !== undefined) {
-			return rule.list === "allow" && argumentCommand !== undefined && matchesBashArgumentPattern(rule.argumentPattern, argumentCommand);
+			if (rule.list !== "allow" || argumentCommand === undefined) return false;
+			return "graphqlPattern" in rule.argumentPattern ? matchesGhGraphqlPattern(rule.argumentPattern.graphqlPattern, argumentCommand)
+				: matchesBashArgumentPattern(rule.argumentPattern, argumentCommand);
 		}
 		rule.regex.lastIndex = 0;
 		return rule.regex.test(command);
@@ -78,7 +92,12 @@ export function matchingBashRule(command: string, rules: BashRule[], argumentCom
 }
 
 export function formatBashRule(rule: BashRule): string {
-	return rule.argumentPattern !== undefined ? formatBashArgumentPattern(rule.argumentPattern.pattern) : `/${rule.source}/`;
+	if (!rule.argumentPattern) return `/${rule.source}/`;
+	if ("graphqlPattern" in rule.argumentPattern) {
+		const { host, owner, repo, number, query } = rule.argumentPattern.graphqlPattern;
+		return `gh api graphql --hostname ${host} (${owner}/${repo}, number=${number ?? "<number>"}) ${query}`;
+	}
+	return formatBashArgumentPattern(rule.argumentPattern.pattern);
 }
 
 export function ruleLabel(rule: BashRule): string {

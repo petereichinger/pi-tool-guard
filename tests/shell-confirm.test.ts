@@ -1,10 +1,200 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { confirmShell } from "../extensions/tool-guard/bash-confirm.ts";
+import { compileBashArgumentPattern, createBashArgumentPattern, parseBashArgumentCommand, type BashArgumentChoice } from "../extensions/tool-guard/bash-argument-rules.ts";
+import { suggestArgumentSets } from "../extensions/tool-guard/bash-argument-sets.ts";
 import { createPermissionRequestRunner } from "../extensions/tool-guard/permission-queue.ts";
 import type { BashRule, LoadedConfigState } from "../extensions/tool-guard/types.ts";
 
 const config = { allowRules: [], denyRules: [] } as unknown as LoadedConfigState;
+
+function savedArgumentPattern(rule: BashRule) {
+	assert.ok(rule.argumentPattern && "pattern" in rule.argumentPattern);
+	return rule.argumentPattern.pattern;
+}
+
+test("recognized field sets update one session rule only after explicit approval", async () => {
+	const rules: BashRule[] = [];
+	const prompts: { title: string; options: string[] }[] = [];
+	let action = "Save allow rule…";
+	let changes = 0;
+	let cancelledEditor = false;
+	const ctx = { cwd: process.cwd(), hasUI: true, ui: {
+		select: async (title: string, options: string[]) => {
+			prompts.push({ title, options });
+			if (title.startsWith("Save Bash allow rule")) {
+				if (action === "Deny") { cancelledEditor = true; return "Cancel"; }
+				return action === "Save allow rule…" ? "Save & allow" : action;
+			}
+			if (cancelledEditor) { cancelledEditor = false; return "Deny"; }
+			return "Save allow rule…";
+		},
+		notify: () => {},
+	} };
+	const run = (args: string, denies: BashRule[] = []) => confirmShell(ctx, "bash", `gh pr view 13310 ${args}`, rules, denies, config, () => { changes++; });
+	assert.equal(await run("--json isDraft,headRefOid,state --jq '{state,isDraft}'"), undefined);
+	assert.equal(rules.length, 1);
+	assert.equal(changes, 1);
+	assert.equal(prompts.length, 2);
+	rules[0]!.description = "Approved PR fields";
+	assert.equal(await run("--json state,isDraft --jq '{isDraft,state}'"), undefined);
+	assert.equal(prompts.length, 2);
+	const changed = "--json title,state --jq '{state,title}'";
+	action = "Deny";
+	assert.equal((await run(changed))?.block, true);
+	assert.deepEqual(prompts.at(-3)?.options, ["Allow for this session", "Save allow rule…", "Allow once", "Deny"]);
+	assert.ok(prompts.at(-2)?.options.includes("Update rule · Session"));
+	assert.ok(prompts.at(-2)?.options.includes("Scope: session"));
+	assert.equal(prompts.at(-2)?.options.some((option) => /Save & allow|Save as new rule|Advanced|Allow all pending|Allow and update/.test(option)), false);
+	assert.match(prompts.at(-2)?.title ?? "", /--json: add title\n--jq: add title/);
+	assert.equal(changes, 1);
+	assert.equal(rules.length, 1);
+	action = "Update rule · Session";
+	const deny: BashRule = { scope: "session", list: "deny", source: "title", regex: /title/ };
+	assert.equal((await run(changed, [deny]))?.block, true);
+	assert.equal(prompts.length, 5);
+	assert.equal(await run(changed), undefined);
+	assert.equal(changes, 2);
+	assert.equal(rules.length, 1);
+	assert.equal(rules[0]!.scope, "session");
+	assert.equal(rules[0]!.description, "Approved PR fields");
+	assert.equal(await run("--json isDraft,headRefOid,state --jq '{state,isDraft}'"), undefined);
+	assert.equal(await run("--json headRefOid,title --jq '{title}'"), undefined);
+	assert.equal(prompts.length, 7);
+	action = "Deny";
+	assert.equal((await run("--json headRefOid,title --jq '{headRefOid}'"))?.block, true);
+	assert.match(prompts.at(-2)?.title ?? "", /--jq: add headRefOid/);
+	assert.doesNotMatch(prompts.at(-2)?.title ?? "", /--json: add/);
+});
+
+for (const scenario of ["changed option layout", "ambiguous rules", "ambiguous similar rules"] as const) {
+	test(`set additions use the normal editor for ${scenario}`, async () => {
+		const parsed = (await parseBashArgumentCommand("gh pr view 13310 --json state"))!;
+		const pattern = createBashArgumentPattern(parsed, suggestArgumentSets(parsed));
+		const rules: BashRule[] = [{ scope: "session", list: "allow", description: "Keep this rule", argumentPattern: compileBashArgumentPattern(pattern) }];
+		if (scenario === "ambiguous rules") rules.push({ ...rules[0]! });
+		if (scenario === "ambiguous similar rules") {
+			const other = { ...pattern, arguments: [...pattern.arguments] };
+			other.arguments[2] = { kind: "exact", raw: "13312" };
+			rules.push({ scope: "session", list: "allow", argumentPattern: compileBashArgumentPattern(other) });
+		}
+		const before = JSON.stringify(rules);
+		let prompts = 0;
+		let changes = 0;
+		const result = await confirmShell({
+			cwd: process.cwd(), hasUI: true,
+			ui: {
+				select: async (_title: string, options: string[]) => {
+					prompts++;
+					if (prompts === 1) return "Save allow rule…";
+					if (prompts === 2) {
+						assert.ok(options.includes("Save & allow"));
+						assert.ok(options.includes("Advanced: Full-command regex…"));
+						assert.equal(options.some((label) => /Update rule|Move and update rule/.test(label)), false);
+						return "Cancel";
+					}
+					assert.equal(prompts, 3);
+					return "Deny";
+				},
+				notify: () => {},
+			},
+		}, "bash", `gh pr view ${scenario === "ambiguous similar rules" ? "13311" : "13310"} --json state,title${scenario === "changed option layout" ? " --comments" : ""}`, rules, [], config, () => changes++);
+		assert.equal(result?.block, true);
+		assert.equal(prompts, 3);
+		assert.equal(changes, 0);
+		assert.equal(JSON.stringify(rules), before);
+	});
+}
+
+test("edited set update persists the changed numeric condition through real confirmation", async () => {
+	const parsed = (await parseBashArgumentCommand("gh pr view 13310 --json state,body --repo org/repo --jq '{state}'"))!;
+	const pattern = createBashArgumentPattern(parsed, new Map<number, BashArgumentChoice>([
+		...suggestArgumentSets(parsed),
+		[6, { kind: "regex", source: "org/[a-z]+" } as const],
+	]));
+	const rules: BashRule[] = [{ scope: "session", list: "allow", description: "Approved PR fields", argumentPattern: compileBashArgumentPattern(pattern) }];
+	const before = structuredClone(pattern);
+	const responses = ["Save allow rule…", "Argument 3: 13310  [Exact]", "Any number", "Update rule · Session"];
+	let changes = 0;
+	const command = "gh pr view 13310 --json state,title --repo org/repo --jq '{state}'";
+	const result = await confirmShell({
+		cwd: process.cwd(), hasUI: true,
+		ui: {
+			select: async (_title: string, options: string[]) => {
+				const response = responses.shift()!;
+				assert.ok(options.includes(response), `${response} not in ${options}`);
+				assert.equal(changes, 0);
+				assert.deepEqual(savedArgumentPattern(rules[0]!), before);
+				if (response === "Update rule · Session") assert.ok(options.includes("Argument 3: 13310  [Any number]"));
+				return response;
+			},
+			notify: () => {},
+		},
+	}, "bash", command, rules, [], config, () => changes++);
+	assert.equal(result, undefined);
+	assert.deepEqual(responses, []);
+	assert.equal(changes, 1);
+	assert.equal(rules.length, 1);
+	assert.equal(rules[0]!.description, "Approved PR fields");
+	const saved = savedArgumentPattern(rules[0]!);
+	assert.deepEqual(saved.arguments[2], { kind: "number" });
+	assert.deepEqual(saved.arguments.slice(5), before.arguments.slice(5));
+	const check = (next: string, denies: BashRule[] = []) => confirmShell({ cwd: process.cwd(), hasUI: false }, "bash", next, rules, denies, config);
+	for (const next of [
+		"gh pr view 999 --json body,title --repo org/other --jq '{state}'",
+		"gh pr view 13310 --json state,body --repo org/repo --jq '{state}'",
+	]) assert.equal(await check(next), undefined, next);
+	for (const next of [
+		"gh pr view text --json title --repo org/repo --jq '{state}'",
+		"gh pr view 999 --json title --repo other/repo --jq '{state}'",
+		"gh pr view 999 --json title --repo org/repo --jq '{title}'",
+		"gh pr view 999 --json unknown --repo org/repo --jq '{state}'",
+	]) assert.equal((await check(next))?.block, true, next);
+	assert.equal((await check(command, [{ scope: "session", list: "deny", source: "title", regex: /title/ }]))?.block, true);
+});
+
+test("similar PR rules require review and an explicit numeric edit before updating in place", async () => {
+	const parsed = (await parseBashArgumentCommand("gh pr view 13310 --json state --jq '{state}'"))!;
+	const pattern = createBashArgumentPattern(parsed, suggestArgumentSets(parsed));
+	const rules: BashRule[] = [{ scope: "session", list: "allow", argumentPattern: compileBashArgumentPattern(pattern) }];
+	const responses = ["Save allow rule…", "Review existing rule…", "Argument 3: 13311  [Exact]", "Any number", "Update rule · Session"];
+	let changes = 0;
+	const result = await confirmShell({ cwd: process.cwd(), hasUI: true, ui: {
+		select: async (title: string, options: string[]) => {
+			assert.equal(changes, 0);
+			assert.deepEqual(savedArgumentPattern(rules[0]!), pattern);
+			const response = responses.shift()!;
+			assert.ok(options.includes(response), `${response} not in ${options}`);
+			if (response === "Review existing rule…") assert.match(title, /PR number: 13310 → 13311/);
+			if (response === "Argument 3: 13311  [Exact]") {
+				assert.ok(!options.includes("Update rule · Session"));
+				assert.match(title, /--json: add title\n--jq: add title/);
+			}
+			return response;
+		},
+		notify: () => {},
+	} }, "bash", "gh pr view 13311 --json state,title --jq '{state,title}'", rules, [], config, () => changes++);
+	assert.equal(result, undefined);
+	assert.equal(changes, 1);
+	assert.deepEqual(responses, []);
+	assert.equal(rules.length, 1);
+	assert.deepEqual(savedArgumentPattern(rules[0]!).arguments[2], { kind: "number" });
+	assert.equal(await confirmShell({ cwd: process.cwd(), hasUI: false }, "bash", "gh pr view 13312 --json title --jq '{state,title}'", rules, [], config), undefined);
+});
+
+test("set additions cannot update a rule without approval UI", async () => {
+	const parsed = (await parseBashArgumentCommand("gh pr view 13310 --json state"))!;
+	const rules: BashRule[] = [{
+		scope: "session", list: "allow",
+		argumentPattern: compileBashArgumentPattern(createBashArgumentPattern(parsed, suggestArgumentSets(parsed))),
+	}];
+	const before = JSON.stringify(rules);
+	let changes = 0;
+	const result = await confirmShell({ cwd: process.cwd(), hasUI: false }, "bash", "gh pr view 13310 --json state,title", rules, [], config, () => changes++);
+	assert.equal(result?.block, true);
+	assert.equal(changes, 0);
+	assert.equal(JSON.stringify(rules), before);
+});
 
 test("PowerShell tool calls are blocked when approval UI is unavailable", async () => {
 	const result = await confirmShell(

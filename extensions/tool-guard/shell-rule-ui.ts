@@ -1,4 +1,5 @@
-import { createBashArgumentPattern, type BashArgument, type BashArgumentChoice, type BashArgumentCommand, type BashArgumentPattern } from "./bash-argument-rules.ts";
+import { createBashArgumentPattern, createBashGroupedArgumentPattern, type BashArgument, type BashArgumentChoice, type BashArgumentCommand, type BashArgumentPattern } from "./bash-argument-rules.ts";
+import { canMakeFlagOptional } from "./bash-argument-groups.ts";
 import { suggestArgumentSets } from "./bash-argument-sets.ts";
 import { recognizeGhGraphqlRequest } from "./gh-graphql-rule.ts";
 import { escapeRegExp } from "./regex.ts";
@@ -49,15 +50,16 @@ function argumentLabel(choice?: BashArgumentChoice): string {
 
 async function editArgument(
 	ui: ShellRuleUI, argument: BashArgument, index: number, previous: BashArgumentChoice | undefined,
-	set: BashArgumentChoice | undefined, validate: (choice: BashArgumentChoice) => void, replaceExact = false,
-): Promise<BashArgumentChoice | null | undefined> {
+	set: BashArgumentChoice | undefined, validate: (choice: BashArgumentChoice) => void, replaceExact = false, optionalFlag = false,
+): Promise<BashArgumentChoice | "optional-flag" | null | undefined> {
 	const exact = replaceExact ? `Replace exact value with ${argument.raw}` : "Exact";
 	const mode = await ui.select(`Argument ${index + 1}: ${argument.raw}`, [
-		exact, ...(set ? ["Approved set (any order)"] : []),
+		exact, ...(set ? ["Approved set (any order)"] : []), ...(optionalFlag ? ["Make flag optional"] : []),
 		...(argument.kind === "number" ? ["Any number"] : []),
 		...(argument.kind === "path" ? ["Path pattern…"] : []), "Custom regex…", "Back",
 	], permission);
 	if (mode === exact) return null;
+	if (mode === "Make flag optional" && optionalFlag) return "optional-flag";
 	if (mode === "Approved set (any order)") return set;
 	if (mode === "Any number" && argument.kind === "number") return { kind: "number" };
 	if (mode !== "Custom regex…" && (mode !== "Path pattern…" || argument.kind !== "path")) return undefined;
@@ -67,7 +69,7 @@ async function editArgument(
 		: (previous?.kind === regexKind ? previous.source : escapeRegExp(argument.value));
 	const heading = path ? "Edit Bash path pattern" : `Custom regex · Argument ${index + 1}`;
 	const hint = path ? "<anypath> matches a relative path, including subfolders. Example: docs/<anypath>.md"
-		: regexKind === "expansion-regex" ? "Matches the complete shell spelling, including quotes, not the variable's value. No ^ or $ needed."
+		: regexKind === "expansion-regex" ? "Matches the complete shell spelling, including quotes, not the expanded value. No ^ or $ needed."
 		: "Matches the entire argument value. No ^ or $ needed.";
 	const toChoice = (input: string): BashArgumentChoice => path ? { kind: "path", pattern: input } : { kind: regexKind, source: input };
 	const pattern = await editPattern(ui, `${heading}\n\nOriginal: ${argument.value}\n${hint}`, prefill, (input) => validate(toChoice(input)));
@@ -98,7 +100,7 @@ export async function editShellAllowRule(
 			].join("\n");
 			const rows = new Map([...draft.byArgument()].filter(([, binding]) => binding.editable).map(([index, binding]) => {
 				const { entry, end } = binding;
-				const label = entry.kind === "group" ? `Group ${index + 1}: ${parsed.arguments.slice(index, end).map(({ raw }) => raw).join(" ")}` :
+				const label = entry.kind === "group" ? `Group ${index + 1}: ${parsed.arguments.slice(index, end).map(({ raw }) => raw).join(" ")}${entry.min === 0 ? "  [Optional]" : ""}` :
 					`Argument ${index + 1}: ${parsed.arguments[index]!.raw}  [${argumentLabel(entry.kind === "exact" ? undefined : entry)}]`;
 				return [label, binding] as const;
 			}));
@@ -117,16 +119,24 @@ export async function editShellAllowRule(
 				const replacement = (choice: BashArgumentChoice | null): Entry[] => [choice ?? { kind: "exact", raw: args[0]!.raw }];
 				const choice = await editArgument(ui, args[0]!, start, entry.kind === "exact" ? undefined : entry, undefined,
 					(value) => draft.validate(index, replacement(value)), setUpdate.mismatch?.index === start && !draft.ready());
-				if (choice !== undefined) draft.replace(index, replacement(choice));
+				if (choice !== undefined && choice !== "optional-flag") draft.replace(index, replacement(choice));
 				continue;
 			}
 			const last = entry.items.at(-1)!;
 			const first = entry.items[0];
 			const canEditValue = last.kind !== "exact" && (entry.items.length === 1 || (entry.items.length === 2 && first.kind === "exact" && first.raw.startsWith("-")));
-			const mode = await ui.select(selected!, ["Keep exact list", ...(canEditValue ? ["Custom value regex…"] : []), "Back"], permission);
-			if (mode === "Keep exact list") draft.replace(index, args.map(({ raw }) => ({ kind: "exact", raw })));
+			const optionalMode = entry.min === 0 ? "Make group required" : "Make group optional";
+			const mode = await ui.select(selected!, ["Keep exact list", ...(canEditValue ? ["Custom value regex…"] : []), optionalMode, "Back"], permission);
+			if (mode === optionalMode) {
+				const { min, ...base } = entry;
+				draft.replace(index, [min === 0 ? base : { ...base, min: 0 }]);
+			}
+			if (mode === "Keep exact list") {
+				const items = args.map(({ raw }) => ({ kind: "exact", raw } as const));
+				draft.replace(index, entry.min === 0 ? [{ kind: "group", items, min: 0, max: 1 }] : items);
+			}
 			if (mode === "Custom value regex…" && canEditValue) {
-				const replacement = (source: string): Entry[] => [{ kind: "group", items: [...entry.items.slice(0, -1),
+				const replacement = (source: string): Entry[] => [{ ...entry, items: [...entry.items.slice(0, -1),
 					last.kind === "attached-option" ? { ...last, source } : { kind: "regex", source }] }];
 				const values = (entry.items.length === 2 ? args.filter((_, i) => i % 2 === 1) : args).map(({ value }) =>
 					last.kind === "attached-option" ? value.slice(last.name.length + 1) : value);
@@ -140,6 +150,7 @@ export async function editShellAllowRule(
 	let anyPrNumber = false;
 	const sets = parsed ? suggestArgumentSets(parsed) : new Map();
 	const choices = new Map<number, BashArgumentChoice>(sets);
+	const optionalFlags = new Set<number>();
 	const setChoice = (index: number, choice: BashArgumentChoice) => {
 		if (choice.kind === "set") choices.delete(index - 1);
 		if (choices.get(index + 1)?.kind === "set") choices.delete(index + 1);
@@ -158,7 +169,7 @@ export async function editShellAllowRule(
 			`Host: ${graphql.host}  [Exact]`, `Repository: ${graphql.owner}/${graphql.repo}  [Exact]`,
 			`Query: ${graphql.query}  [Exact]`, numberRow!,
 		] : (parsed?.arguments.map(({ raw }, index) =>
-			`Argument ${index + 1}: ${raw}  [${argumentLabel(choices.get(index))}]`) ?? []);
+			`Argument ${index + 1}: ${raw}  [${optionalFlags.has(index) ? "Optional · Exact" : argumentLabel(choices.get(index))}]`) ?? []);
 		const scopeRow = `Scope: ${scope}`;
 		const regexRow = commandRegex === undefined ? fullRegex : `Full-command regex: ${displayRegex(commandRegex)}`;
 		const useExact = parsed ? "Use argument rules" : "Use exact command";
@@ -176,6 +187,11 @@ export async function editShellAllowRule(
 		if (selected === "Save & allow") {
 			if (commandRegex !== undefined) return { type: "save", scope, mode: "regex", source: commandRegex };
 			if (graphql) return { type: "save", scope, mode: "graphql", pattern: { ...graphql, number: anyPrNumber ? null : graphql.number } };
+			if (parsed && optionalFlags.size) {
+				const groups = [...optionalFlags].map((start) => ({ start, end: start + 1, min: 0, max: 1,
+					items: [{ kind: "exact", raw: parsed.arguments[start].raw }] } as const));
+				return { type: "save", scope, mode: "arguments", pattern: createBashGroupedArgumentPattern(parsed, choices, groups) };
+			}
 			if (!parsed || choices.size === 0) return { type: "save", scope, mode: "exact" };
 			return { type: "save", scope, mode: "arguments", pattern: createBashArgumentPattern(parsed, choices) };
 		}
@@ -208,8 +224,11 @@ export async function editShellAllowRule(
 		const argument = parsed?.arguments[index];
 		if (!parsed || !argument) return undefined;
 		const choice = await editArgument(ui, argument, index, choices.get(index), sets.get(index),
-			(value) => { createBashArgumentPattern(parsed, new Map([[index, value]])); });
-		if (choice === null) choices.delete(index);
+			(value) => { createBashArgumentPattern(parsed, new Map([[index, value]])); }, false,
+			!sets.has(index) && !sets.has(index + 1) && canMakeFlagOptional(parsed, index));
+		if (choice !== undefined) optionalFlags.delete(index);
+		if (choice === null || choice === "optional-flag") choices.delete(index);
+		if (choice === "optional-flag") optionalFlags.add(index);
 		else if (choice) setChoice(index, choice);
 	}
 }

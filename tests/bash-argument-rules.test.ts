@@ -89,13 +89,26 @@ test("rejects compound structure, redirects, assignments, expansions, and unsupp
 		"tool 12 > out.md", "tool 12 < in.md", "tool 12 2>/dev/null", "tool 12 <<< text", "tool 12 <<EOF\nx\nEOF",
 		"X=1 tool 12", "X=1", "tool 12 $X", "tool 12 ${X:-default}", 'tool 12 "${X:-default}"', "tool 12 $(other)",
 		"tool 12 `other`", "tool 12 $((1+2))", "tool 12 <(other)", "tool 12 *.md", "tool 12 a?.md",
-		"tool 12 [ab].md", "tool 12 {a,b}.md", "tool 12 {1..3}", "tool 12 ~/a.md", "tool x=~/a.md", "tool 12 # comment", "tool 12\n",
+		"tool 12 [ab].md", "tool 12 {a,b}.md", "tool 12 {1..3}", "tool 12 ~other/a.md", "tool 12 ~+/a.md", "tool 12 ~/a*.md", "tool x=~/a.md", "tool 12 # comment", "tool 12\n",
 		"tool 12\nother", "tool 12\r", "tool 12\0", "tool 'unterminated 12",
 		"tool == 12", "tool =~ 12", "tool $ 12",
 		"declare x=1", "export x=1", "local x=1", "unset x", "'export' x=1", "tool $'12'", 'tool $"12"',
 		"tool a$'12'", "tool a``b", "$TOOL 12", "$(tool) 12", "tool 'a\nb'", "tool 'a\0b'",
 	]) {
 		assert.equal(await parseBashArgumentCommand(command), undefined, JSON.stringify(command));
+	}
+});
+
+test("a home-relative argument can stay exact while the depth varies", async () => {
+	const path = "~/.config/pi/agent/extensions";
+	const source = `fd -H -d 3 . ${path}`;
+	const parsed = await literal(source);
+	assert.equal(parsed.arguments[2].kind, "number");
+	assert.deepEqual(parsed.arguments[4], { raw: path, value: path, kind: "expansion" });
+	const compiled = await pattern(source, [[2, { kind: "number" }]]);
+	assert.equal(await matches(compiled, source.replace(" 3 ", " 4 ")), true);
+	for (const alternate of [`"${path}"`, "/home/pete/.config/pi/agent/extensions", "~/other"]) {
+		assert.equal(await matches(compiled, source.replace(path, alternate)), false);
 	}
 });
 
@@ -275,7 +288,7 @@ test("validates unknown persisted shapes and regex syntax without accepting lega
 test("patterns round trip through JSON and do not retain references to persisted input or choices", async () => {
 	const choice = { kind: "regex" as const, source: "plain|other" };
 	const command = await literal("tool plain 'fixed' 12");
-	const created = createBashArgumentPattern(command, new Map([[0, choice], [2, { kind: "number" }]]));
+	const created = createBashArgumentPattern(command, new Map<number, BashArgumentChoice>([[0, choice], [2, { kind: "number" }]]));
 	choice.source = "no";
 	const persisted = JSON.parse(JSON.stringify(created));
 	const compiled = compileBashArgumentPattern(persisted);

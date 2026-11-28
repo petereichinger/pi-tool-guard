@@ -45,6 +45,12 @@ function valueKind(argument: BashArgument): "path" | "number" | "url" | undefine
 	return undefined;
 }
 
+export function canMakeFlagOptional(parsed: BashArgumentCommand, index: number): boolean {
+	const argument = parsed.arguments[index];
+	return argument !== undefined && /^--?[A-Za-z0-9][A-Za-z0-9-]*$/.test(argument.raw) &&
+		!parsed.arguments.slice(0, index).some(({ value }) => value === "--");
+}
+
 export function suggestedGroups(parsed: BashArgumentCommand | undefined): Group[] {
 	if (!parsed) return [];
 	const args = parsed.arguments;

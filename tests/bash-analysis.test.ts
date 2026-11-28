@@ -26,6 +26,20 @@ async function fixture(t: any) {
 	return { root, cwd };
 }
 
+test("allows fd with a home-relative path without skipping exec or redirect checks", async (t) => {
+	const { cwd } = await fixture(t);
+	const command = "fd -H -d 3 . ~/.config/pi/agent/extensions";
+	for (const source of [command, command.replace("fd ", "fdfind "), "fd . ~"]) {
+		assert.equal((await analyzeBash(source, cwd)).commands[0].harmless, true, source);
+	}
+	assert.match((await analyzeBash(`${command} -X echo`, cwd)).commands[0].reason, /executes commands/);
+	assert.match((await analyzeBash(`${command} > output`, cwd)).commands[0].reason, /redirection/);
+	for (const path of ["~other/repo", "~+/repo", "~-/repo", "~/a*"]) {
+		assert.equal((await analyzeBash(`fd . ${path}`, cwd)).commands[0].harmless, false, path);
+	}
+	assert.equal((await analyzeBash(`export HOME=/tmp; ${command}`, cwd)).commands.at(-1)?.harmless, false);
+});
+
 test("normalizes MSYS drive paths only on Windows", () => {
 	assert.equal(normalizeShellPathForHost("/d/source/repo", "win32"), "D:/source/repo");
 	assert.equal(normalizeShellPathForHost("/d", "win32"), "D:/");

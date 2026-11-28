@@ -4,7 +4,7 @@ import {
 	createBashArgumentPattern, createBashGroupedArgumentPattern,
 	type BashArgumentChoice, type BashArgumentCommand, type BashArgumentPattern, type BashGroupItem,
 } from "./bash-argument-rules.ts";
-import { directoryValueSource, isPathOption, pathShapeSource, suggestedGroups, urlShapeSource, type Group } from "./bash-argument-groups.ts";
+import { canMakeFlagOptional, directoryValueSource, isPathOption, pathShapeSource, suggestedGroups, urlShapeSource, type Group } from "./bash-argument-groups.ts";
 import { suggestArgumentSets } from "./bash-argument-sets.ts";
 import { recognizeGhGraphqlRequest } from "./gh-graphql-rule.ts";
 import { escapeRegExp, fullMatchRegex } from "./regex.ts";
@@ -17,7 +17,9 @@ type Row = { label: string; select?: () => void; match?: { mode: string; exact: 
 type Menu = { title?: string; detail?: string; rows: () => Row[]; selected: number };
 type Field = { label: string; input: Input };
 type Form = { title: string; hint: string; fields: Field[]; selected: number; validate: () => string | void; apply: () => void };
-type GroupDraft = { label: string; items: BashGroupItem[] };
+type GroupEntry = Extract<Entry, { kind: "group" }>;
+type GroupDraft = Omit<GroupEntry, "kind"> & { label: string };
+const groupMode = (label: string, min?: 0) => min === 0 ? `Optional · ${label}` : label;
 type Entry = BashArgumentPattern["arguments"][number];
 
 const groupPresets = {
@@ -80,7 +82,7 @@ function entryLabel(entry?: Entry): string {
 	const first = entry.items[0];
 	if (item.kind === "wildcard") return "Wildcard";
 	if (item.kind === "attached-option") return `${item.name}=/${item.source}/`;
-	if (item.kind === "exact") return "Repeated exact";
+	if (item.kind === "exact") return entry.max === 1 ? "Exact list" : "Repeated exact";
 	if (item.kind === "regex") {
 		const preset = Object.values(groupPresets).find((value) => value?.source === item.source);
 		if (preset) return preset.label;
@@ -138,7 +140,7 @@ export function editShellAllowRuleTui(
 			else if (graphql) done({ type: "save", scope, mode: "graphql", pattern: { ...graphql, number: anyPrNumber ? null : graphql.number } });
 			else if (parsed && (choices.size || groupDrafts.size)) {
 				const pattern = groupDrafts.size
-					? createBashGroupedArgumentPattern(parsed, choices, [...groupDrafts].map(([{ start, end }, { items }]) => ({ start, end, items })))
+					? createBashGroupedArgumentPattern(parsed, choices, [...groupDrafts].map(([{ start, end }, { items, min, max }]) => ({ start, end, items, min, max })))
 					: createBashArgumentPattern(parsed, choices);
 				done({ type: "save", scope, mode: "arguments", pattern });
 			} else done({ type: "save", scope, mode: "exact" });
@@ -175,7 +177,7 @@ export function editShellAllowRuleTui(
 						if (entry?.kind === "group") {
 							const active = detectedGroups.find(({ start, end }) => start === binding.start && end === binding.end)
 								?? groupFromEntry(binding, entry);
-							select = () => editGroup(active, { items: entry.items, replace, validate });
+							select = () => editGroup(active, { entry, replace, validate });
 						} else {
 							const entries = (choice?: BashArgumentChoice): Entry[] => [choice ?? { kind: "exact", raw: args[argIndex]!.raw }];
 							select = () => editArgument(argIndex, undefined, {
@@ -185,7 +187,7 @@ export function editShellAllowRuleTui(
 							});
 						}
 					}
-					rows.push({ label, select, argument: index, match: { mode: isSet ? "Approved set" : entryLabel(entry), exact: !isSet && (!entry || entry.kind === "exact") } });
+					rows.push({ label, select, argument: index, match: { mode: isSet ? "Approved set" : groupMode(entryLabel(entry), entry?.kind === "group" ? entry.min : undefined), exact: !isSet && (!entry || entry.kind === "exact") } });
 					if (binding) index = binding.end - 1;
 				}
 				const action = updateRuleLabel(setUpdate.scope, currentScope());
@@ -216,7 +218,7 @@ export function editShellAllowRuleTui(
 					if (active) {
 						const modified = args.slice(active.start, active.end).some((_, j) => choices.has(active.start + j));
 						const draft = groupDrafts.get(active);
-						const mode = draft?.label ?? (modified ? "Edited list" : "Exact list");
+						const mode = groupMode(draft?.label ?? (modified ? "Edited list" : "Exact list"), draft?.min);
 						rows.push({ ...row(groupPreview(active), () => editGroup(active)), group: active, match: { mode, exact: !draft && !modified } });
 						i = active.end - 1;
 					} else rows.push(argumentRow(i));
@@ -325,6 +327,13 @@ export function editShellAllowRuleTui(
 				...(set ? [row("Approved set (any order)", () => change(set))] : []),
 				...(arg.kind === "number" ? [row("Any number", () => change({ kind: "number" }))] : []),
 				...(arg.kind === "path" ? [row("Path pattern…", () => edit("path"))] : []),
+				...(!update && !onChange && !isSetPair(index) && canMakeFlagOptional(parsed!, index) ? [row("Make flag optional", () => {
+						const group: Group = { start: index, end: index + 1, kind: "operands" };
+						choices.delete(index);
+						groups.push(group);
+						groupDrafts.set(group, { label: "Exact list", items: [{ kind: "exact", raw: arg.raw }], min: 0, max: 1 });
+						main();
+					})] : []),
 				row("Custom regex…", () => edit(arg.kind === "expansion" ? "expansion-regex" : "regex")),
 				row("Back", back),
 			]);
@@ -334,7 +343,7 @@ export function editShellAllowRuleTui(
 					: (previous?.kind === kind ? previous.source : escapeRegExp(arg.value));
 				const choice = (value: string): BashArgumentChoice => kind === "path" ? { kind, pattern: value } : { kind, source: value };
 				openForm(`Edit argument: ${arg.raw}`, kind === "path" ? "<anypath> matches a plain relative path."
-					: kind === "expansion-regex" ? "Matches the complete shell spelling, not the variable's value."
+					: kind === "expansion-regex" ? "Matches the complete shell spelling, not the expanded value."
 					: "Matches the complete argument value.", [["Pattern", prefill]], ([value]) => {
 					if (update) update.validate(choice(value!));
 					else createBashArgumentPattern(parsed!, new Map([[index, choice(value!)]]));
@@ -342,7 +351,7 @@ export function editShellAllowRuleTui(
 			}
 		}
 
-		function editGroup(active: Group, update?: { items: readonly BashGroupItem[]; replace(entries: readonly Entry[]): void; validate(entries: readonly Entry[]): void }): void {
+		function editGroup(active: Group, update?: { entry: GroupEntry; replace(entries: readonly Entry[]): void; validate(entries: readonly Entry[]): void }): void {
 			const argsInGroup = args.slice(active.start, active.end);
 			const option = active.option;
 			const valueArgs = option?.style === "separate" ? argsInGroup.filter((_, i) => i % 2 === 1) : argsInGroup;
@@ -350,18 +359,39 @@ export function editShellAllowRuleTui(
 			const canMatch = valueArgs.every(({ kind, value }) => kind !== "expansion" && (option?.style === "attached" || !value.startsWith("-")));
 			const clearChoices = () => argsInGroup.forEach((_, i) => choices.delete(active.start + i));
 			const makeItems = (choice: { kind: "regex"; source: string } | { kind: "wildcard" }) => groupItems(parsed!, active, choice);
+			const draft = update?.entry ?? groupDrafts.get(active);
+			const exact = () => argsInGroup.map(({ raw }) => ({ kind: "exact", raw } as const));
+			const entry = (items: readonly BashGroupItem[], min = draft?.min, max = draft?.max): GroupEntry => ({
+				kind: "group", items, ...(min === 0 ? { min } : {}), ...(max === 1 ? { max } : {}),
+			});
+			const matchingEntry = (items: BashGroupItem[]) => {
+				const group = entry(items);
+				if (!update && draft?.items.every(({ kind }) => kind === "exact")) delete group.max;
+				return group;
+			};
 			const validate = (items: BashGroupItem[]) => {
-				createBashGroupedArgumentPattern(parsed!, new Map(), [{ ...active, items }]);
-				update?.validate([{ kind: "group", items }]);
+				const group = matchingEntry(items);
+				createBashGroupedArgumentPattern(parsed!, new Map(), [{ ...active, ...group }]);
+				update?.validate([group]);
+			};
+			const saveGroup = (label: string, group: GroupEntry) => {
+				if (update) update.replace([group]);
+				else {
+					clearChoices();
+					groupDrafts.set(active, { label, items: group.items, min: group.min, max: group.max });
+				}
+				main();
 			};
 			const apply = (label: string, items: BashGroupItem[]) => {
 				validate(items);
-				if (update) update.replace([{ kind: "group", items }]);
-				else {
-					clearChoices();
-					groupDrafts.set(active, { label, items });
-				}
-				main();
+				saveGroup(label, matchingEntry(items));
+			};
+			const toggleOptional = () => {
+				const label = update ? entryLabel(update.entry) : groupDrafts.get(active)?.label ?? "Exact list";
+				if (draft?.min === 0) {
+					const { min, ...required } = entry(draft.items);
+					saveGroup(label, required);
+				} else saveGroup(label, entry(draft?.items ?? exact(), 0, draft ? draft.max : 1));
 			};
 			const preset = groupPreset(parsed!, active);
 			const patternTitle = active.option ? "Match option values" : "Match by pattern";
@@ -373,10 +403,10 @@ export function editShellAllowRuleTui(
 				editValuePattern();
 			};
 			function editValuePattern(): void {
-				const previous = (update?.items ?? groupDrafts.get(active)?.items)?.at(-1);
+				const previous = draft?.items.at(-1);
 				const prefill = previous?.kind === "regex" || (previous?.kind === "attached-option" && previous.source !== "[\\s\\S]*")
 					? previous.source : [...new Set(values.map(escapeRegExp))].join("|");
-				openForm(patternTitle, "Matches each complete value. Matches one or more items.", [["Regex", prefill]],
+				openForm(patternTitle, "Matches each complete value. The group controls how often it can occur.", [["Regex", prefill]],
 					([source]) => {
 						validate(makeItems({ kind: "regex", source: source! }));
 						return `Matches all ${values.length} current items`;
@@ -384,7 +414,7 @@ export function editShellAllowRuleTui(
 					([source]) => apply(`Regex: /${source}/`, makeItems({ kind: "regex", source: source! })));
 			}
 			const editPathPattern = () => {
-				const previous = (update?.items ?? groupDrafts.get(active)?.items)?.[0];
+				const previous = draft?.items[0];
 				const items = (pattern: string): BashGroupItem[] => [{ kind: "path", pattern }];
 				openForm("Path pattern", "Use docs/<anypath> to match relative paths under docs/, including subfolders.",
 					[["Pattern", previous?.kind === "path" ? previous.pattern : "<anypath>"]],
@@ -402,11 +432,14 @@ export function editShellAllowRuleTui(
 					push("Edit grouped arguments", () => [...argsInGroup.map((_, i) => argumentRow(active.start + i, useIndividualRules)), row("Back", back)]);
 				})] : []),
 				row("Keep exact list", () => {
-					if (update) update.replace(argsInGroup.map(({ raw }) => ({ kind: "exact", raw })));
+					if (draft?.min === 0) { saveGroup("Exact list", entry(exact(), 0, 1)); return; }
+					if (update) update.replace(exact());
 					else { clearChoices(); groupDrafts.delete(active); }
 					main();
 				}),
 				...(canMatch ? [row("Wildcard (.*)", () => apply("Wildcard", makeItems({ kind: "wildcard" })))] : []),
+				...(draft || !argsInGroup.some((_, index) => choices.has(active.start + index))
+					? [row(draft?.min === 0 ? "Make group required" : "Make group optional", toggleOptional)] : []),
 				row("Back", back),
 			]);
 		}

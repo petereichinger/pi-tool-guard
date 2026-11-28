@@ -91,6 +91,21 @@ test("does not recursively evaluate expansion values", () => {
 	assert.equal(staticShellWord('"$VALUE"', { VALUE: value }), value);
 });
 
+test("resolves only bare current-home tilde prefixes with a known absolute HOME", () => {
+	const env = { HOME: "/tmp/with spaces", IFS: ":" };
+	assert.equal(staticShellWord("~", env), env.HOME);
+	assert.equal(staticShellWord('~/"a b"', env), `${env.HOME}/a b`);
+	assert.equal(staticShellWord('"~/repo"', env), "~/repo");
+	assert.equal(staticShellWord("\\~/repo", env), "~/repo");
+	for (const source of ["~other/repo", "~+/repo", "~-/repo", "~/a*", "~/$(pwd)"]) {
+		assert.equal(staticShellWord(source, env), undefined, source);
+	}
+	for (const HOME of [undefined, "", "relative", "/with\0nul"]) {
+		assert.equal(staticShellWord("~/repo", { HOME }), undefined);
+	}
+	assert.equal(staticShellWord("~/repo", env, "assignment"), undefined);
+});
+
 test("rejects substitutions, parameter modifiers, and dynamic word syntax", () => {
 	for (const source of [
 		"$(pwd)", '"$(pwd)"', "`pwd`", '"`pwd`"', "$((1 + 2))",

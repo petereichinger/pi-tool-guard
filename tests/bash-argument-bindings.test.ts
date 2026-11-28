@@ -82,7 +82,9 @@ test("set bindings require recognized positions even after repeated groups", asy
 
 test("bindings agree with exhaustive small alignment enumeration", () => {
 	for (const entries of [[group, group], [group, { kind: "exact", raw: "a" }, group],
-		[{ kind: "group", items: [{ kind: "exact", raw: "a" }, { kind: "wildcard" }] }, group]]) {
+		[{ kind: "group", items: [{ kind: "exact", raw: "a" }, { kind: "wildcard" }] }, group],
+		[{ ...group, min: 0 }, { ...group, min: 0, max: 1 }, group],
+		[{ ...group, max: 1 }, { ...group, min: 0 }, { ...group, min: 0, max: 1 }]]) {
 		for (let length = 0; length <= 7; length += 1) {
 			for (let bits = 0; bits < 2 ** length; bits += 1) {
 				const command: BashArgumentCommand = { executable: "tool", arguments: Array.from({ length }, (_, index) => {
@@ -97,6 +99,7 @@ test("bindings agree with exhaustive small alignment enumeration", () => {
 						return;
 					}
 					const segment = compiled.segments[index];
+					if (segment.optional) visit(index + 1, start, [...ranges, { start, end: start }]);
 					for (let end = start + segment.items.length; end <= length; end += segment.items.length) {
 						if (!segment.items.every((match, offset) => match(command.arguments[end - segment.items.length + offset]))) break;
 						visit(index + 1, end, [...ranges, { start, end }]);

@@ -9,8 +9,15 @@ export function staticShellWord(source: string, env?: Record<string, string | un
 		return { value, end: index + match[0].length - 1 };
 	};
 	let result = "";
+	let start = 0;
+	if (mode === "argument" && (source === "~" || source.startsWith("~/"))) {
+		const home = env?.HOME;
+		if (!home || !/^(?:\/|[A-Za-z]:[\\/])/.test(home) || home.includes("\0")) return undefined;
+		result = home;
+		start = 1;
+	}
 	let quote: "single" | "double" | undefined;
-	for (let index = 0; index < source.length; index += 1) {
+	for (let index = start; index < source.length; index += 1) {
 		const character = source[index];
 		if (quote === "single") {
 			if (character === "'") quote = undefined;

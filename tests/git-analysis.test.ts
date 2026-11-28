@@ -112,7 +112,7 @@ test("discovers metadata from a nested working directory", async (t) => {
 
 test("resolves inherited home and simple variables in Git target arguments", async (t) => {
 	const { root, repo, gitDir } = await fixture(t);
-	for (const target of ["$HOME/repo", "${HOME}/repo", '"$HOME/repo"', '"${HOME}/repo"', "$TOOL_GUARD_TEST_TARGET", '"${TOOL_GUARD_TEST_TARGET}"']) {
+	for (const target of ["~/repo", "$HOME/repo", "${HOME}/repo", '"$HOME/repo"', '"${HOME}/repo"', "$TOOL_GUARD_TEST_TARGET", '"${TOOL_GUARD_TEST_TARGET}"']) {
 		assert.deepEqual(await analyze(`git -C ${target} status`, root), {
 			command: "git status", target: { gitDir, workTree: repo },
 		}, target);
@@ -301,7 +301,7 @@ test("keeps arguments after the subcommand, even when they resemble target optio
 test("returns the original command for dynamic, ambiguous, or unsupported invocations", async (t) => {
 	const { repo } = await fixture(t);
 	for (const command of [
-		'git -C "$REPO" status', "git -C ~/repo status", "git -C repo* status", "git -C $(pwd) status",
+		'git -C "$REPO" status', "git -C ~other/repo status", "git -C repo* status", "git -C $(pwd) status",
 		"git status *.ts", "GIT_DIR=$REPO git status", "GIT_DIR=~/repo git status", "FOO=$VALUE git status",
 		'git -C "${HOME:-/elsewhere}/repo" status', 'git -C "${HOME}/repo" status "$REPO"',
 		"git -C", "git --git-dir", "git --work-tree", "git --git-dir= status", "git --work-tree= status",

@@ -121,12 +121,25 @@ test("persisted groups validate strictly and round trip without retaining refere
 	assert.equal(formatBashArgumentPattern(created), 'tool [<regex "a|b">]{1,} done');
 	for (const group of [
 		{ kind: "group" }, { kind: "group", items: [] }, { kind: "group", items: null },
-		{ kind: "group", items: [{ kind: "wildcard" }], min: 0 },
+		{ kind: "group", items: [{ kind: "wildcard" }], min: -1 },
+		{ kind: "group", items: [{ kind: "wildcard" }], max: 2 },
+		{ kind: "group", items: [{ kind: "wildcard" }], min: "0" },
 		...[null, { kind: "wildcard", extra: true }, { kind: "expansion-regex", source: ".*" },
 			{ kind: "exact", raw: '"$value"' }, { kind: "group", items: [{ kind: "wildcard" }] },
 			{ kind: "regex", source: "[" }].map((item) => ({ kind: "group", items: [item] })),
 	]) assert.throws(() => compileBashArgumentPattern({ executable: "tool", arguments: [group] }));
 	assert.throws(() => compileBashArgumentPattern({ executable: "tool", arguments: [{ kind: "wildcard" }] }));
+});
+
+test("an optional exact group matches the full list at most once", async () => {
+	const created = createBashGroupedArgumentPattern(await parse('tool before --tag "$value" after'), new Map(), [
+		{ start: 1, end: 3, min: 0, max: 1, items: [{ kind: "exact", raw: "--tag" }, { kind: "exact", raw: '"$value"' }] },
+	]);
+	assert.equal(formatBashArgumentPattern(created), 'tool before [--tag "$value"]{0,1} after');
+	const restored = JSON.parse(JSON.stringify(created));
+	for (const source of ['tool before --tag "$value" after', 'tool before after']) assert.equal(await matches(restored, source), true);
+	for (const source of ['tool before --tag after', 'tool before --tag "$value" --tag "$value" after',
+		'tool before --tag "$other" after', 'tool --tag "$value" before after']) assert.equal(await matches(restored, source), false);
 });
 
 test("groups compose with persisted trailing repeats without changing legacy semantics", async () => {

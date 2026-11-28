@@ -28,7 +28,7 @@ export function createShellRuleUpdateDraft(update: BashSetUpdate, command: BashA
 	const setSyntaxes = new Set(update.pattern.arguments.flatMap((entry) => entry.kind === "set" ? [entry.syntax] : []));
 	const locked = new Set([...suggestArgumentSets(command)].flatMap(([index, entry]) => setSyntaxes.has(entry.syntax) ? [index - 1, index] : []));
 	const changed = () => !isDeepStrictEqual(state.compiled.pattern, update.pattern);
-	const byArgument = () => new Map(state.bindings.flatMap((range, index) => range ? [[range.start, {
+	const byArgument = () => new Map(state.bindings.flatMap((range, index) => range && range.start < range.end ? [[range.start, {
 		...range, index, entry: state.compiled.pattern.arguments[index],
 		editable: state.compiled.pattern.arguments[index].kind !== "set" && ![...locked].some((index) => index >= range.start && index < range.end),
 	}]] as const : []));

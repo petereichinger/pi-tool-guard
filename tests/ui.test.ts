@@ -132,6 +132,59 @@ for (const modes of [[], ["Any number"], ["Any number", "Exact"]]) {
 	});
 }
 
+test("TUI and fallback make one exact flag optional without widening the rest", async () => {
+	const command = "fd -H -d 3 . ~/docs";
+	const parsed = await parseBashArgumentCommand(command);
+	const tui = customUI((screen) => {
+		const { select, press } = control(screen);
+		select("[Exact] -H");
+		select("Make flag optional");
+		press(ctrlEnter);
+	});
+	const responses = ["Argument 1: -H  [Exact]", "Make flag optional", "Save & allow"];
+	const fallback = {
+		async select(_title: string, options: string[]) {
+			const response = responses.shift()!;
+			assert.ok(options.includes(response), `${response} not in ${options}`);
+			return response;
+		},
+		async editor() { assert.fail("Unexpected regex editor"); },
+	};
+	const result = await editShellAllowRuleTui(tui, "Bash", command, parsed, ["session"], false);
+	assert.deepEqual(await editShellAllowRule(fallback, "Bash", command, parsed, ["session"], false), result);
+	assert.ok(result?.type === "save" && result.mode === "arguments");
+	const compiled = compileBashArgumentPattern(JSON.parse(JSON.stringify(result.pattern)));
+	for (const source of [command, "fd -d 3 . ~/docs"]) {
+		assert.ok(matchesBashArgumentPattern(compiled, (await parseBashArgumentCommand(source))!), source);
+	}
+	for (const source of ["fd -H -H -d 3 . ~/docs", "fd -d 3 -H . ~/docs", "fd -X -d 3 . ~/docs", "fd -d 4 . ~/docs"]) {
+		assert.equal(matchesBashArgumentPattern(compiled, (await parseBashArgumentCommand(source))!), false, source);
+	}
+});
+
+test("TUI toggles a repeatable group without changing its match mode", async () => {
+	const command = "gcc -I include -I vendor fixed";
+	const parsed = await parseBashArgumentCommand(command);
+	for (const required of [false, true]) {
+		const ui = customUI((screen) => {
+			const { press, select } = control(screen);
+			press(enter);
+			select("Make group optional");
+			if (required) {
+				press(enter);
+				select("Make group required");
+			}
+			press(ctrlEnter);
+		});
+		const result = await editShellAllowRuleTui(ui, "Bash", command, parsed, ["session"], false);
+		assert.ok(result?.type === "save" && result.mode === "arguments");
+		const compiled = compileBashArgumentPattern(result.pattern);
+		for (const [source, expected] of [["gcc fixed", !required], ["gcc -I other -I third fixed", true], ["gcc -I fixed", false], ["gcc -L other fixed", false]] as const) {
+			assert.equal(matchesBashArgumentPattern(compiled, (await parseBashArgumentCommand(source))!), expected, source);
+		}
+	}
+});
+
 test("TUI applies the built-in path pattern without opening an editor", async () => {
 	const command = "git add -- asdf.txt blubb.md";
 	const parsed = await parseBashArgumentCommand(command);
@@ -219,12 +272,12 @@ test("TUI Advanced menu orders regex, grouping, fixed prefix, batch, and Back", 
 
 test("TUI group menus put matching first and retain individual editing", async () => {
 	for (const [command, expected] of [
-		["tool a.txt b.txt", ["Match paths", "Path pattern…", "Edit individually…", "Keep exact list", "Wildcard (.*)", "Back"]],
-		["tool 1 2", ["Match numbers", "Edit individually…", "Keep exact list", "Wildcard (.*)", "Back"]],
-		["tool https://a.example https://b.example", ["Match URLs", "Edit individually…", "Keep exact list", "Wildcard (.*)", "Back"]],
-		["tool --tag=a --tag=b", ["Match option values…", "Edit individually…", "Keep exact list", "Wildcard (.*)", "Back"]],
-		["tool -- first second", ["Match by pattern…", "Edit individually…", "Keep exact list", "Wildcard (.*)", "Back"]],
-		['tool -- "$first" "$second"', ["Edit individually…", "Keep exact list", "Back"]],
+		["tool a.txt b.txt", ["Match paths", "Path pattern…", "Edit individually…", "Keep exact list", "Wildcard (.*)", "Make group optional", "Back"]],
+		["tool 1 2", ["Match numbers", "Edit individually…", "Keep exact list", "Wildcard (.*)", "Make group optional", "Back"]],
+		["tool https://a.example https://b.example", ["Match URLs", "Edit individually…", "Keep exact list", "Wildcard (.*)", "Make group optional", "Back"]],
+		["tool --tag=a --tag=b", ["Match option values…", "Edit individually…", "Keep exact list", "Wildcard (.*)", "Make group optional", "Back"]],
+		["tool -- first second", ["Match by pattern…", "Edit individually…", "Keep exact list", "Wildcard (.*)", "Make group optional", "Back"]],
+		['tool -- "$first" "$second"', ["Edit individually…", "Keep exact list", "Make group optional", "Back"]],
 	] as const) {
 		const ui = customUI((screen) => {
 			const { press, view, rows } = control(screen);

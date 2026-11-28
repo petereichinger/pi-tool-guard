@@ -12,7 +12,8 @@ export type BashArgumentChoice =
 	| { kind: "regex" | "expansion-regex"; source: string };
 export type BashGroupItem = BashArgumentChoice | { kind: "exact"; raw: string } | { kind: "wildcard" } |
 	{ kind: "attached-option"; name: string; source: string };
-export type BashArgumentGroup = { kind: "group"; items: readonly BashGroupItem[] };
+type GroupBounds = { min?: 0; max?: 1 };
+export type BashArgumentGroup = { kind: "group"; items: readonly BashGroupItem[] } & GroupBounds;
 export type BashArgumentRepeat = { choice: BashArgumentChoice; min: number; max?: number };
 export type BashArgumentPattern = {
 	executable: string;
@@ -21,7 +22,7 @@ export type BashArgumentPattern = {
 };
 export type CompiledBashArgumentPattern = {
 	pattern: BashArgumentPattern;
-	segments: readonly { items: readonly ((argument: BashArgument) => boolean)[]; repeated: boolean }[];
+	segments: readonly { items: readonly ((argument: BashArgument) => boolean)[]; repeated: boolean; optional?: true }[];
 	repeatMatches?: (argument: BashArgument) => boolean;
 };
 
@@ -76,8 +77,9 @@ function isLiteralNode(node: any): boolean {
 	return node.namedChildren.every(isLiteralNode);
 }
 
-function isQuotedParameter(raw: string): boolean {
-	return /^"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})"$/.test(raw) && !CONTROL.test(raw);
+function isOpaqueExpansion(raw: string): boolean {
+	return raw === "~" || (raw.startsWith("~/") && literalValue(raw.slice(1)) !== undefined) ||
+		(/^"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})"$/.test(raw) && !CONTROL.test(raw));
 }
 
 export async function parseBashArgumentCommand(command: string): Promise<BashArgumentCommand | undefined> {
@@ -104,7 +106,7 @@ export async function parseBashArgumentCommand(command: string): Promise<BashArg
 			if (child.startIndex === name.startIndex && child.endIndex === name.endIndex) continue;
 			if (!child.isNamed || !/^[ \t]+$/.test(command.slice(previousEnd, child.startIndex))) return undefined;
 			const raw = child.text;
-			if (child.type === "string" && isQuotedParameter(raw)) {
+			if ((child.type === "string" || isLiteralNode(child)) && isOpaqueExpansion(raw)) {
 				args.push({ raw, value: raw, kind: "expansion" });
 			} else {
 				if (!isLiteralNode(child)) return undefined;
@@ -177,11 +179,11 @@ function compileChoice(value: unknown, matchDecodedPath = false): { choice: Bash
 	throw new Error("Invalid Bash argument choice.");
 }
 
-function compileGroupItem(value: unknown): { item: BashGroupItem; matches: (argument: BashArgument) => boolean } {
+function compileGroupItem(value: unknown, once: boolean): { item: BashGroupItem; matches: (argument: BashArgument) => boolean } {
 	if (record(value) && value.kind === "exact" && hasKeys(value, ["kind", "raw"]) &&
-		typeof value.raw === "string" && literalValue(value.raw) !== undefined) {
+		typeof value.raw === "string" && (literalValue(value.raw) !== undefined || (once && isOpaqueExpansion(value.raw)))) {
 		const raw = value.raw;
-		return { item: { kind: "exact", raw }, matches: (argument) => argument.kind !== "expansion" && argument.raw === raw };
+		return { item: { kind: "exact", raw }, matches: (argument) => argument.raw === raw && (once || argument.kind !== "expansion") };
 	}
 	if (record(value) && value.kind === "wildcard" && hasKeys(value, ["kind"])) {
 		return { item: { kind: "wildcard" }, matches: (argument) => argument.kind !== "expansion" && !argument.value.startsWith("-") };
@@ -211,19 +213,23 @@ export function compileBashArgumentPattern(pattern: unknown): CompiledBashArgume
 		throw new Error("Invalid Bash argument pattern.");
 	}
 	const entries: BashArgumentPattern["arguments"] = [];
-	const segments: { items: ((argument: BashArgument) => boolean)[]; repeated: boolean }[] = [];
+	const segments: CompiledBashArgumentPattern["segments"][number][] = [];
 	for (const entry of pattern.arguments) {
 		if (record(entry) && entry.kind === "group") {
-			if (!hasKeys(entry, ["kind", "items"]) || !Array.isArray(entry.items) || entry.items.length === 0) {
+			if (Object.keys(entry).some((key) => !["kind", "items", "min", "max"].includes(key)) ||
+				!Array.isArray(entry.items) || entry.items.length === 0 ||
+				(Object.hasOwn(entry, "min") && entry.min !== 0) || (Object.hasOwn(entry, "max") && entry.max !== 1)) {
 				throw new Error("Invalid Bash argument group.");
 			}
-			const items = entry.items.map(compileGroupItem);
-			entries.push({ kind: "group", items: items.map((item) => item.item) });
-			segments.push({ items: items.map((item) => item.matches), repeated: true });
+			const items = entry.items.map((item) => compileGroupItem(item, entry.max === 1));
+			entries.push({ kind: "group", items: items.map((item) => item.item),
+				...(entry.min === 0 ? { min: 0 } : {}), ...(entry.max === 1 ? { max: 1 } : {}) });
+			segments.push({ items: items.map((item) => item.matches), repeated: entry.max !== 1,
+				...(entry.min === 0 ? { optional: true } : {}) });
 			continue;
 		}
 		if (record(entry) && entry.kind === "exact" && hasKeys(entry, ["kind", "raw"]) && typeof entry.raw === "string" &&
-			(literalValue(entry.raw) !== undefined || isQuotedParameter(entry.raw))) {
+			(literalValue(entry.raw) !== undefined || isOpaqueExpansion(entry.raw))) {
 			const raw = entry.raw;
 			entries.push({ kind: "exact", raw });
 			segments.push({ items: [(argument) => argument.raw === raw], repeated: false });
@@ -276,7 +282,7 @@ export function createBashArgumentPattern(
 	}
 	for (const argument of command.arguments) {
 		if (typeof argument.raw !== "string" || typeof argument.value !== "string" || (argument.kind === "expansion"
-			? !isQuotedParameter(argument.raw) || argument.value !== argument.raw
+			? !isOpaqueExpansion(argument.raw) || argument.value !== argument.raw
 			: literalValue(argument.raw) !== argument.value)) {
 			throw new Error("Invalid Bash argument.");
 		}
@@ -293,7 +299,7 @@ export function createBashArgumentPattern(
 export function createBashGroupedArgumentPattern(
 	command: BashArgumentCommand,
 	choices: Map<number, BashArgumentChoice>,
-	groups: readonly { start: number; end: number; items: readonly BashGroupItem[] }[],
+	groups: readonly ({ start: number; end: number; items: readonly BashGroupItem[] } & GroupBounds)[],
 ): BashArgumentPattern {
 	const sorted = [...groups].sort((left, right) => left.start - right.start);
 	let end = 0;
@@ -311,7 +317,7 @@ export function createBashGroupedArgumentPattern(
 	// Validate the snapshot even when every argument belongs to a group.
 	for (const argument of command.arguments) {
 		if (typeof argument.raw !== "string" || typeof argument.value !== "string" || (argument.kind === "expansion"
-			? !isQuotedParameter(argument.raw) || argument.value !== argument.raw
+			? !isOpaqueExpansion(argument.raw) || argument.value !== argument.raw
 			: literalValue(argument.raw) !== argument.value)) throw new Error("Invalid Bash argument.");
 	}
 	const entries: BashArgumentPattern["arguments"] = [];
@@ -321,7 +327,9 @@ export function createBashGroupedArgumentPattern(
 			entries.push(choices.get(index) ?? { kind: "exact", raw: command.arguments[index].raw });
 			index += 1;
 		}
-		const segment = compileBashArgumentPattern({ executable: command.executable, arguments: [{ kind: "group", items: group.items }] });
+		const { items, min, max } = group;
+		const segment = compileBashArgumentPattern({ executable: command.executable, arguments: [{ kind: "group", items,
+			...(min === undefined ? {} : { min }), ...(max === undefined ? {} : { max }) }] });
 		if (!matchesBashArgumentPattern(segment, { executable: command.executable, arguments: command.arguments.slice(group.start, group.end) })) {
 			throw new Error("The group must match every complete original argument in its range.");
 		}
@@ -346,7 +354,7 @@ export function matchesBashArgumentPattern(compiled: CompiledBashArgumentPattern
 		return entry.kind !== "set" || recognized?.get(argIndex)?.syntax === entry.syntax;
 	};
 	const repeat = compiled.pattern.repeat;
-	if (!compiled.segments.some(({ repeated }) => repeated)) {
+	if (!compiled.pattern.arguments.some(({ kind }) => kind === "group")) {
 		const count = args.length - compiled.segments.length;
 		if (repeat ? count < repeat.min || (repeat.max !== undefined && count > repeat.max) : count !== 0) return false;
 		return compiled.segments.every(({ items }, index) => matchesSetPosition(index, index) && items[0](args[index])) &&
@@ -356,7 +364,8 @@ export function matchesBashArgumentPattern(compiled: CompiledBashArgumentPattern
 	let next = new Uint8Array(args.length + 1);
 	reachable[0] = 1;
 	for (const [index, segment] of compiled.segments.entries()) {
-		next.fill(0);
+		if (segment.optional) next.set(reachable);
+		else next.fill(0);
 		const width = segment.items.length;
 		for (let start = 0; start + width <= args.length; start += 1) {
 			if (!(reachable[start] || (segment.repeated && next[start]))) continue;
@@ -379,7 +388,7 @@ export function bindBashArgumentPattern(
 	command: BashArgumentCommand,
 ): ({ start: number; end: number } | undefined)[] | undefined {
 	if (compiled.pattern.executable !== command.executable) return undefined;
-	if (!compiled.segments.some(({ repeated }) => repeated)) {
+	if (!compiled.pattern.arguments.some(({ kind }) => kind === "group")) {
 		return matchesBashArgumentPattern(compiled, command)
 			? compiled.segments.map((_, start) => ({ start, end: start + 1 }))
 			: undefined;
@@ -398,7 +407,7 @@ export function bindBashArgumentPattern(
 	const forward = [new Uint8Array(args.length + 1)];
 	forward[0][0] = 1;
 	for (const [index, segment] of compiled.segments.entries()) {
-		const next = new Uint8Array(args.length + 1);
+		const next = segment.optional ? forward[index].slice() : new Uint8Array(args.length + 1);
 		for (let start = 0; start + segment.items.length <= args.length; start += 1) {
 			if (units[index][start] && (forward[index][start] || (segment.repeated && next[start]))) {
 				next[start + segment.items.length] = 1;
@@ -426,7 +435,8 @@ export function bindBashArgumentPattern(
 		let ambiguous = false;
 		for (let start = args.length; start >= 0; start -= 1) {
 			const end = start + segment.items.length;
-			if (units[index][start] && (suffix[end] || (segment.repeated && previous[end]))) previous[start] = 1;
+			if ((segment.optional && suffix[start]) ||
+				(units[index][start] && (suffix[end] || (segment.repeated && previous[end])))) previous[start] = 1;
 			if (forward[index][start] && previous[start]) {
 				if (firstStart !== undefined) ambiguous = true;
 				firstStart = start;
@@ -474,7 +484,7 @@ export function expandBashArgumentSets(
 export function formatBashArgumentPattern(pattern: BashArgumentPattern): string {
 	const validated = compileBashArgumentPattern(pattern).pattern;
 	const format = (entry: BashArgumentPattern["arguments"][number] | BashGroupItem): string => {
-		if (entry.kind === "group") return `[${entry.items.map(format).join(" ")}]{1,}`;
+		if (entry.kind === "group") return `[${entry.items.map(format).join(" ")}]{${entry.min ?? 1},${entry.max ?? ""}}`;
 		if (entry.kind === "wildcard") return "<literal wildcard>";
 		if (entry.kind === "attached-option") return `${entry.name}=<regex ${JSON.stringify(entry.source)}>`;
 		if (entry.kind === "exact") return entry.raw;

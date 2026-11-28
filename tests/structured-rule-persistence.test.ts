@@ -7,7 +7,7 @@ import { createBashArgumentPattern, parseBashArgumentCommand } from "../extensio
 import { SESSION_RULES_ENTRY_TYPE } from "../extensions/tool-guard/constants.ts";
 import { addRule, compileStoredBashRule, compileStoredBashRules, formatBashRule, matchingBashRule, storedBashRule } from "../extensions/tool-guard/rule-utils.ts";
 import { loadSessionRules, persistedSessionRules } from "../extensions/tool-guard/session-rules.ts";
-import { addPersistentRule, clearPersistentRule, invalidateConfigCache, loadConfigs } from "../extensions/tool-guard/config-store.ts";
+import { addPersistentRule, removePersistentRule, invalidateConfigCache, loadConfigs } from "../extensions/tool-guard/config-store.ts";
 import type { BashRule } from "../extensions/tool-guard/types.ts";
 
 function session(config: unknown) {
@@ -59,7 +59,7 @@ test("structured deny entries and mixed rule formats are rejected", () => {
 	assert.match(loaded.errors[1], /rule #2: structured argument rules/);
 });
 
-test("persistent clear indices follow displayed valid rules and preserve invalid entries", async () => {
+test("persistent removal uses zero-based visible indices and preserves invalid entries", async () => {
 	const root = await mkdtemp(join(tmpdir(), "guard-rule-persistence-"));
 	try {
 		const path = join(root, ".pi", "tool-guard.json");
@@ -70,10 +70,10 @@ test("persistent clear indices follow displayed valid rules and preserve invalid
 		invalidateConfigCache();
 		const loaded = await loadConfigs(ctx);
 		assert.equal(loaded.directory.allowRules.length, 2);
-		await clearPersistentRule(ctx, "directory", "allow", "1");
+		await removePersistentRule(ctx, loaded.directory, "allow", 0);
 		assert.deepEqual(JSON.parse(await readFile(path, "utf8")).bash.allow, [invalid, { source: "^second$", description: "keep" }]);
 		await assert.rejects(addPersistentRule(ctx, "directory", "deny", {} as never), /only supported in allow/);
-		assert.equal(JSON.parse(await readFile(path, "utf8")).bash.deny.length, 0);
+		assert.deepEqual(JSON.parse(await readFile(path, "utf8")).bash.deny ?? [], []);
 	} finally {
 		invalidateConfigCache();
 		await rm(root, { recursive: true, force: true });

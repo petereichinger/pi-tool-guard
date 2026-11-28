@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test, { type TestContext } from "node:test";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+const { default: toolGuard } = await import("../extensions/tool-guard/main.ts");
+const { registerGuardCommands } = await import("../extensions/tool-guard/commands.ts");
+const { compileStoredBashRule } = await import("../extensions/tool-guard/rule-utils.ts");
+const { invalidateConfigCache, loadConfigs } = await import("../extensions/tool-guard/config-store.ts");
+
+type Command = Parameters<ExtensionAPI["registerCommand"]>[1];
+type Screen = { render(width: number): string[]; handleInput(data: string): void };
+const keys = { left: "\x1b[D", right: "\x1b[C", up: "\x1b[A", down: "\x1b[B", enter: "\r", esc: "\x1b" };
+const bindings = { up: "tui.select.up", down: "tui.select.down", enter: "tui.select.confirm", esc: "tui.select.cancel" };
+
+test("Tool Guard registers only /guard and /yolo", () => {
+	const commands: string[] = [];
+	toolGuard({ registerCommand: (name: string) => commands.push(name), on() {}, events: new EventEmitter() } as unknown as ExtensionAPI);
+	assert.deepEqual(commands.sort(), ["guard", "yolo"]);
+});
+
+async function fixture(t: TestContext, options: { trusted?: boolean; allow?: string[]; deny?: string[] } = {}) {
+	const cwd = await mkdtemp(join(tmpdir(), "guard-browser-"));
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = join(cwd, "agent");
+	t.after(async () => {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		invalidateConfigCache();
+		await rm(cwd, { recursive: true, force: true });
+	});
+	const globalPath = join(process.env.PI_CODING_AGENT_DIR, "extensions", "tool-guard.json");
+	await mkdir(dirname(globalPath), { recursive: true });
+	const allow = (options.allow ?? []).map((rule) => compileStoredBashRule(rule, "session", "allow"));
+	const deny = (options.deny ?? []).map((rule) => compileStoredBashRule(rule, "session", "deny"));
+	let saves = 0;
+	let command!: Command;
+	registerGuardCommands({ registerCommand: (_name: string, value: Command) => { command = value; } } as ExtensionAPI, {
+		bashAllowRules: allow, bashDenyRules: deny, writeAllowDirectories: [], gitDenyTargets: [],
+		saveSessionRules: () => { saves++; }, getSessionRuleErrors: () => [],
+	});
+	const screens: ((press: (key: keyof typeof keys) => string, render: () => string) => void)[] = [];
+	const confirmations: ((title: string, message: string) => boolean | Promise<boolean>)[] = [];
+	const notices: string[] = [];
+	const context = {
+		cwd, hasUI: true, isProjectTrusted: () => options.trusted ?? true,
+		ui: {
+			notify: (message: string) => notices.push(message),
+			confirm: (title: string, message: string) => { assert.ok(confirmations.length); return confirmations.shift()!(title, message); },
+			custom: (factory: (...args: any[]) => Screen) => new Promise((resolve, reject) => {
+				try {
+					const screen = factory({ terminal: { rows: 24 }, requestRender() {} }, { fg: (_: string, text: string) => text }, {
+						matches: (data: string, name: string) => Object.entries(bindings).some(([key, bind]) => bind === name && keys[key as keyof typeof bindings] === data),
+					}, resolve);
+					const render = () => screen.render(100).join("\n");
+					assert.ok(screens.length);
+					screens.shift()!((key) => { screen.handleInput(keys[key]); return render(); }, render);
+				} catch (error) { reject(error); }
+			}),
+		},
+	};
+	const run = async (args = "") => {
+		await command.handler(args, context as unknown as Parameters<Command["handler"]>[1]);
+		assert.equal(screens.length, 0);
+		assert.equal(confirmations.length, 0);
+	};
+	return { allow, deny, cwd, context, globalPath, screens, confirmations, notices, run, saves: () => saves };
+}
+
+test("browse scopes and inspect details without saving", async (t) => {
+	const f = await fixture(t, { trusted: false, allow: ["^npm test$"], deny: ["^sudo\\b"] });
+	f.screens.push((press, render) => {
+		assert.match(render(), /\[All\].*Session.*Directory.*Repo.*Global.*System/);
+		const list = press("right");
+		assert.match(list, /\[Session\]/);
+		assert.match(list, /Allow · Exact · npm test/);
+		assert.match(list, /Deny · Regex/);
+		const details = press("enter");
+		assert.match(details, /\^npm test\$/);
+		assert.match(details, /Enter Remove/);
+		press("esc");
+		assert.match(press("right"), /untrusted project/);
+		press("esc");
+	});
+	await f.run();
+	assert.equal(f.saves(), 0);
+	assert.equal(f.allow.length, 1);
+});
+
+test("removing a session deny needs confirmation and warns about matching allows", async (t) => {
+	const f = await fixture(t, { deny: ["^sudo\\b"] });
+	f.screens.push((press) => { press("enter"); press("enter"); },
+		(press) => { press("enter"); press("enter"); },
+		(press, render) => { assert.match(render(), /No session rules/); press("esc"); });
+	f.confirmations.push(
+		(title, message) => { assert.equal(title, "Remove rule?"); assert.match(message, /matching allow/); return false; },
+		() => { assert.equal(f.deny.length, 1); assert.equal(f.saves(), 0); return true; },
+	);
+	await f.run("session");
+	assert.deepEqual(f.deny, []);
+	assert.equal(f.saves(), 1);
+});
+
+test("remove the selected persistent entry without changing unrelated settings", async (t) => {
+	const f = await fixture(t);
+	const config = { bash: { allow: ["^first$", "^second$"] }, metadata: { keep: true } };
+	await writeFile(f.globalPath, JSON.stringify(config));
+	f.screens.push((press) => { press("down"); press("enter"); press("enter"); },
+		(press, render) => { assert.match(render(), /first/); assert.doesNotMatch(render(), /second/); press("esc"); });
+	f.confirmations.push((title, message) => { assert.equal(title, "Remove rule?"); assert.ok(message.includes(f.globalPath)); return true; });
+	await f.run("global");
+	const saved = JSON.parse(await readFile(f.globalPath, "utf8"));
+	assert.deepEqual(saved.bash.allow, ["^first$"]);
+	assert.deepEqual(saved.metadata, config.metadata);
+});
+
+test("do not remove a stale row after the config changes", async (t) => {
+	const f = await fixture(t);
+	await writeFile(f.globalPath, JSON.stringify({ bash: { deny: ["^first$"] } }));
+	f.screens.push((press) => { press("enter"); press("enter"); }, (press) => { press("esc"); });
+	f.confirmations.push(async () => {
+		await writeFile(f.globalPath, JSON.stringify({ bash: { deny: ["^different$"] } }));
+		return true;
+	});
+	await f.run("global");
+	assert.deepEqual(JSON.parse(await readFile(f.globalPath, "utf8")).bash.deny, ["^different$"]);
+	assert.match(f.notices.join("\n"), /rules changed/);
+});
+
+test("disable and restore System rules individually after confirmation", async (t) => {
+	const f = await fixture(t);
+	f.screens.push((press, render) => { assert.match(render(), /On · pwd\.print/); assert.match(press("enter"), /Bundled policy/); press("enter"); },
+		(press, render) => { assert.match(render(), /Off · pwd\.print/); press("enter"); press("enter"); },
+		(press, render) => { assert.match(render(), /On · pwd\.print/); press("esc"); });
+	f.confirmations.push(
+		(title, message) => { assert.equal(title, "Disable rule?"); assert.match(message, /all projects/); return true; },
+		(title) => { assert.equal(title, "Restore rule?"); return true; },
+	);
+	await f.run("system");
+	assert.deepEqual(JSON.parse(await readFile(f.globalPath, "utf8")).bash.system.disabled, []);
+});
+
+test("restoring one System rule from an entirely disabled scope does not restore the others", async (t) => {
+	const f = await fixture(t);
+	await writeFile(f.globalPath, JSON.stringify({ bash: { system: { enabled: false } } }));
+	f.screens.push((press) => { press("enter"); press("enter"); }, (press) => { press("esc"); });
+	f.confirmations.push(() => true);
+	await f.run("system");
+	const config = await loadConfigs(f.context);
+	assert.deepEqual(config.allowRules.flatMap((rule) => rule.scope === "system" ? [rule.cliRule.id] : []), ["pwd.print"]);
+});

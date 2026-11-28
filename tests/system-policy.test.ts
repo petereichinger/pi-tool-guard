@@ -9,8 +9,7 @@ const root = await mkdtemp(join(tmpdir(), "guard-fd-policy-"));
 process.env.PI_CODING_AGENT_DIR = join(root, "agent");
 process.env.HOME = root;
 const { confirmShell } = await import("../extensions/tool-guard/bash-confirm.ts");
-const { registerGuardCommands } = await import("../extensions/tool-guard/commands.ts");
-const { invalidateConfigCache, loadConfigs } = await import("../extensions/tool-guard/config-store.ts");
+const { addPersistentRule, removePersistentRule, setSystemPolicyEnabled, invalidateConfigCache, loadConfigs } = await import("../extensions/tool-guard/config-store.ts");
 const { readSystemPolicy } = await import("../extensions/tool-guard/system-policy.ts");
 const { loadSessionRules, persistedSessionRules } = await import("../extensions/tool-guard/session-rules.ts");
 const { compileStoredBashRule } = await import("../extensions/tool-guard/rule-utils.ts");
@@ -42,54 +41,50 @@ test("shipped policy approves only supported fd search layouts", async () => {
 	assert.match(notices.join("\n"), /system rule fd\.search/);
 });
 
-test("disable, inspect, copy to every scope, clear, and restore without hidden fd approvals", async () => {
-	const commands = new Map<string, (args: string, context: any) => Promise<void>>();
-	const session: BashRule[] = [];
-	let persisted: unknown;
-	const notices: string[] = [];
-	const ui = { ...ctx, ui: { notify: (message: string) => notices.push(message) } };
-	registerGuardCommands({ registerCommand: (name: string, command: { handler: (args: string, context: any) => Promise<void> }) => commands.set(name, command.handler) } as never, {
-		bashAllowRules: session, bashDenyRules: [], writeAllowDirectories: [], getSessionRuleErrors: () => [],
-		saveSessionRules() { persisted = persistedSessionRules(session, [], []); },
-	});
-	const run = (name: string, args: string) => commands.get(name)!(args, ui);
-	await run("guard-system", "disable fd.search");
+test("System rules copy to every user scope and enable independently without hidden approvals", async () => {
+	const rule = (await readSystemPolicy()).find(({ id }) => id === "fd.search")!;
+	await setSystemPolicyEnabled(ctx, "disable", rule.id);
 	let config = await loadConfigs(ctx);
 	assert.equal((await check(fd, config))?.block, true);
+	assert.ok(config.systemPolicyEntries.some((entry) => entry.id === rule.id));
+	assert.deepEqual(config.global.allowRules, []);
 
-	await run("guard-list", "system");
-	assert.match(notices.at(-1)!, /fd\.search \[inactive\]/);
-	await run("guard-list", "global");
-	assert.doesNotMatch(notices.at(-1)!, /fd\.search/);
-	await run("guard-list", "all");
-	assert.match(notices.at(-1)!, /System Bash allow/);
-	await run("guard-clear", "system allow all");
-	assert.match(notices.at(-1)!, /System rules are read-only/);
-	await run("guard-allow", "system ^fd$");
-	assert.match(notices.at(-1)!, /System rules are read-only/);
-	assert.deepEqual(session, []);
-	await run("guard-system", "show fd.search");
-	const rule = JSON.parse(notices.at(-1)!);
-	assert.equal(rule.id, "fd.search");
-	for (const scope of ["session", "directory", "repo", "global"]) {
-		await run("guard-allow-cli", `${scope} ${JSON.stringify(rule)}`);
-		assert.match(notices.at(-1)!, new RegExp(`Added ${scope} Bash command rule`));
+	for (const scope of ["session", "directory", "repo", "global"] as const) {
+		let session: BashRule[] = [];
+		if (scope === "session") {
+			const compiled = compileStoredBashRule(rule, scope, "allow");
+			const persisted = persistedSessionRules([compiled], [], []);
+			session = loadSessionRules({ sessionManager: { getEntries: () => [{
+				type: "custom", customType: "tool-guard-session-rules", data: persisted,
+			}] } }).allowRules;
+			assert.deepEqual(session.map((entry) => entry.cliRule), [rule]);
+		} else {
+			await addPersistentRule(ctx, scope, "allow", rule);
+		}
 		config = await loadConfigs(ctx);
-		const restored = scope === "session" ? loadSessionRules({ sessionManager: { getEntries: () => [{ type: "custom", customType: "tool-guard-session-rules", data: persisted }] } }).allowRules : [];
-		assert.equal(await check(fd, config, restored), undefined, scope);
+		assert.equal(await check(fd, config, session), undefined, scope);
 		if (scope === "directory" || scope === "repo") {
 			const untrusted = await loadConfigs({ ...ctx, isProjectTrusted: () => false });
 			assert.equal((await check(fd, untrusted))?.block, true, scope);
 		}
-		await run("guard-clear", `${scope} allow 1`);
+		if (scope === "session") session = [];
+		else {
+			const file = config[scope];
+			assert.ok(file);
+			assert.deepEqual(file.allowRules.map((entry) => entry.cliRule), [rule]);
+			await removePersistentRule(ctx, file, "allow", 0);
+		}
 		assert.equal((await check(fd, await loadConfigs(ctx), session))?.block, true, scope);
 	}
-	await run("guard-system", "disable all");
-	await run("guard-system", "restore fd.search");
-	assert.equal((await check(fd, await loadConfigs(ctx)))?.block, true);
-	await run("guard-system", "restore all");
+
+	await setSystemPolicyEnabled(ctx, "disable", "pwd.print");
+	await setSystemPolicyEnabled(ctx, "restore", rule.id);
 	config = await loadConfigs(ctx);
 	assert.equal(await check(fd, config), undefined);
+	assert.equal((await check("pwd", config))?.block, true);
+	await setSystemPolicyEnabled(ctx, "restore", "pwd.print");
+	config = await loadConfigs(ctx);
+	assert.equal(await check("pwd", config), undefined);
 	const deny = compileStoredBashRule("^fd ", "session", "deny");
 	assert.match((await confirmShell(ctx, "bash", `pwd && ${fd}`, [], [deny], config))!.reason, /denied by session deny rule/);
 	assert.deepEqual(JSON.parse(await readFile(globalPath, "utf8")).bash.allow, []);
@@ -225,7 +220,6 @@ test("rg configured through the environment needs explicit --no-config or approv
 });
 
 test("global prototype disables carry over to System overrides", async () => {
-	const { setSystemPolicyEnabled } = await import("../extensions/tool-guard/config-store.ts");
 	await writeFile(globalPath, JSON.stringify({ bash: { defaults: { disabled: ["fd.search"] } } }));
 	invalidateConfigCache();
 	assert.equal((await check(fd, await loadConfigs(ctx)))?.block, true);

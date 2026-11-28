@@ -62,21 +62,20 @@ When modifying the extension, preserve these policy expectations unless explicit
 3. Paths are canonicalized through existing parents so symlinks cannot make outside-CWD writes look inside CWD.
 4. Keep Bash command facts separate from approval decisions. Use the shared matcher for shipped and user-authored declarative rules. With System disabled and no other allow rules, no Bash subcommand is approved automatically in strict mode.
 5. System rules do not allow file-writing redirects. A rule can explicitly allow a recognized discard to `/dev/null`. Do not treat an unresolved redirect as safe.
-6. Persist session rules as custom entries in the current pi session file and directory/repo/global rules in JSON config files. System rules are read-only; only global config can disable them. Clearing user rules does not restore System rules.
+6. Persist session rules as custom entries in the current pi session file and directory/repo/global rules in JSON config files. System rules are read-only; only global config can disable them. Removing user rules does not restore System rules.
 7. Deny rules override matching allow rules for Bash subcommands and complete PowerShell scripts. Bash command denies check both original and normalized Git command text, and Git target denies still apply.
 8. Non-UI sessions block operations that require confirmation.
 
 ## User commands provided by the extension
 
-- `/guard-allow [session|directory|repo|global] <regex>` — allow matching Bash sub-commands or complete PowerShell scripts; scope defaults to session.
-- `/guard-allow-exact [session|directory|repo|global] <command>` — allow one exact shell command; scope defaults to session.
-- `/guard-deny [session|directory|repo|global] <regex>` — deny matching Bash sub-commands or complete PowerShell scripts; scope defaults to session.
-- `/guard-deny-exact [session|directory|repo|global] <command>` — deny one exact shell command; scope defaults to session.
-- `/guard-allow-cli [session|directory|repo|global] <rule JSON>` — save a declarative Bash allow rule.
-- `/guard-deny-git [session|directory|repo|global] [path]` — deny a resolved Git target; path defaults to the current working directory.
-- `/guard-list [all|session|directory|repo|global|system]` — list rules. `global` excludes System rules.
-- `/guard-system <show|disable|restore> <id|all>` — inspect System rules or change their global enablement.
-- `/guard-clear [session|directory|repo|global] [all|allow|deny|write|git-deny|number] [all|number]` — clear user rules; scope defaults to session.
+Register exactly two commands:
+
+- `/guard [all|session|directory|repo|global|system]` — open the rule browser; defaults to All. Global excludes System rules; All includes them.
+- `/yolo` — toggle the runtime bypass for all guard checks, including denies and outside-CWD writes.
+
+Browser controls: Left/Right changes scope, Up/Down selects a rule, Enter opens details, and Esc returns or closes. In details, Enter prompts for confirmation to remove an individual user rule or disable/restore a System rule globally. Do not provide creation, clear, or bulk commands or browser actions.
+
+Normal shell and write approval dialogs retain rule saving. Add manual allows and denies in persistent JSON configs using `bash.allow`, `bash.deny`, `write.allowDirectories`, and `git.denyTargets` (absolute `gitDir` and optional `workTree` paths). Global-only `bash.system` supports `enabled` and a `disabled` list of System rule IDs. See `README.md` for config examples.
 
 ## Development notes
 

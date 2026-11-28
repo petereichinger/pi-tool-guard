@@ -1,344 +1,222 @@
-import { resolve } from "node:path";
-import { resolveCurrentGitTarget } from "./git-analysis.ts";
-import { canonicalizeForPolicy, stripAtPrefix } from "./path-policy.ts";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { addPersistentGitDenyTarget, canonicalizeGitTarget, addPersistentRule, clearPersistentRule, clearPersistentWriteDirectory, removePersistentGitDenyTargets, loadConfigs, setSystemPolicyEnabled } from "./config-store.ts";
-import { addRule, compileStoredBashRule, exactRuleSource, formatBashRule } from "./rule-utils.ts";
-import type { BashRule, BashRuleList, BashRuleScope, GitTarget, PersistentBashRuleScope, WriteDirectoryRule } from "./types.ts";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { invalidateConfigCache, loadConfigs, removePersistentRule, setSystemPolicyEnabled, type PersistentRuleKind } from "./config-store.ts";
+import { exactRuleSource, formatBashRule, scopeLabels, storedBashRule } from "./rule-utils.ts";
+import { systemPolicyUrl } from "./system-policy.ts";
+import type { BashRule, GitTarget, LoadedConfigFile, LoadedConfigState } from "./types.ts";
 
-type GuardCommandState = {
+const labels = { all: "All", ...scopeLabels, system: "System" };
+type Scope = keyof typeof labels;
+const scopes = Object.keys(labels) as Scope[];
+
+interface GuardCommandState {
 	bashAllowRules: BashRule[];
 	bashDenyRules: BashRule[];
 	writeAllowDirectories: string[];
-	gitDenyTargets?: GitTarget[];
+	gitDenyTargets: GitTarget[];
 	saveSessionRules: () => void;
 	getSessionRuleErrors: () => string[];
+}
+
+type RuleRow = {
+	scope: Exclude<Scope, "all">;
+	label: string;
+	details: string;
+	source?: string;
+	action?: {
+		name: "Remove" | "Disable" | "Restore";
+		warning?: string;
+		apply(): void | Promise<void>;
+	};
 };
 
-function splitOptionalScope(raw: string, notify: (message: string) => void): { scope: BashRuleScope; value: string } | undefined {
-	const trimmed = raw.trim();
-	if (/^system(?:\s|$)/.test(trimmed)) {
-		notify("System rules are read-only. Use /guard-system to disable or restore them.");
-		return undefined;
+type Cursor = { scope: Scope; index: number };
+
+function display(text: string): string {
+	return text.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+function bashLabel(rule: BashRule): string {
+	const literal = rule.source?.slice(1, -1).replace(/\\([.*+?^${}()|[\]\\])/g, "$1");
+	const exact = literal !== undefined && exactRuleSource(literal) === rule.source;
+	const format = exact ? "Exact" : rule.cliRule ? "CLI" : rule.argumentPattern ? "Arguments" : "Regex";
+	return `${rule.list === "allow" ? "Allow" : "Deny"} · ${format} · ${exact ? literal : formatBashRule(rule)}`;
+}
+
+function removeSessionEntry<T>(entries: T[], index: number, expected: T, save: () => void) {
+	if (entries[index] !== expected) throw new Error("The session rule changed while the browser was open");
+	entries.splice(index, 1);
+	try { save(); }
+	catch (error) {
+		entries.splice(index, 0, expected);
+		throw error;
 	}
-	const match = trimmed.match(/^(session|directory|repo|global)(?:\s+|$)/);
-	if (!match) return { scope: "session", value: trimmed };
-	return { scope: match[1] as BashRuleScope, value: trimmed.slice(match[0].length).trim() };
+}
+
+const denyWarning = "Removing this deny may let a matching allow take effect.";
+const gitLabel = (target: GitTarget) => `Deny · Git target · ${target.gitDir}${target.workTree ? ` · ${target.workTree}` : " · bare repository"}`;
+const json = (value: unknown) => JSON.stringify(value, null, 2);
+
+function buildRows(ctx: ExtensionCommandContext, state: GuardCommandState, config: LoadedConfigState): RuleRow[] {
+	const rows: RuleRow[] = [];
+	const addSession = <T>(entries: T[], label: (value: T) => string, detail: (value: T) => unknown, isDeny = false) => {
+		entries.forEach((entry, index) => rows.push({
+			scope: "session", label: label(entry), details: json(detail(entry)), source: "Session rule snapshot",
+			action: { name: "Remove", warning: isDeny ? denyWarning : undefined, apply: () => removeSessionEntry(entries, index, entry, state.saveSessionRules) },
+		}));
+	};
+	addSession(state.bashAllowRules, bashLabel, storedBashRule);
+	addSession(state.bashDenyRules, bashLabel, storedBashRule, true);
+	addSession(state.writeAllowDirectories, (path) => `Allow · Write directory · ${path}`, (path) => ({ path }));
+	addSession(state.gitDenyTargets, gitLabel, (target) => target, true);
+
+	if (ctx.isProjectTrusted()) {
+		addPersistent(config.directory);
+		if (config.repo) addPersistent(config.repo);
+	}
+	addPersistent(config.global);
+
+	const enabled = new Set(config.allowRules.flatMap((rule) => rule.scope === "system" ? [rule.cliRule.id] : []));
+	const available = config.global.errors.length === 0;
+	for (const rule of config.systemPolicyEntries ?? []) {
+		const active = enabled.has(rule.id);
+		rows.push({
+			scope: "system",
+			label: `${available ? active ? "On" : "Off" : "Unavailable"} · ${rule.id}${rule.description ? ` · ${rule.description}` : ""}`,
+			details: `Bundled policy: ${systemPolicyUrl.pathname}\nGlobal overrides: ${config.global.path}\n\n${json(rule)}`,
+			action: available ? { name: active ? "Disable" : "Restore", warning: "This changes the rule for all projects.",
+				apply: () => setSystemPolicyEnabled(ctx, active ? "disable" : "restore", rule.id) } : undefined,
+		});
+	}
+	return rows;
+
+	function addPersistent(file: LoadedConfigFile) {
+		const add = <T>(kind: PersistentRuleKind, entries: T[], label: (value: T) => string, detail: (value: T) => unknown) => {
+			entries.forEach((entry, index) => rows.push({
+				scope: file.scope, label: label(entry), details: json(detail(entry)), source: file.path,
+				action: { name: "Remove", warning: kind === "deny" || kind === "git-deny" ? denyWarning : undefined,
+					apply: () => removePersistentRule(ctx, file, kind, index) },
+			}));
+		};
+		add("allow", file.allowRules, bashLabel, storedBashRule);
+		add("deny", file.denyRules, bashLabel, storedBashRule);
+		add("write", file.writeAllowDirectories, ({ path }) => `Allow · Write directory · ${path}`, ({ path, description }) => ({ path, description }));
+		add("git-deny", file.gitDenyTargets ?? [], gitLabel, (target) => target);
+	}
+}
+
+function emptyScope(ctx: ExtensionCommandContext, config: LoadedConfigState, scope: Scope): string {
+	if ((scope === "directory" || scope === "repo") && !ctx.isProjectTrusted()) return "Project rules are not loaded in an untrusted project.";
+	if (scope === "repo" && !config.repo) return "No Git repository detected.";
+	if (scope === "system") return "No bundled System rules available.";
+	return `No ${scope === "all" ? "" : `${scope} `}rules.`;
+}
+
+function browse(ctx: ExtensionCommandContext, config: LoadedConfigState, rows: RuleRow[], warnings: string[], cursor: Cursor) {
+	return ctx.ui.custom<RuleRow | undefined>((tui, theme, keys, done) => {
+		let scopeIndex = scopes.indexOf(cursor.scope);
+		let selected = cursor.index;
+		let detail = false;
+		let scroll = 0;
+		let maxScroll = 0;
+		let visible: RuleRow[] = [];
+		const updateRows = () => {
+			const scope = scopes[scopeIndex]!;
+			visible = scope === "all" ? rows : rows.filter((row) => row.scope === scope);
+			if (warnings.length) visible = [...visible, { scope: scope === "all" ? "session" : scope,
+				label: `Warnings (${warnings.length})`, details: warnings.join("\n") }];
+			selected = Math.max(0, Math.min(selected, visible.length - 1));
+		};
+		updateRows();
+		return {
+			invalidate() {},
+			render(width) {
+				if (width < 1) return [];
+				const scope = scopes[scopeIndex]!;
+				const size = Math.max(1, Math.min(16, tui.terminal.rows - 7));
+				const fit = (text: string) => truncateToWidth(text, width);
+				const lines = [theme.fg("accent", "Tool Guard · Rules")];
+				const row = visible[selected];
+				if (detail && row) {
+					lines.push(`${labels[row.scope]} · ${display(row.label)}`);
+					if (row.source) lines.push(display(row.source));
+					const body = row.details.split("\n").flatMap((line) => wrapTextWithAnsi(display(line), width));
+					maxScroll = Math.max(0, body.length - size);
+					scroll = Math.min(scroll, maxScroll);
+					lines.push(...body.slice(scroll, scroll + size));
+					lines.push(theme.fg("dim", `${row.action ? `Enter ${row.action.name} · ` : ""}${maxScroll ? "↑/↓ Scroll · " : ""}Esc Back`));
+				} else {
+					const tabs = scopes.map((value) => value === scope ? theme.fg("accent", `[${labels[value]}]`) : labels[value]);
+					lines.push(width >= 52 ? tabs.join("  ") : `← ${tabs[scopeIndex]} →`);
+					const file = scope === "global" ? config.global : scope === "directory" && ctx.isProjectTrusted() ? config.directory : scope === "repo" ? config.repo : undefined;
+					if (file) lines.push(theme.fg("dim", display(file.path)));
+					if (visible.length === (warnings.length ? 1 : 0)) lines.push(emptyScope(ctx, config, scope));
+					const start = Math.max(0, Math.min(selected - Math.floor(size / 2), visible.length - size));
+					visible.slice(start, start + size).forEach((item, i) => {
+						const prefix = scope === "all" && (i + start !== visible.length - 1 || warnings.length === 0) ? `${labels[item.scope]} · ` : "";
+						const label = `${i + start === selected ? "> " : "  "}${prefix}${display(item.label)}`;
+						lines.push(i + start === selected ? theme.fg("accent", label) : label);
+					});
+					lines.push(theme.fg("dim", `←/→ Scope · ↑/↓ Select · Enter Details · Esc Close${visible.length ? ` · ${selected + 1}/${visible.length}` : ""}`));
+				}
+				return lines.map(fit);
+			},
+			handleInput(data) {
+				if (keys.matches(data, "tui.select.cancel")) {
+					if (!detail) return done(undefined);
+					detail = false;
+				} else if (keys.matches(data, "tui.select.confirm")) {
+					const row = visible[selected];
+					if (!row) return;
+					if (detail) {
+						if (row.action) return done(row);
+						return;
+					}
+					detail = true;
+					scroll = 0;
+				} else if (!detail && (matchesKey(data, "left") || matchesKey(data, "right"))) {
+					scopeIndex = (scopeIndex + (matchesKey(data, "left") ? -1 : 1) + scopes.length) % scopes.length;
+					selected = 0;
+					updateRows();
+				} else if (keys.matches(data, "tui.select.up") || keys.matches(data, "tui.select.down")) {
+					const dir = keys.matches(data, "tui.select.up") ? -1 : 1;
+					if (detail) scroll = Math.max(0, Math.min(scroll + dir, maxScroll));
+					else selected = Math.max(0, Math.min(selected + dir, visible.length - 1));
+				} else return;
+				cursor.scope = scopes[scopeIndex]!;
+				cursor.index = selected;
+				tui.requestRender();
+			},
+		};
+	}, { blocked: { kind: "question", message: "Review Tool Guard rules" } });
 }
 
 export function registerGuardCommands(pi: ExtensionAPI, state: GuardCommandState) {
-	const { bashAllowRules, bashDenyRules, writeAllowDirectories, saveSessionRules, getSessionRuleErrors } = state;
-	const gitDenyTargets = state.gitDenyTargets ?? [];
-
-	const addScopedRule = async (ctx: any, scope: BashRuleScope, list: BashRuleList, source: string) => {
-		if (scope === "session") {
-			const rules = list === "allow" ? bashAllowRules : bashDenyRules;
-			addRule(source, rules, "session", list);
-			saveSessionRules();
-			ctx.ui.notify(`Added session shell ${list} rule #${rules.length}: /${source}/`, "info");
-			return;
-		}
-		await addPersistentRule(ctx, scope, list, source);
-		ctx.ui.notify(`Added ${scope} shell ${list} rule: /${source}/`, "info");
-	};
-
-	const registerRuleCommand = (name: string, list: BashRuleList, exact: boolean) => {
-		pi.registerCommand(name, {
-			description: `${list === "allow" ? "Allow" : "Deny"} ${exact ? "one exact" : "matching"} shell command${exact ? "" : "s"}. Usage: /${name} [session|directory|repo|global] <${exact ? "command" : "regex"}>`,
-			handler: async (args, ctx) => {
-				const parsed = splitOptionalScope(args, (message) => ctx.ui.notify(message, "warning"));
-				if (!parsed) return;
-				const { scope, value } = parsed;
-				if (!value) {
-					ctx.ui.notify(`Usage: /${name} [session|directory|repo|global] <${exact ? "command" : "regex"}>`, "warning");
-					return;
-				}
-
-				try {
-					await addScopedRule(ctx, scope, list, exact ? exactRuleSource(value) : value);
-				} catch (error: any) {
-					ctx.ui.notify(`Could not add ${scope} ${list} rule: ${error.message}`, "error");
-				}
-			},
-		});
-	};
-
-	registerRuleCommand("guard-allow", "allow", false);
-	registerRuleCommand("guard-allow-exact", "allow", true);
-	registerRuleCommand("guard-deny", "deny", false);
-	registerRuleCommand("guard-deny-exact", "deny", true);
-
-	pi.registerCommand("guard-allow-cli", {
-		description: "Save a declarative Bash command rule. Usage: /guard-allow-cli [session|directory|repo|global] <rule JSON>",
-		handler: async (args, ctx) => {
-			const parsed = splitOptionalScope(args, (message) => ctx.ui.notify(message, "warning"));
-			if (!parsed) return;
-			const { scope, value } = parsed;
-			try {
-				const rule = compileStoredBashRule(JSON.parse(value), scope, "allow");
-				if (!rule.cliRule) throw new Error("Expected a rule with id and bashCommand");
-				if (scope === "session") {
-					bashAllowRules.push(rule);
-					try { saveSessionRules(); }
-					catch (error) { bashAllowRules.pop(); throw error; }
-				} else await addPersistentRule(ctx, scope, "allow", rule.cliRule);
-				ctx.ui.notify(`Added ${scope} Bash command rule ${rule.cliRule.id}.`, "info");
-			} catch (error: any) {
-				ctx.ui.notify(`Could not save ${scope} Bash command rule: ${error.message}`, "error");
-			}
-		},
-	});
-
-	pi.registerCommand("guard-system", {
-		description: "Inspect or disable read-only System Bash rules. Usage: /guard-system <show|disable|restore> <id|all>",
-		handler: async (args, ctx) => {
-			const [action, target, extra] = args.trim().split(/\s+/);
-			if (!target || extra || (action !== "show" && action !== "disable" && action !== "restore")) {
-				ctx.ui.notify("Usage: /guard-system <show|disable|restore> <id|all>", "warning");
-				return;
-			}
-			try {
-				if (action === "show") {
-					const config = await loadConfigs(ctx);
-					const entries = config.systemPolicyEntries ?? [];
-					const value = target === "all" ? entries : entries.find((entry) => entry.id === target);
-					if (!value || (target === "all" && entries.length === 0)) throw new Error(`No System rules found for ${target}`);
-					ctx.ui.notify(JSON.stringify(value, null, 2), "info");
-				} else {
-					await setSystemPolicyEnabled(ctx, action, target);
-					ctx.ui.notify(`${action === "disable" ? "Disabled" : "Restored"} System Bash policy: ${target}.`, "info");
-				}
-			} catch (error: any) {
-				ctx.ui.notify(`Could not ${action} System Bash policy: ${error.message}`, "error");
-			}
-		},
-	});
-
-	pi.registerCommand("guard-deny-git", {
-		description: "Deny a Git repository target. Usage: /guard-deny-git [session|directory|repo|global] [path]",
-		handler: async (args, ctx) => {
-			const parsed = splitOptionalScope(args, (message) => ctx.ui.notify(message, "warning"));
-			if (!parsed) return;
-			const { scope, value } = parsed;
-			try {
-				const path = await canonicalizeForPolicy(resolve(ctx.cwd, stripAtPrefix(value || ".")));
-				const resolved = await resolveCurrentGitTarget(path);
-				if (!resolved) throw new Error(`No Git repository detected at ${path}`);
-				const target = canonicalizeGitTarget(resolved);
-				if (scope === "session") {
-					if (!gitDenyTargets.some((entry) => entry.gitDir === target.gitDir && entry.workTree === target.workTree)) {
-						gitDenyTargets.push(target);
-					}
-					saveSessionRules();
-				} else await addPersistentGitDenyTarget(ctx, scope, target);
-				ctx.ui.notify(`Added ${scope} Git target deny: ${target.gitDir}${target.workTree ? `; worktree: ${target.workTree}` : "; bare repository"}`, "info");
-			} catch (error: any) {
-				ctx.ui.notify(`Could not deny ${scope} Git target: ${error.message}`, "error");
-			}
-		},
-	});
-
-	pi.registerCommand("guard-list", {
-		description: "List shell rules, write-directory allows, and Git target denies. Usage: /guard-list [all|session|directory|repo|global|system]",
+	pi.registerCommand("guard", {
+		description: "Review or revoke Tool Guard rules. Usage: /guard [all|session|directory|repo|global|system]",
+		getArgumentCompletions: (prefix) => scopes.filter((scope) => scope.startsWith(prefix)).map((value) => ({ value, label: labels[value] })),
 		handler: async (args, ctx) => {
 			const scope = args.trim() || "all";
-			if (!["all", "session", "directory", "repo", "global", "system"].includes(scope)) {
-				ctx.ui.notify("Usage: /guard-list [all|session|directory|repo|global|system]", "warning");
+			if (!scopes.some((candidate) => candidate === scope)) {
+				ctx.ui.notify("Usage: /guard [all|session|directory|repo|global|system]", "warning");
 				return;
 			}
-
-			const config = await loadConfigs(ctx);
-			const sections: string[] = [];
-			if (scope === "all" || scope === "session") {
-				try {
-					const currentTarget = await resolveCurrentGitTarget(ctx.cwd);
-					if (currentTarget) {
-						const denied = [...gitDenyTargets, ...(config.gitDenyTargets ?? [])].some(
-							(target) => target.gitDir === currentTarget.gitDir && target.workTree === currentTarget.workTree,
-						);
-						sections.push(`Current working directory Git target (${denied ? "explicitly denied" : "no target deny"}):`);
-						sections.push(`  Git directory: ${currentTarget.gitDir}${currentTarget.workTree ? `; worktree: ${currentTarget.workTree}` : "; bare repository"}`);
-					}
-				} catch (error: any) {
-					sections.push(`Current working directory Git target unavailable: ${error.message}`);
-				}
-			}
-			const addSection = (title: string, rules: BashRule[]) => {
-				if (rules.length === 0) return false;
-				sections.push(`${title}:`);
-				sections.push(...rules.map((rule, index) => `  ${index + 1}. ${formatBashRule(rule)}${rule.description ? ` — ${rule.description}` : ""}`));
-				return true;
-			};
-			const addScopedSections = (title: string, allowRules: BashRule[], denyRules: BashRule[], path?: string) => {
-				if (allowRules.length === 0 && denyRules.length === 0) return false;
-				if (path) sections.push(`${title} config: ${path}`);
-				addSection(`${title} allow`, allowRules);
-				addSection(`${title} deny`, denyRules);
-				return true;
-			};
-			const addSessionWriteDirectorySection = () => {
-				if (writeAllowDirectories.length === 0) return false;
-				sections.push("Session write directories:");
-				sections.push(...writeAllowDirectories.map((path, index) => `  ${index + 1}. ${path}`));
-				return true;
-			};
-			const addPersistentWriteDirectorySection = (title: string, rules: WriteDirectoryRule[]) => {
-				if (rules.length === 0) return false;
-				sections.push(`${title} write directories:`);
-				sections.push(...rules.map((rule, index) => `  ${index + 1}. ${rule.path}${rule.description ? ` — ${rule.description}` : ""}`));
-				return true;
-			};
-
-			const addGitDenySection = (title: string, targets: GitTarget[] = []) => {
-				if (targets.length === 0) return;
-				sections.push(`${title} Git deny targets:`);
-				sections.push(...targets.map((target, index) => `  ${index + 1}. Git directory: ${target.gitDir}${target.workTree ? `; worktree: ${target.workTree}` : "; bare repository"}`));
-			};
-
-			if (scope === "all" || scope === "session") {
-				addScopedSections("Session", bashAllowRules, bashDenyRules);
-				addSessionWriteDirectorySection();
-				addGitDenySection("Session", gitDenyTargets);
-			}
-			if (scope === "all" || scope === "directory") {
-				addScopedSections("Directory", config.directory.allowRules, config.directory.denyRules, config.directory.path);
-				addPersistentWriteDirectorySection("Directory", config.directory.writeAllowDirectories);
-				addGitDenySection("Directory", config.directory.gitDenyTargets);
-			}
-			if (scope === "all" || scope === "repo") {
-				if (config.repo) {
-					addScopedSections("Repo", config.repo.allowRules, config.repo.denyRules, config.repo.path);
-					addPersistentWriteDirectorySection("Repo", config.repo.writeAllowDirectories);
-					addGitDenySection("Repo", config.repo.gitDenyTargets);
-				} else if (scope === "repo") sections.push("No Git repo detected for repo-scoped rules.");
-			}
-			if (scope === "all" || scope === "global") {
-				addScopedSections("Global", config.global.allowRules, config.global.denyRules, config.global.path);
-				addPersistentWriteDirectorySection("Global", config.global.writeAllowDirectories);
-				addGitDenySection("Global", config.global.gitDenyTargets);
-			}
-			if ((scope === "all" || scope === "system") && config.systemPolicyEntries?.length) {
-				const enabled = new Set(config.allowRules.flatMap((rule) => rule.scope === "system" ? [rule.cliRule.id] : []));
-				sections.push(`System Bash allow (read-only; overrides: ${config.global.path}):`);
-				for (const { id, description } of config.systemPolicyEntries) {
-					sections.push(`  ${id} [${enabled.has(id) ? "enabled" : "inactive"}]${description ? ` — ${description}` : ""}`);
-				}
-			}
-			const warnings = [...getSessionRuleErrors(), ...config.errors];
-			if (warnings.length > 0) sections.push("", "Warnings:", ...warnings.map((error) => `  ${error}`));
-
-			ctx.ui.notify(sections.length === 0 ? "No guard rules." : sections.join("\n"), "info");
-		},
-	});
-
-	pi.registerCommand("guard-clear", {
-		description: "Clear shell rules, write-directory allows, or Git target denies. Usage: /guard-clear [session|directory|repo|global] [all|allow|deny|write|git-deny|number] [all|number]",
-		handler: async (args, ctx) => {
-			const parsed = splitOptionalScope(args, (message) => ctx.ui.notify(message, "warning"));
-			if (!parsed) return;
-			const { scope, value } = parsed;
-			const parts = value.split(/\s+/).filter(Boolean);
-			const clearSessionRules = (rules: BashRule[], list: BashRuleList, target: string | undefined) => {
-				if (!target || target === "all") {
-					rules.splice(0, rules.length);
-					saveSessionRules();
-					ctx.ui.notify(`Cleared session shell ${list} rules.`, "info");
-					return;
-				}
-				const index = Number(target) - 1;
-				if (!Number.isInteger(index) || index < 0 || index >= rules.length) {
-					ctx.ui.notify("Usage: /guard-clear [session|directory|repo|global] [all|allow|deny|write|number] [all|number]", "warning");
-					return;
-				}
-				const [removed] = rules.splice(index, 1);
-				saveSessionRules();
-				ctx.ui.notify(`Removed session ${list} rule: ${formatBashRule(removed)}`, "info");
-			};
-			const clearSessionWriteDirectories = (target: string | undefined) => {
-				if (!target || target === "all") {
-					writeAllowDirectories.splice(0, writeAllowDirectories.length);
-					saveSessionRules();
-					ctx.ui.notify("Cleared session write-directory allows.", "info");
-					return;
-				}
-				const index = Number(target) - 1;
-				if (!Number.isInteger(index) || index < 0 || index >= writeAllowDirectories.length) {
-					ctx.ui.notify("Usage: /guard-clear session write [all|number]", "warning");
-					return;
-				}
-				const [removed] = writeAllowDirectories.splice(index, 1);
-				saveSessionRules();
-				ctx.ui.notify(`Removed session write-directory allow: ${removed}`, "info");
-			};
-
-			if (parts[0] === "git-deny") {
-				const target = parts[1] ?? "all";
-				if (parts.length > 2 || (target !== "all" && !/^[1-9]\d*$/.test(target))) {
-					ctx.ui.notify("Usage: /guard-clear [session|directory|repo|global] git-deny [all|number]", "warning");
-					return;
-				}
-				try {
-					if (scope === "session") {
-						if (target === "all") gitDenyTargets.splice(0, gitDenyTargets.length);
-						else {
-							const index = Number(target) - 1;
-							if (index >= gitDenyTargets.length) throw new Error(`No session Git deny target #${target}`);
-							gitDenyTargets.splice(index, 1);
-						}
-						saveSessionRules();
-					} else await removePersistentGitDenyTargets(ctx, scope, target);
-					ctx.ui.notify(`Cleared ${scope} Git deny target${target === "all" ? "s" : ` #${target}`}.`, "info");
-				} catch (error: any) {
-					ctx.ui.notify(`Could not clear ${scope} Git deny targets: ${error.message}`, "error");
-				}
+			if (!ctx.hasUI) {
+				ctx.ui.notify("/guard requires an interactive session", "warning");
 				return;
 			}
-
-			if (scope === "session") {
-				if (parts.length === 0 || parts[0] === "all") {
-					bashAllowRules.splice(0, bashAllowRules.length);
-					bashDenyRules.splice(0, bashDenyRules.length);
-					writeAllowDirectories.splice(0, writeAllowDirectories.length);
-					gitDenyTargets.splice(0, gitDenyTargets.length);
-					saveSessionRules();
-					ctx.ui.notify("Cleared all session guard rules.", "info");
-					return;
-				}
-				if (parts[0] === "allow") return clearSessionRules(bashAllowRules, "allow", parts[1]);
-				if (parts[0] === "deny") return clearSessionRules(bashDenyRules, "deny", parts[1]);
-				if (parts[0] === "write") return clearSessionWriteDirectories(parts[1]);
-				return clearSessionRules(bashAllowRules, "allow", parts[0]);
-			}
-
-			if (parts.length === 0 || (parts[0] === "all" && parts.length === 1)) {
-				try {
-					await clearPersistentRule(ctx, scope, "allow", "all");
-					await clearPersistentRule(ctx, scope, "deny", "all");
-					await clearPersistentWriteDirectory(ctx, scope, "all");
-					await removePersistentGitDenyTargets(ctx, scope, "all");
-					ctx.ui.notify(`Cleared all ${scope} guard rules.`, "info");
-				} catch (error: any) {
-					ctx.ui.notify(`Could not clear ${scope} rules: ${error.message}`, "error");
-				}
-				return;
-			}
-
-			const [list, target] = parts;
-			if ((list !== "allow" && list !== "deny" && list !== "write") || !target) {
-				ctx.ui.notify("Usage: /guard-clear <directory|repo|global> <allow|deny|write> <all|number>", "warning");
-				return;
-			}
-			try {
-				const persistentScope = scope as PersistentBashRuleScope;
-				if (list === "write") {
-					await clearPersistentWriteDirectory(ctx, persistentScope, target);
-					ctx.ui.notify(`Cleared ${scope} write rule${target === "all" ? "s" : ` #${target}`}.`, "info");
-					return;
-				}
-				await clearPersistentRule(ctx, persistentScope, list as BashRuleList, target);
-				ctx.ui.notify(`Cleared ${scope} ${list} rule${target === "all" ? "s" : ` #${target}`}.`, "info");
-			} catch (error: any) {
-				ctx.ui.notify(`Could not clear ${scope} rule: ${error.message}`, "error");
+			const cursor: Cursor = { scope: scope as Scope, index: 0 };
+			while (true) {
+				invalidateConfigCache();
+				const config = await loadConfigs(ctx);
+				const warnings = [...new Set([...state.getSessionRuleErrors(), ...config.errors])];
+				const row = await browse(ctx, config, buildRows(ctx, state, config), warnings, cursor);
+				const action = row?.action;
+				if (!row || !action) break;
+				const message = [`${labels[row.scope]} · ${display(row.label)}`, row.source && display(row.source), action.warning].filter(Boolean).join("\n");
+				if (!await ctx.ui.confirm(`${action.name} rule?`, message)) continue;
+				try { await action.apply(); }
+				catch (error) { ctx.ui.notify(`Could not ${action.name.toLowerCase()} rule: ${display(error instanceof Error ? error.message : String(error))}`, "error"); }
 			}
 		},
 	});

@@ -58,30 +58,25 @@ The parent session controls the shared mode. Run `/yolo` there, not in a child. 
 
 `PI_TOOL_GUARD_YOLO=1` can still enable YOLO at startup when no shared state path is inherited. Tool Guard sets this variable while enabled and removes it when disabled. An unreadable or missing shared state disables YOLO, even if a child inherited this variable. The parent removes its temporary state file on shutdown. The mode is not stored in session data and resets on reload or session replacement.
 
-### Allow and deny rules
+### Rule browser
 
-Rules default to session scope. Rules are matched against each parsed Bash sub-command, not the whole compound line. For PowerShell, rules match the complete script passed to the tool. Operators such as `&&`, `||`, and `|` are only display context in the Bash dialog; exact and regex rules match the underlying Bash sub-command text itself. Session rules are stored in the current pi session log, so they survive `/reload` and quitting/resuming that session, but they do not become project-wide or global defaults. Pass `directory`, `repo`, or `global` as the first argument to persist a rule outside the session.
-
-```text
-/guard-allow [session|directory|repo|global] <regex>
-/guard-allow-exact [session|directory|repo|global] <command>
-/guard-deny [session|directory|repo|global] <regex>
-/guard-deny-exact [session|directory|repo|global] <command>
-```
-
-If the scope is omitted, it defaults to `session`.
-
-Examples:
+The extension registers exactly two commands: `/guard` and `/yolo`.
 
 ```text
-/guard-allow ^ssh\b
-/guard-allow ^git\s+(status|diff|log)\b
-/guard-allow-exact ssh myhost uptime
-/guard-deny ^sudo\b
-/guard-allow directory ^npm\s+test$
-/guard-allow repo ^git\s+push\b
-/guard-deny global ^sudo\b
+/guard [all|session|directory|repo|global|system]
 ```
+
+`/guard` opens the rule browser at **All** by default. An optional scope selects the initial view; for example, `/guard system` opens System rules. Global shows only user-authored global rules; All includes System rules.
+
+- **Left/Right** changes scope.
+- **Up/Down** selects a rule.
+- **Enter** opens the selected rule's details.
+- **Esc** returns from details or closes the browser.
+- In details, **Enter** asks for confirmation to remove a user rule or disable/restore a System rule globally.
+
+The browser does not create rules, clear scopes, or perform bulk actions. Save allow rules from normal approval dialogs, or edit persistent config files to add allows and denies manually.
+
+Rules match each parsed Bash sub-command, not the whole compound line. For PowerShell, rules match the complete script passed to the tool. Operators such as `&&`, `||`, and `|` are only display context in the Bash dialog; exact and regex rules match the underlying Bash sub-command text itself. Session rules are stored in the current pi session log, so they survive `/reload` and quitting/resuming that session, but they do not become project-wide or global defaults.
 
 ### Git command rules and target denies
 
@@ -89,8 +84,8 @@ Git commands follow the normal shell rules, with no separate repository or workt
 
 For example, this rule matches the normalized operation in `git -C /projects/app push origin main`:
 
-```text
-/guard-allow ^git\s+push\b
+```json
+{ "bash": { "allow": ["^git\\s+push\\b"] } }
 ```
 
 Target resolution handles repeated `-C`, `--git-dir`, `--work-tree`, and inherited or inline `GIT_DIR` / `GIT_WORK_TREE` assignments. Git and `cd` share path normalization and physical symlink resolution, including native Windows paths and Git Bash/MSYS drive paths such as `/d/source/repo`.
@@ -105,13 +100,7 @@ Git environment checks use an explicit list of known overrides, not a blanket `G
 
 If a target cannot be resolved, the guard treats the command as potentially harmful and checks the original text. Examples include unresolved shell expansions, remote SSH Git commands, unsupported Git environment overrides or options, `-c`, unresolved config includes, `core.worktree`, aliases, `init` / `clone`, and ambiguous shell context. Target matching applies to parsed Bash Git commands, not PowerShell scripts or commands hidden inside wrappers such as `env`.
 
-Explicit Git target deny rules block matching resolved targets without an override prompt. Command denies check both the original and normalized text. Use `/guard-deny-git` to deny the current repository for this session, or specify scope and repository path:
-
-```text
-/guard-deny-git
-/guard-deny-git global /projects/app
-/guard-clear session git-deny all
-```
+Explicit Git target deny rules block matching resolved targets without an override prompt. Command denies check both the original and normalized text. Add target denies manually to a persistent config file.
 
 Target denies use the exact path-pair format under `git.denyTargets`:
 
@@ -133,29 +122,11 @@ Tool Guard ignores Git target allows saved by older versions. It removes `git.al
 
 Session shell command rules (stored under the compatible `bash` key) and session write-directory allows are saved as custom entries in the current pi session file. Directory-scoped rules are saved in `.pi/tool-guard.json` under the current pi working directory. Repo-scoped rules are saved in the Git common dir as `pi-tool-guard.json`, which means they are shared by all worktrees of the same repository. In the main worktree that is usually `.git/pi-tool-guard.json`. Global rules are saved in `~/.pi/agent/extensions/tool-guard.json`, or under the directory pointed to by `PI_CODING_AGENT_DIR` when that environment variable is set. Repository and directory configs are loaded only when pi considers the project trusted. For compatibility, older `simple-permissions` config/session entries are still read.
 
-Use the optional scope argument to persist rules:
-
-```text
-/guard-allow directory <regex>
-/guard-allow-exact directory <command>
-/guard-allow repo <regex>
-/guard-allow-exact repo <command>
-/guard-deny global <regex>
-/guard-deny-exact global <command>
-```
+Save allow rules at the required scope in an approval dialog, or edit the config file for that scope. Use `/guard` to review rules and remove individual user rules.
 
 If you are not inside a Git repository, repo scope is unavailable.
 
 The shell confirmation dialog can also save allow rules for each dangerous Bash sub-command or complete PowerShell script at any available scope: session, directory, repo, or global.
-
-### Listing and clearing rules
-
-```text
-/guard-list [all|session|directory|repo|global|system]
-/guard-clear [session|directory|repo|global] [all|allow|deny|write|git-deny|number] [all|number]
-```
-
-For backwards compatibility, `/guard-clear 2` removes session allow rule #2. Write-directory allows are cleared with `/guard-clear session write all`, `/guard-clear session write 1`, `/guard-clear directory write all`, or `/guard-clear global write 1`. Persistent shell command rules are cleared with commands such as `/guard-clear directory allow 2`, `/guard-clear repo allow all`, or `/guard-clear global deny all`.
 
 ## Persistent config format
 
@@ -170,6 +141,15 @@ Persistent config files use the same JSON shape. Shell command rules remain unde
     ],
     "deny": [
       { "source": "^sudo\\b", "description": "Never allow sudo here" }
+    ],
+    "system": {
+      "enabled": true,
+      "disabled": ["fd.search"]
+    }
+  },
+  "git": {
+    "denyTargets": [
+      { "gitDir": "/projects/app/.git", "workTree": "/projects/app" }
     ]
   },
   "write": {
@@ -180,7 +160,9 @@ Persistent config files use the same JSON shape. Shell command rules remain unde
 }
 ```
 
-Shell command deny rules win over allow rules. For allows, more-specific scopes are checked before broader scopes: session, directory, repo, then global. Matching happens per parsed Bash sub-command or complete PowerShell script. Write-directory allows apply to writes at or under the configured path.
+`bash.system` is honored only in the global config. Set `enabled` to `false` to disable all System rules, or list individual rule IDs in `disabled`. Remove an ID to restore that rule; set `enabled` to `true` and empty `disabled` to restore all System rules. The browser changes these global overrides only after confirmation. Other fields in the example can be used in directory, repo, or global configs. Add or edit `bash.allow`, `bash.deny`, `git.denyTargets`, and `write.allowDirectories` manually as needed.
+
+Shell command deny rules win over allow rules. For allows, more-specific scopes are checked before broader scopes: session, directory, repo, global, then System. Matching happens per parsed Bash sub-command or complete PowerShell script. Write-directory allows apply to writes at or under the configured path.
 
 ## Write confirmation dialog
 
@@ -210,9 +192,7 @@ The policy file also defines bounded forms of shell builtins, file comparisons, 
 
 System rules match each stage of a simple pipeline independently, for example `head -n20 README.md | wc -l`. A write redirect on any stage or on the pipeline still needs approval. Explicit denies still block the whole call. Pipelines containing compound stages, or commands whose shell context is unknown, remain conservative.
 
-- `/guard-list system` lists the read-only rules shipped in `extensions/tool-guard/system-policy.json` and shows their status. `/guard-list global` lists only user-authored global rules; `/guard-list all` includes both.
-- `/guard-system show fd.search` displays the rule JSON. Copy it into `bash.allow` or pass it on one line to `/guard-allow-cli [session|directory|repo|global] <rule JSON>`.
-- `/guard-system disable fd.search` or `/guard-system disable all` writes a user override under global `bash.system`. Use `restore fd.search` to remove an individual disable, or `restore all` to re-enable the scope and clear individual disables. `/guard-clear` only clears user-authored rules.
+Use `/guard system` to inspect shipped rules and their status. Open a rule's details to view its JSON; press **Enter** there to request confirmation to disable or restore it globally. To customize a shipped rule, copy its JSON into `bash.allow` in a user config. System rules themselves remain read-only. Removing user rules does not restore disabled System rules.
 
 When a potentially harmful agent Bash or PowerShell tool call is requested, interactive and RPC modes begin with the same approval prompt. PowerShell scripts are currently evaluated as one conservative, potentially harmful command; no PowerShell syntax is assumed harmless. The prompt shows each analyzed command part, including any parser error. Each rule-saving request repeats the current sub-command so it remains visible as one dialog replaces the next. Rule saving happens per dangerous parsed sub-command: if some dangerous parts are already allowed by rules, only the remaining dangerous parts are prompted for. For each prompted sub-command, the dialog offers:
 
@@ -256,7 +236,7 @@ For PowerShell and unsupported Bash syntax, such as redirections or command subs
 - `read`, `ls`, `grep`, `rg`, safe `fd`, and safe `find` are allowed anywhere by this extension. If you want read/list restrictions too, extend the policy to gate those tools.
 - Other custom extensions/tools may mutate files internally and bypass this policy. Only run trusted extensions.
 - Shell risk analysis is conservative, not a sandbox or proof of safety. Unknown Bash commands and all non-empty PowerShell scripts are considered potentially harmful, while allow rules can bypass analysis.
-- Regex allow rules are powerful. For example, `/guard-allow-exact ssh oakl.ing` allows that SSH transport for the current pi session, while another host is still prompted. Statically reconstructable remote sub-commands are evaluated against their own rules, so the host rule alone does not allow a remote `rm` or other potentially mutating command. A broader `/guard-allow ^ssh\b` rule trusts every parsed SSH transport.
+- Regex allow rules are powerful. For example, saving an exact allow for `ssh oakl.ing` in the approval dialog allows that SSH transport at the chosen scope, while another host is still prompted. Statically reconstructable remote sub-commands are evaluated against their own rules, so the host rule alone does not allow a remote `rm` or other potentially mutating command. A broader regex such as `^ssh\\b` in a JSON `bash.allow` entry trusts every parsed SSH transport.
 - Directory/repo/global persistent rules are normal JSON files. Review them before sharing a project, especially directory rules under `.pi/` and repo rules under the shared Git metadata directory. Session rules live in the pi session file.
 - Deny rules are hard blocks and override matching allow rules at any scope unless YOLO mode is active.
 - YOLO mode bypasses every Tool Guard check, including deny rules and outside-CWD write checks. It is intentionally unsafe and indicated by the YOLO message in the Working indicator while the agent is active.

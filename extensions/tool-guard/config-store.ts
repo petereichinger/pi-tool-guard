@@ -300,19 +300,20 @@ export async function setSystemPolicyEnabled(ctx: any, action: "disable" | "rest
 	validateGlobalSystemConfig(file.config);
 	const system = await loadSystemPolicy(file.config);
 	if (system.errors.length > 0) throw new Error(system.errors.join("\n"));
-	if (target !== "all" && !system.entries.some((entry) => entry.id === target)) {
+	if (!system.entries.some((entry) => entry.id === target)) {
 		throw new Error(`No System rule with ID ${target}`);
 	}
 	file.config.bash ??= {};
 	const overrides = file.config.bash.system ?? {};
-	if (target === "all") {
-		file.config.bash.system = action === "restore" ? { enabled: true, disabled: [] } : { ...overrides, enabled: false };
-	} else {
-		const disabled = new Set(overrides.disabled ?? []);
-		if (action === "disable") disabled.add(target);
-		else disabled.delete(target);
-		file.config.bash.system = { ...overrides, disabled: [...disabled] };
+	const disabled = new Set(overrides.disabled ?? []);
+	if (action === "disable") disabled.add(target);
+	else {
+		if (overrides.enabled === false) {
+			for (const { id } of system.entries) disabled.add(id);
+		}
+		disabled.delete(target);
 	}
+	file.config.bash.system = { ...overrides, ...(action === "restore" ? { enabled: true } : {}), disabled: [...disabled] };
 	await saveConfigFile(file.path, file.config);
 }
 
@@ -448,74 +449,41 @@ export async function addPersistentWriteDirectory(ctx: any, scope: PersistentBas
 	await saveConfigFile(file.path, file.config);
 }
 
-export async function addPersistentGitDenyTarget(ctx: any, scope: PersistentBashRuleScope, target: GitTarget) {
-	const canonical = canonicalizeGitTarget(target);
-	const file = await loadWritableConfig(ctx, scope);
-	file.config.git = file.config.git && typeof file.config.git === "object" && !Array.isArray(file.config.git) ? file.config.git : {};
-	const compiled = compileStoredGitDenyTargets(file.config.git.denyTargets, file.path);
-	if (compiled.errors.length > 0) throw new Error(compiled.errors.join("\n"));
-	if (!compiled.targets.some((entry) => entry.gitDir === canonical.gitDir && entry.workTree === canonical.workTree)) {
-		compiled.targets.push(canonical);
-	}
-	file.config.git.denyTargets = compiled.targets;
-	await saveConfigFile(file.path, file.config);
-}
+export type PersistentRuleKind = BashRuleList | "write" | "git-deny";
 
-export async function removePersistentGitDenyTargets(ctx: any, scope: PersistentBashRuleScope, target: string) {
+export async function removePersistentRule(ctx: any, expected: LoadedConfigFile, kind: PersistentRuleKind, visibleIndex: number) {
+	const { scope } = expected;
 	const file = await loadWritableConfig(ctx, scope);
-	file.config.git = file.config.git && typeof file.config.git === "object" && !Array.isArray(file.config.git) ? file.config.git : {};
-	if (target === "all") {
-		file.config.git.denyTargets = [];
-	} else {
-		const index = Number(target) - 1;
-		const compiled = compileStoredGitDenyTargets(file.config.git.denyTargets, file.path);
-		if (compiled.errors.length > 0) throw new Error(`${compiled.errors.join("\n")}\nClear all Git targets to remove invalid entries.`);
-		if (!Number.isInteger(index) || index < 0 || index >= compiled.targets.length) throw new Error(`No ${scope} Git target #${target}`);
-		compiled.targets.splice(index, 1);
-		file.config.git.denyTargets = compiled.targets;
-	}
-	await saveConfigFile(file.path, file.config);
-}
+	const entriesOf = (config: PermissionConfig) => kind === "write" ? config.write?.allowDirectories
+		: kind === "git-deny" ? config.git?.denyTargets : config.bash?.[kind];
+	const entries = entriesOf(file.config);
+	const changed = () => new Error(`The ${scope} rules changed while the browser was open`);
+	if ((file.sourcePath ?? file.path) !== expected.path || !isDeepStrictEqual(entries, entriesOf(expected.config))) throw changed();
+	if (!Array.isArray(entries)) throw changed();
 
-export async function clearPersistentRule(ctx: any, scope: PersistentBashRuleScope, list: BashRuleList, target: string) {
-	const file = await loadWritableConfig(ctx, scope);
-	file.config.bash ??= { allow: [], deny: [] };
-	file.config.bash.allow ??= [];
-	file.config.bash.deny ??= [];
-	const rules = file.config.bash[list]!;
-	if (target === "all") {
-		rules.splice(0, rules.length);
-	} else {
-		const index = Number(target) - 1;
-		const validIndices = rules.flatMap((entry, storedIndex) => {
-			try {
-				compileStoredBashRule(entry, scope, list);
-				return [storedIndex];
-			} catch {
-				return [];
-			}
-		});
-		if (!Number.isInteger(index) || index < 0 || index >= validIndices.length) {
-			throw new Error(`No ${scope} ${list} rule #${target}`);
+	const visibleEntries = kind === "write" ? expected.writeAllowDirectories
+		: kind === "git-deny" ? expected.gitDenyTargets : kind === "allow" ? expected.allowRules : expected.denyRules;
+	const selected = visibleEntries?.[visibleIndex];
+	if (selected === undefined) throw changed();
+
+	let index = -1;
+	let currentVisibleIndex = -1;
+	for (const [i, entry] of entries.entries()) {
+		let compiled: BashRule | WriteDirectoryRule | GitTarget | undefined;
+		if (kind === "write") compiled = (await compileStoredWriteDirectories([entry as StoredWriteDirectoryRule], scope, expected.path)).rules[0];
+		else if (kind === "git-deny") compiled = compileStoredGitDenyTargets([entry], expected.path).targets[0];
+		else {
+			try { compiled = compileStoredBashRule(entry, scope, kind); }
+			catch { continue; }
 		}
-		rules.splice(validIndices[index], 1);
-	}
-	await saveConfigFile(file.path, file.config);
-}
-
-export async function clearPersistentWriteDirectory(ctx: any, scope: PersistentBashRuleScope, target: string) {
-	const file = await loadWritableConfig(ctx, scope);
-	file.config.write ??= { allowDirectories: [] };
-	file.config.write.allowDirectories ??= [];
-	const rules = file.config.write.allowDirectories;
-	if (target === "all") {
-		rules.splice(0, rules.length);
-	} else {
-		const index = Number(target) - 1;
-		if (!Number.isInteger(index) || index < 0 || index >= rules.length) {
-			throw new Error(`No ${scope} write rule #${target}`);
+		if (compiled === undefined) continue;
+		if (++currentVisibleIndex === visibleIndex) {
+			if (isDeepStrictEqual(compiled, selected)) index = i;
+			break;
 		}
-		rules.splice(index, 1);
 	}
+	if (index === -1) throw changed();
+	entries.splice(index, 1);
+	if (kind === "allow" && Array.isArray(file.config.bashAllowRules)) file.config.bashAllowRules = file.config.bash?.allow;
 	await saveConfigFile(file.path, file.config);
 }

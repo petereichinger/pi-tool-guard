@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { fork, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -438,9 +438,12 @@ test("delegated shell authorization uses the same deny and allow rules as ordina
 	};
 	const command = "Write-Output 'delegated'";
 	assert.match((await authorize(command))!, /no UI is available/);
-	await runtime.commands.get("guard-allow-exact").handler(command, ctx);
+	const config = join(process.env.PI_CODING_AGENT_DIR, "extensions", "tool-guard.json");
+	mkdirSync(dirname(config), { recursive: true });
+	const rule = `^${command}$`;
+	writeFileSync(config, JSON.stringify({ bash: { allow: [rule] } }));
 	assert.equal(await authorize(command), null);
-	await runtime.commands.get("guard-deny-exact").handler(command, ctx);
+	writeFileSync(config, JSON.stringify({ bash: { allow: [rule], deny: [rule] } }));
 	const result = await runtime.handlers.get("tool_call")![0]({ toolName: "powershell", input: { command } }, ctx);
 	assert.match(result.reason, /denied/);
 	assert.equal(await authorize(command), result.reason);

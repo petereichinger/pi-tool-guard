@@ -9,7 +9,7 @@ import type { BashRule } from "../extensions/tool-guard/types.ts";
 const root = await realpath(await mkdtemp(join(tmpdir(), "guard-git-rules-")));
 const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-const { canonicalizeGitTarget, compileStoredGitDenyTargets, addPersistentGitDenyTarget, addPersistentRule, invalidateConfigCache, loadConfigs } =
+const { canonicalizeGitTarget, compileStoredGitDenyTargets, addPersistentRule, invalidateConfigCache, loadConfigs } =
 	await import("../extensions/tool-guard/config-store.ts");
 const { loadSessionRules, persistedSessionRules } = await import("../extensions/tool-guard/session-rules.ts");
 test.after(async () => {
@@ -93,10 +93,12 @@ test("Git deny target canonicalization resolves symlinks through missing descend
 	assert.deepEqual(canonicalizeGitTarget(input), canonical);
 	assert.deepEqual(load({ git: { denyTargets: [input] } }).gitDenyTargets, [canonical]);
 	assert.deepEqual(persistedSessionRules([], [], [], [input]).git?.denyTargets, [canonical]);
-	const ctx = { cwd: physical, isProjectTrusted: () => true };
-	await addPersistentGitDenyTarget(ctx, "directory", input);
-	const stored = JSON.parse(await readFile(join(physical, ".pi", "tool-guard.json"), "utf8"));
-	assert.deepEqual(stored.git, { denyTargets: [canonical] });
+	await mkdir(join(physical, ".pi"));
+	await writeFile(join(physical, ".pi", "tool-guard.json"), JSON.stringify({ git: { denyTargets: [input] } }));
+	invalidateConfigCache();
+	const loaded = await loadConfigs({ cwd: physical, isProjectTrusted: () => true });
+	assert.deepEqual(loaded.directory.gitDenyTargets, [canonical]);
+	assert.deepEqual(loaded.gitDenyTargets, [canonical]);
 });
 
 test("normal persistent rule writes remove legacy Git allows, not config loads", async () => {

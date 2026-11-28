@@ -11,7 +11,6 @@ A small [pi](https://pi.dev) extension that adds a tool guard. **pi 0.84.4 or ne
 - Agent `powershell` tool calls are also guarded. Until a PowerShell parser is bundled, each complete non-empty PowerShell script is conservatively treated as potentially harmful and requires approval unless a command rule allows it.
 - Direct commands submitted by `pi-delegate-workers` use the same Bash and PowerShell rules. The guard checks them before they are queued, so background processes never open a permission dialog.
 - User-entered `!` / `!!` bash commands are not intercepted by this extension.
-- `/chill` toggles Chill mode, which reduces Bash prompts without bypassing command or Git target deny rules, or write/edit path checks.
 - `/yolo` temporarily toggles all tool-guard checks off. While enabled, the Working indicator shows a dancing Kirby animation beside `Vibing...`.
 - Agent Bash and PowerShell tool calls can be allowed or denied with regex rules at four levels: global config, repo config, directory config, and current session.
 - Write confirmations can allow the current operation once or add a scoped write-directory rule for the target file's folder or a custom path.
@@ -45,23 +44,13 @@ This extension uses `tree-sitter` and `tree-sitter-bash` to parse Bash, and Grap
 
 ## Commands
 
-### Chill mode
-
-```text
-/chill
-```
-
-Run `/chill` to enable Chill mode. The Working indicator shows a dancing Kirby beside `Chilling...`, without adding a footer line. YOLO takes precedence and shows `Vibing...` if both modes are enabled. Run `/chill` again to return to strict mode, the default. In Chill mode, unfamiliar Bash commands can run without approval if the guard can analyze their syntax and no risk rule matches. It still asks about recognized risks (for example, `rm`, file-writing redirects, and mutating Git commands), unresolved Bash, and non-empty PowerShell scripts unless an allow rule applies. Command denies, Git target denies, and outside-CWD write/edit checks still apply. An unfamiliar command or project script can still write outside the workspace or perform other destructive work. This mode is **not** a sandbox.
-
-The mode is local to this extension runtime and resets to `strict` when a session starts or the extension reloads. Direct delegated shell calls authorized by this runtime use its mode; separate worker runtimes do not inherit it. `/yolo` still bypasses all checks while active, regardless of the selected mode.
-
 ### YOLO mode
 
 ```text
 /yolo
 ```
 
-`/yolo` toggles YOLO mode for the current extension runtime. While it is enabled, Tool Guard allows all shell calls and file mutations without checking allow or deny rules and without asking for confirmation. The Working indicator shows a dancing Kirby animation beside `Vibing...` while the mode is active. It alternates between the original mouth animation and a tongue-out animation at the start of each agent turn, including tool follow-up turns, with 180 ms per frame. Enabling YOLO starts with the original animation. Run `/yolo` again to disable it and return to the Chill indicator if Chill is still enabled, or the default Working indicator otherwise.
+`/yolo` toggles YOLO mode for the current extension runtime. While it is enabled, Tool Guard allows all shell calls and file mutations without checking allow or deny rules and without asking for confirmation. The Working indicator shows a dancing Kirby animation beside `Vibing...` while the mode is active. It alternates between the original mouth animation and a tongue-out animation at the start of each agent turn, including tool follow-up turns, with 180 ms per frame. Enabling YOLO starts with the original animation. Run `/yolo` again to disable it and return to the default Working indicator.
 
 Tool Guard creates a temporary shared state file at session startup, even when YOLO is disabled. Child pi processes inherit its path through `PI_TOOL_GUARD_YOLO_STATE` and read the current state before each tool call. Already-running `pi-delegate-workers` workers and their nested workers therefore follow parent `/yolo` changes in both directions. Queued permission requests also recheck YOLO before approval. An approval dialog that is already open still needs a response.
 
@@ -207,11 +196,11 @@ When a write/edit outside the current working directory is requested, the dialog
 
 Agent bash tool calls are parsed with Tree-sitter, so compound lines such as `ls && rm -rf tmp` or `git status | grep foo` are analyzed command-by-command instead of as one opaque string. Because an SSH remote command is only an argument from the local shell parser's perspective, the extension separates a static SSH transport through the destination (for example, `ssh host`) from the remote command and parses the latter separately. For example, `ssh host 'ls && rm -rf tmp'` exposes `ssh host`, `ls`, and `rm -rf tmp` to independent risk and rule checks. This lets an exact allow rule trust one SSH host without trusting other hosts or every remote command. Commands containing local expansions that cannot be reconstructed safely remain conservative and are represented by the potentially harmful outer `ssh` invocation only.
 
-In strict mode, Bash commands require a matching allow rule or approval. The shipped System rules replace the hardcoded read-only list. A rule can approve a bounded set of options, require a resolved target, and permit read redirects or an explicit discard to `/dev/null`. Write redirects still require approval unless another rule explicitly allows the command. Chill mode still distinguishes unfamiliar commands from recognized risks.
+In strict mode, Bash commands require a matching allow rule or approval. The shipped System rules replace the hardcoded read-only list. A rule can approve a bounded set of options, require a resolved target, and permit read redirects or an explicit discard to `/dev/null`. Write redirects still require approval unless another rule explicitly allows the command.
 
 ### System Bash rules
 
-`fd` and `fdfind` use the System rule `fd.search` instead of a built-in approval. It accepts known operands, optional standalone `-H`/`--hidden` and `-d`/`--max-depth` with a separate unsigned integer, and an optional `--` terminator. Both `fd -H -d 3 . ~/docs` and `fd -d 3 . ~/docs` match. Unknown options, short flag clusters, attached values, write or unresolved redirects, and unsupported shell contexts do not match. These forms require normal approval, even in Chill mode, unless another rule allows them. Explicit denies still win.
+`fd` and `fdfind` use the System rule `fd.search` instead of a built-in approval. It accepts known operands, optional standalone `-H`/`--hidden` and `-d`/`--max-depth` with a separate unsigned integer, and an optional `--` terminator. Both `fd -H -d 3 . ~/docs` and `fd -d 3 . ~/docs` match. Unknown options, short flag clusters, attached values, write or unresolved redirects, and unsupported shell contexts do not match. These forms require normal approval, unless another rule allows them. Explicit denies still win.
 
 `pwd` (with no option or one of `-L` and `-P`), `true`, and `false` use individual System rules that accept no operands. `ls`, `wc`, `cat`, `head`, and `tail` use System rules for common read-only forms, including declared short flag clusters such as `ls -lah` and unsigned counts such as `head -n 20`, `head -n20`, or `tail --lines=20`. `tail` follow mode, signed or suffixed counts, and legacy forms such as `head -20` still prompt. A short cluster cannot include a flag that takes a value.
 

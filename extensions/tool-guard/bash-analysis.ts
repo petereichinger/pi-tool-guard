@@ -8,28 +8,6 @@ import { physicalShellPath, shellDirectory } from "./shell-path.ts";
 import { getBashParser } from "./tree-sitter.ts";
 import type { BashAnalysisEvaluation, BashCommandRisk, BashAnalysis } from "./types.ts";
 
-const RISKY_COMMANDS = new Set([
-	"rm", "rmdir", "unlink", "shred", "truncate", "dd", "mv", "cp", "install", "mkdir", "touch", "ln",
-	"chmod", "chown", "chgrp", "setfacl", "chattr", "mount", "umount", "mkfs", "fsck", "fdisk", "parted", "wipefs", "fallocate",
-	"tee", "sponge", "split", "csplit", "patch", "dos2unix", "unix2dos", "rename",
-	"del", "erase", "rd", "format", "diskpart", "robocopy", "xcopy", "reg", "icacls", "takeown", "taskkill", "schtasks",
-	"tar", "zip", "unzip", "7z", "7za", "gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz", "zstd",
-	"curl", "wget", "ssh", "scp", "sftp", "rsync", "ftp", "nc", "netcat", "socat",
-	"kill", "pkill", "killall", "shutdown", "reboot", "systemctl", "service", "crontab", "at",
-	"sh", "bash", "dash", "zsh", "ksh", "fish", "csh", "tcsh", "busybox", "powershell", "pwsh", "cmd",
-	"eval", "exec", "source", ".", "builtin", "env", "sudo", "su", "doas", "runuser", "sshpass", "xargs", "parallel",
-	"nohup", "timeout", "time", "watch", "nice", "ionice", "setsid", "chroot", "unshare", "nsenter",
-	"python", "python2", "python3", "pypy", "pypy3", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "tclsh",
-	"java", "jshell", "dotnet", "mono", "rscript", "osascript", "wscript", "cscript",
-	"npm", "npx", "pnpm", "yarn", "pip", "pip3", "uv", "cargo", "rustup", "go", "make", "gmake", "cmake", "ninja",
-	"docker", "podman", "kubectl", "helm", "terraform", "ansible", "ansible-playbook",
-	"apt", "apt-get", "dpkg", "yum", "dnf", "pacman", "brew", "winget", "choco", "scoop",
-	"alias", "unalias", "enable", "hash", "trap", "set", "shopt", "unset", "export", "declare", "typeset", "local", "readonly",
-	"read", "readarray", "mapfile", "let", "getopts", "shift", "pushd", "popd", "fc", "bind", "umask", "ulimit",
-]);
-
-const SENSITIVE_UTILITIES = new Set(["git", "cd", "find", "fd", "fdfind", "sed", "awk", "command"]);
-
 function isDevNullDiscardRedirect(node: any): boolean {
 	const operator = (node.children ?? []).find((child: any) => [">", ">>", "&>", "&>>"].includes(child.type))?.type;
 	return (
@@ -125,12 +103,8 @@ function riskForCommand(node: any, splitter: string | undefined, env: NodeJS.Pro
 	const resolvedName = getCommandName(node);
 	const name = resolvedName ?? "dynamic";
 	const risk = { command: segment.text.trim(), name, ...(splitter ? { splitter } : {}) };
-	const executable = name.replaceAll("\\", "/").split("/").at(-1)!.toLowerCase().replace(/\.exe$/, "");
 	if (hasWritingRedirectNode(segment)) return { ...risk, reason: "writes via shell redirection" };
 	if (node.type !== "command" || !resolvedName) return { ...risk, reason: "shell command cannot be resolved statically" };
-	if (RISKY_COMMANDS.has(executable) || /^(?:mkfs\.|fsck\.|python\d|perl\d)/.test(executable)) {
-		return { ...risk, reason: `potentially mutating or opaque command: ${name}` };
-	}
 	if (segment.descendantsOfType("file_redirect").some((redirect: any) => {
 		const destination = redirect.childForFieldName("destination");
 		return !destination || staticShellWord(destination.text, env) === undefined;
@@ -141,7 +115,7 @@ function riskForCommand(node: any, splitter: string | undefined, env: NodeJS.Pro
 	if (commandArgumentNodes(node).some((argument) => staticShellWord(argument.text, env) === undefined)) {
 		return { ...risk, reason: "command arguments use unresolved shell expansion" };
 	}
-	return { ...risk, ...(SENSITIVE_UTILITIES.has(executable) ? {} : { unfamiliar: true as const }), reason: "requires a Bash allow rule" };
+	return { ...risk, reason: "requires a Bash allow rule" };
 }
 
 function collectCommandNodes(node: any, output: any[]) {

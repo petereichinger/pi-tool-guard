@@ -21,8 +21,8 @@ const fd = "fd -H -d 3 . ~/.config/pi/agent/extensions";
 const ctx = { cwd: join(root, "repo"), hasUI: false, isProjectTrusted: () => true };
 await mkdir(join(ctx.cwd, ".git"), { recursive: true });
 
-function check(command: string, config: Awaited<ReturnType<typeof loadConfigs>>, session: BashRule[] = [], shell: "bash" | "powershell" = "bash", chill = false) {
-	return confirmShell(ctx, shell, command, session, [], config, undefined, undefined, undefined, undefined, undefined, () => chill);
+function check(command: string, config: Awaited<ReturnType<typeof loadConfigs>>, session: BashRule[] = [], shell: "bash" | "powershell" = "bash") {
+	return confirmShell(ctx, shell, command, session, [], config);
 }
 
 test("shipped policy approves only supported fd search layouts", async () => {
@@ -56,7 +56,7 @@ test("disable, inspect, copy to every scope, clear, and restore without hidden f
 	await run("guard-system", "disable fd.search");
 	let config = await loadConfigs(ctx);
 	assert.equal((await check(fd, config))?.block, true);
-	assert.equal((await check(fd, config, [], "bash", true))?.block, true);
+
 	await run("guard-list", "system");
 	assert.match(notices.at(-1)!, /fd\.search \[inactive\]/);
 	await run("guard-list", "global");
@@ -103,7 +103,7 @@ test("simple commands use independent System rules and prompt when disabled", as
 			assert.equal(await check(source, config), undefined, source);
 		}
 		for (const source of ["pwd output", "pwd -Q", "true word", "false --unknown", "pwd > output"]) {
-			assert.equal((await check(source, config, [], "bash", true))?.block, true, source);
+			assert.equal((await check(source, config))?.block, true, source);
 		}
 		for (const [command, id] of cases) {
 			assert.equal(await check(command, config), undefined);
@@ -112,7 +112,6 @@ test("simple commands use independent System rules and prompt when disabled", as
 			const disabled = await loadConfigs(ctx);
 			for (const [other] of cases) {
 				assert.equal((await check(other, disabled))?.block, other === command ? true : undefined, other);
-				assert.equal((await check(other, disabled, [], "bash", true))?.block, other === command ? true : undefined, other);
 			}
 		}
 	} finally {
@@ -121,7 +120,7 @@ test("simple commands use independent System rules and prompt when disabled", as
 	}
 });
 
-test("listing and file readers use narrow System rules in strict and Chill modes", async () => {
+test("listing and file readers use narrow System rules in normal mode", async () => {
 	const cases = [
 		["ls.list", ["ls", "ls -lah -- ~/docs -name", "ls --all -tr .", "ls . >/dev/null"], ["ls --unknown", "ls -laZ .", "ls -a --all ."]],
 		["wc.count", ["wc -lw README.md", "wc --bytes -- -name", "wc -l < README.md"], ["wc --files0-from=list", "wc -lx README.md"]],
@@ -133,18 +132,15 @@ test("listing and file readers use narrow System rules in strict and Chill modes
 	try {
 		for (const [id, accepted, rejected] of cases) {
 			assert.ok(config.allowRules.some((rule) => rule.scope === "system" && rule.cliRule.id === id));
-			for (const chill of [false, true]) {
-				for (const source of accepted) assert.equal(await check(source, config, [], "bash", chill), undefined, source);
-				assert.equal(await check(`${accepted[0]} | wc -l`, config, [], "bash", chill), undefined, id);
-				for (const source of [...rejected, `${accepted[0]} > output`]) {
-					assert.equal((await check(source, config, [], "bash", chill))?.block, true, source);
-				}
+			for (const source of accepted) assert.equal(await check(source, config), undefined, source);
+			assert.equal(await check(`${accepted[0]} | wc -l`, config), undefined, id);
+			for (const source of [...rejected, `${accepted[0]} > output`]) {
+				assert.equal((await check(source, config))?.block, true, source);
 			}
 			await writeFile(globalPath, JSON.stringify({ bash: { system: { disabled: [id] } } }));
 			invalidateConfigCache();
 			const disabled = await loadConfigs(ctx);
 			assert.equal((await check(accepted[0], disabled))?.block, true, id);
-			assert.equal((await check(accepted[0], disabled, [], "bash", true))?.block, true, id);
 		}
 		const deny = compileStoredBashRule("^cat ", "session", "deny");
 		assert.match((await confirmShell(ctx, "bash", "ls && cat README.md", [], [deny], config))!.reason, /denied by session deny rule/);
@@ -170,7 +166,6 @@ test("simple pipelines match per stage while preserving redirect, deny, and cont
 		"cat | wc -l && pwd", "export HOME=/tmp; fd . ~/docs | wc -l",
 	]) {
 		assert.equal((await check(source, config))?.block, true, source);
-		assert.equal((await check(source, config, [], "bash", true))?.block, true, source);
 	}
 	for (const source of ["^head ", "^wc "]) {
 		const deny = compileStoredBashRule(source, "session", "deny");
@@ -195,7 +190,7 @@ test("migrated utilities match supported queries and prompt for unsafe or unsupp
 		"sed -i 's/a/b/' input", "sed 'w output' input", "awk -f script input", "awk '{ print $1 }' key=value input",
 		"printf -v name sample", "printf %n count", "echo ok > file", "test -v NAME", "NAME=sample",
 	];
-	for (const source of rejected) assert.equal((await check(source, config, [], "bash", true))?.block, true, source);
+	for (const source of rejected) assert.equal((await check(source, config))?.block, true, source);
 });
 
 test("disabling System leaves no automatic command approvals in strict mode", async () => {
@@ -221,7 +216,7 @@ test("rg configured through the environment needs explicit --no-config or approv
 		delete process.env.RIPGREP_CONFIG_PATH;
 		assert.equal(await check("rg -n needle input", config), undefined);
 		process.env.RIPGREP_CONFIG_PATH = join(root, "rg-options");
-		assert.equal((await check("rg -n needle input", config, [], "bash", true))?.block, true);
+		assert.equal((await check("rg -n needle input", config))?.block, true);
 		assert.equal(await check("rg --no-config -n needle input", config), undefined);
 	} finally {
 		if (previous === undefined) delete process.env.RIPGREP_CONFIG_PATH;

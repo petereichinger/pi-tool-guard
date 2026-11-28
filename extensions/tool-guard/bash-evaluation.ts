@@ -26,7 +26,6 @@ export function evaluateBashAnalysis(
 	sessionAllowRules: BashRule[],
 	sessionDenyRules: BashRule[],
 	config: LoadedConfigState,
-	riskyOnly = false,
 	argumentCommands?: ReadonlyMap<string, BashArgumentCommand | undefined>,
 ): BashAnalysisEvaluation {
 	const commands = analysis.commands.map((item, index) => ({
@@ -38,10 +37,6 @@ export function evaluateBashAnalysis(
 		),
 	}));
 	const denied = commands.find((item) => item.ruleDecision?.type === "deny");
-	const systemExecutables = new Set(config.systemPolicyEntries?.flatMap(({ bashCommand }) => bashCommand.executable));
-	const pendingDangerous = commands.filter(
-		(item) => !(riskyOnly && !config.systemPolicyUnavailable && analysis.parserAvailable && item.unfamiliar && !systemExecutables.has(item.name.replaceAll("\\", "/").split("/").at(-1)!.replace(/\.exe$/, ""))) &&
-			!item.allowedOnce && item.ruleDecision === undefined,
-	);
+	const pendingDangerous = commands.filter((item) => !item.allowedOnce && item.ruleDecision === undefined);
 	return { commands, denied, pendingDangerous };
 }

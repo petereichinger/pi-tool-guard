@@ -32,7 +32,6 @@ test("fd requires rules even with known home-relative arguments", async (t) => {
 	for (const source of [command, command.replace("fd ", "fdfind "), "fd . ~"]) {
 		const risk = (await analyzeBash(source, cwd)).commands[0];
 
-		assert.equal(risk.unfamiliar, undefined, source);
 		assert.equal(risk.cliFacts?.executable, source.startsWith("fdfind") ? "fdfind" : "fd");
 	}
 	assert.deepEqual((await analyzeBash(`${command} -X echo`, cwd)).commands[0].cliFacts?.argv.slice(-2), ["-X", "echo"]);

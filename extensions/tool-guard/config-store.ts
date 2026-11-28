@@ -223,7 +223,6 @@ export async function loadConfigs(ctx: any): Promise<LoadedConfigState> {
 		repo: repoConfig,
 		repoLocation,
 		systemPolicyEntries: system.entries,
-		...(system.errors.length > 0 && system.entries.length === 0 ? { systemPolicyUnavailable: true } : {}),
 		allowRules: [...directoryConfig.allowRules, ...(repoConfig?.allowRules ?? []), ...globalConfig.allowRules, ...system.rules],
 		denyRules: [...directoryConfig.denyRules, ...(repoConfig?.denyRules ?? []), ...globalConfig.denyRules],
 		writeAllowDirectories: [

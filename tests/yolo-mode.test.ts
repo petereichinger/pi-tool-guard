@@ -7,10 +7,10 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import toolGuard from "../extensions/tool-guard/main.ts";
 import {
-	registerGuardModes,
+	registerYoloMode,
 	YOLO_ENVIRONMENT_VARIABLE,
 	YOLO_STATE_ENVIRONMENT_VARIABLE,
-} from "../extensions/tool-guard/guard-modes.ts";
+} from "../extensions/tool-guard/yolo-mode.ts";
 
 const environmentKeys = [YOLO_ENVIRONMENT_VARIABLE, YOLO_STATE_ENVIRONMENT_VARIABLE, "PI_DELEGATE_WORKER_DEPTH", "PI_CODING_AGENT_DIR"];
 
@@ -46,7 +46,7 @@ function isolate(t: TestContext) {
 	};
 }
 
-function createRuntime(scope: ReturnType<typeof isolate>, extension = registerGuardModes) {
+function createRuntime(scope: ReturnType<typeof isolate>, extension = registerYoloMode) {
 	const commands = new Map<string, any>();
 	const handlers = new Map<string, Array<(event: any, ctx: any) => Promise<any>>>();
 	const statuses: Array<{ id: string; value: string | undefined }> = [];
@@ -420,59 +420,6 @@ test("tool-guard bypasses shell and file mutation checks while yolo mode is enab
 		assert.equal(await toolCall(event, runtime.ctx), undefined);
 	}
 	assert.deepEqual(runtime.entries, []);
-});
-
-test("/chill toggles Bash approval and resumes after YOLO is turned off", async (t) => {
-	const scope = isolate(t);
-	process.env.PI_CODING_AGENT_DIR = scope.temporaryDirectory();
-	const runtime = createRuntime(scope, toolGuard as any);
-	const ctx = Object.assign(runtime.ctx, { cwd: scope.temporaryDirectory(), hasUI: false });
-	const toolCall = runtime.handlers.get("tool_call")![0];
-	const check = (command: string) => toolCall({ toolName: "bash", input: { command } }, ctx);
-	const toggleChill = () => runtime.commands.get("chill").handler("", ctx);
-
-	assert.equal((await check("some-project-tool check"))?.block, true);
-	await toggleChill();
-	assert.equal(runtime.workingMessages.at(-1), "Chilling...");
-	const initialAnimation = runtime.workingIndicators.at(-1);
-	assert.ok(initialAnimation);
-	await runtime.turn();
-	assert.deepEqual(runtime.workingIndicators.at(-1), initialAnimation);
-	await runtime.turn();
-	assert.notDeepEqual(runtime.workingIndicators.at(-1), initialAnimation);
-	assert.equal(await check("some-project-tool check"), undefined);
-	assert.equal((await check("rm output.txt"))?.block, true);
-
-	await runtime.toggle();
-	assert.equal(runtime.workingMessages.at(-1), "Vibing...");
-	assert.deepEqual(runtime.workingIndicators.at(-1), initialAnimation);
-	assert.equal(await check("rm output.txt"), undefined);
-	await runtime.toggle();
-	assert.equal(runtime.workingMessages.at(-1), "Chilling...");
-	assert.equal((await check("rm output.txt"))?.block, true);
-	assert.equal(await check("some-project-tool check"), undefined);
-
-	await toggleChill();
-	assert.equal(runtime.workingMessages.at(-1), undefined);
-	assert.equal(runtime.workingIndicators.at(-1), undefined);
-	assert.deepEqual(runtime.statuses, []);
-	assert.equal((await check("some-project-tool check"))?.block, true);
-});
-
-test("Chill does not override the YOLO indicator and resets on session start", async (t) => {
-	const runtime = createRuntime(isolate(t));
-	await runtime.start();
-	await runtime.toggle();
-	await runtime.commands.get("chill").handler("", runtime.ctx);
-	assert.equal(runtime.mode.isChillEnabled(), true);
-	assert.equal(runtime.workingMessages.at(-1), "Vibing...");
-	await runtime.toggle();
-	assert.equal(runtime.workingMessages.at(-1), "Chilling...");
-	await runtime.start("new");
-	assert.equal(runtime.mode.isChillEnabled(), false);
-	assert.equal(runtime.workingMessages.at(-1), undefined);
-	assert.equal(runtime.workingIndicators.at(-1), undefined);
-	assert.deepEqual(runtime.statuses, []);
 });
 
 test("delegated shell authorization uses the same deny and allow rules as ordinary calls", async (t) => {

@@ -89,7 +89,6 @@ export type LoadedConfigFile = {
 export type LoadedConfigState = {
 	cwd: string;
 	systemPolicyEntries?: CliRuleSpec[];
-	systemPolicyUnavailable?: true;
 	global: LoadedConfigFile;
 	directory: LoadedConfigFile;
 	repo?: LoadedConfigFile;
@@ -117,7 +116,6 @@ export type BashCommandRisk = {
 	originalCommand?: string;
 	git?: { target?: GitTarget; error?: string };
 	name: string;
-	unfamiliar?: true;
 	reason: string;
 	splitter?: string;
 };

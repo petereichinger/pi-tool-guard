@@ -9,14 +9,12 @@ import { createPermissionRequestRunner } from "./permission-queue.ts";
 import { persistedSessionRules, loadSessionRules } from "./session-rules.ts";
 import { confirmFileMutation } from "./ui.ts";
 import type { BashRule, BashRuleScope, GitTarget, PersistentBashRuleScope } from "./types.ts";
-import { registerGuardModes } from "./guard-modes.ts";
+import { registerYoloMode } from "./yolo-mode.ts";
 
 const POLICY_PROMPT =
 	"\n\nPermission policy active: read/list/search tools are allowed; write/edit targets inside the current working directory are allowed; write/edit targets outside the current working directory require user confirmation unless they are under a scoped write-directory allow rule; agent bash and PowerShell tool calls are guarded. Bash calls are parsed with tree-sitter-bash and classified command-by-command; PowerShell calls conservatively require approval as a complete script. Command allow/deny rules apply to each parsed Bash sub-command or complete PowerShell script. Git repositories and worktrees do not need separate approval. Explicit Git target denies still block matching resolved targets. Ordinary command rules and prompts apply to the normalized Git command when the target resolves, or to the original command when it does not. Deny rules match both raw and normalized commands and override all approvals. System read-only Bash approvals are evaluated by rules, like other scopes. Matching deny regexes override allows and block the shell tool call.";
 const STRICT_PROMPT =
 	" Potentially harmful or unclassified commands require approval unless they match a session, directory, repo, or global allow rule.";
-const CHILL_PROMPT =
-	"\n\nTool Guard Chill mode is active: statically analyzed Bash commands with no read-only or risk classification may run without approval. Recognized risks, unresolved Bash, and PowerShell still require approval unless explicitly allowed. Deny rules, Git target checks, and write/edit path checks still apply. This mode does not confine shell commands.";
 const YOLO_PROMPT =
 	"\n\nYOLO mode is active: tool-guard allows all shell and file mutation tool calls without confirmation.";
 
@@ -28,7 +26,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 	const gitDenyTargets: GitTarget[] = [];
 	let sessionRuleErrors: string[] = [];
 	const runPermissionRequest = createPermissionRequestRunner();
-	const { isYoloEnabled, isChillEnabled } = registerGuardModes(pi);
+	const { isYoloEnabled } = registerYoloMode(pi);
 	const reloadConfigs = async (ctx: any) => {
 		invalidateConfigCache();
 		return loadConfigs(ctx);
@@ -81,7 +79,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", async (event) => ({
 		systemPrompt: event.systemPrompt + POLICY_PROMPT +
-			(isYoloEnabled() ? YOLO_PROMPT : isChillEnabled() ? CHILL_PROMPT : STRICT_PROMPT),
+			(isYoloEnabled() ? YOLO_PROMPT : STRICT_PROMPT),
 	}));
 
 	const authorizeShell = async (ctx: ExtensionContext, shell: "bash" | "powershell", command: string) => {
@@ -99,7 +97,6 @@ export default function toolGuard(pi: ExtensionAPI) {
 			() => reloadConfigs(ctx),
 			isYoloEnabled,
 			gitDenyTargets,
-			isChillEnabled,
 		);
 	};
 

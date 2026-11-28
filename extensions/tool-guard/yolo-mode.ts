@@ -15,8 +15,7 @@ function isEnvironmentEnabled(value: string | undefined): boolean {
 	return ["1", "true", "yes", "on", "enabled"].includes(value?.trim().toLowerCase() ?? "");
 }
 
-export function registerGuardModes(pi: ExtensionAPI) {
-	let chill = false;
+export function registerYoloMode(pi: ExtensionAPI) {
 	let enabled = isEnvironmentEnabled(process.env[YOLO_ENVIRONMENT_VARIABLE]);
 	let stateFile = process.env[YOLO_STATE_ENVIRONMENT_VARIABLE];
 	const inherited = Boolean(stateFile);
@@ -48,27 +47,10 @@ export function registerGuardModes(pi: ExtensionAPI) {
 	};
 	const updateWorkingIndicator = (ctx: ExtensionContext) => {
 		if (isWorker) return;
-		const message = isYoloEnabled() ? "Vibing..." : chill ? "Chilling..." : undefined;
+		const message = isYoloEnabled() ? "Vibing..." : undefined;
 		ctx.ui.setWorkingMessage(message);
 		ctx.ui.setWorkingIndicator(message ? { frames: KIRBY_ANIMATIONS[Math.max(0, animationIndex)], intervalMs: 180 } : undefined);
 	};
-
-	pi.registerCommand("chill", {
-		description: "Toggle Chill mode: ask about recognized Bash risks, not unfamiliar commands",
-		handler: async (args, ctx) => {
-			if (args.trim()) {
-				ctx.ui.notify("Usage: /chill", "warning");
-				return;
-			}
-			chill = !chill;
-			const yolo = isYoloEnabled();
-			if (!yolo) {
-				animationIndex = -1;
-				updateWorkingIndicator(ctx);
-			}
-			ctx.ui.notify(`Chill mode ${chill ? "enabled" : "disabled"}.${yolo ? " YOLO still bypasses all checks." : ""}`, "info");
-		},
-	});
 
 	pi.registerCommand("yolo", {
 		description: "Temporarily allow all tool-guard operations without confirmation",
@@ -86,20 +68,18 @@ export function registerGuardModes(pi: ExtensionAPI) {
 
 	pi.on("session_start", async (event, ctx) => {
 		if (!inherited) setEnabled(event.reason === "startup" ? enabled : false);
-		chill = false;
 		animationIndex = -1;
 		updateWorkingIndicator(ctx);
 	});
 
 	pi.on("turn_start", async (_event, ctx) => {
-		if (isWorker || (!isYoloEnabled() && !chill)) return;
+		if (isWorker || !isYoloEnabled()) return;
 		animationIndex = (animationIndex + 1) % KIRBY_ANIMATIONS.length;
 		updateWorkingIndicator(ctx);
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {
 		if (inherited) return;
-		chill = false;
 		enabled = false;
 		if (stateDirectory) rmSync(stateDirectory, { recursive: true, force: true });
 		if (process.env[YOLO_STATE_ENVIRONMENT_VARIABLE] === stateFile) delete process.env[YOLO_STATE_ENVIRONMENT_VARIABLE];
@@ -109,5 +89,5 @@ export function registerGuardModes(pi: ExtensionAPI) {
 		updateWorkingIndicator(ctx);
 	});
 
-	return { isYoloEnabled, isChillEnabled: () => chill };
+	return { isYoloEnabled };
 }

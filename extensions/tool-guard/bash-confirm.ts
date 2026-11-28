@@ -23,7 +23,6 @@ export async function confirmShell(
 	reloadConfig?: () => Promise<LoadedConfigState>,
 	isBypassed: () => boolean = () => false,
 	sessionGitDenyTargets: readonly GitTarget[] = [],
-	isRiskyOnly: () => boolean = () => false,
 ) {
 	let activeConfig = config;
 	const shellLabel = shell === "powershell" ? "PowerShell" : "Bash";
@@ -53,7 +52,7 @@ export async function confirmShell(
 				if (isBypassed()) return undefined;
 			}
 			const evaluation = evaluateBashAnalysis(
-				analysis, allowedOnceIndexes, bashAllowRules, bashDenyRules, activeConfig, shell === "bash" && isRiskyOnly(), argumentCommands,
+				analysis, allowedOnceIndexes, bashAllowRules, bashDenyRules, activeConfig, argumentCommands,
 			);
 			if (evaluation.denied) {
 				return {

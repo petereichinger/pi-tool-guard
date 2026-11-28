@@ -1,6 +1,6 @@
 # Plan: replace built-in Bash approvals with configured rules
 
-**Status:** The read-only approvals have moved to System rules and the legacy Bash allow path is removed. System rules cover intentionally narrow forms; unsupported invocations prompt. Tests cover all four writable scopes, System disablement, common pipelines, and command/Git deny precedence. Pre-pilot baseline: `814b6a5`. Chill's separate prompt-only risk classification remains in the analyzer.
+**Status:** The read-only approvals have moved to System rules and the legacy Bash allow path is removed. System rules cover intentionally narrow forms; unsupported invocations prompt. Tests cover all four writable scopes, System disablement, common pipelines, and command/Git deny precedence. Pre-pilot baseline: `814b6a5`. Chill mode and its separate risk list have been removed.
 
 ## Outcome
 
@@ -18,7 +18,6 @@ This migration covers Bash command approvals. It does not change the Pi tools in
 | `bash-context.ts`, `shell-word.ts`, `shell-path.ts`, and `git-analysis.ts` resolve shell values, working directories, and Git targets. The analyzer also separates SSH transport from remote commands. | Keep these as fact providers. Resolving a target is not permission to use it. Do not apply local `HOME`, CWD, or repository facts to an unknown remote context. |
 | `bash-evaluation.ts` checks deny/allow rules. `bash-confirm.ts` also has an early return for harmless commands and a separate Git-target deny check. | Make one decision path authoritative. No fast path may return an approval that the effective policy would reject. |
 | `config-store.ts`, `session-rules.ts`, and `rule-utils.ts` load and persist four scopes. The UI creates exact, regex, argument, and GraphQL rules. | Extend the existing storage and decision model. Do not rewrite existing files or change what a saved rule means. |
-| Chill mode distinguishes unfamiliar commands from recognized risks. A failed read-only check is not necessarily an unfamiliar command. | Record strict and Chill outcomes separately. Removing an allow branch must not turn a recognized risk into a Chill approval. |
 
 Build the baseline from tests of actual decisions, not from the name `READ_ONLY_COMMANDS`. For example, membership alone does not establish that every invocation of `sort` or `rg` is read-only. The migration report must distinguish an intended compatibility change from a regression.
 
@@ -95,7 +94,6 @@ Ship a versioned JSON resource with stable rule IDs. Load it as a separate read-
 | Search and text processing | Inventory `rg`, `find`, `sed`, and `awk` separately. An expression language is not a flat flag list. Permit only verified read-only subsets; leave unknown expressions and external program files to normal approval unless a suitable parser exists. Document any additional prompts. |
 | `cd` and `command` | Express `cd` approval using a resolved destination inside CWD, not string prefix matching. Preserve symlink and unknown-context behavior. Express the supported `command -v`/`-V` lookup forms without approving arbitrary dispatch. |
 | Git | Match the normalized invocation only when the target resolves. Preserve raw and normalized deny checks, target denies, linked-worktree behavior, and redirection facts from the original command. Separate query forms from mutating forms of the same subcommand. Do not restore a repository-approval prompt. |
-| Chill classification | System rule executables are recognized even with System approvals disabled. Existing prompt-only classification for mutating tools and opaque shell constructs remains separate; it cannot auto-approve a command in strict mode. |
 
 Each batch delivers rules, decision fixtures, a short list of intentional differences, and deletion of the superseded approval logic. Keep CLI parsers, argument-editor suggestions, and safety decisions distinct. A UI suggestion is not an allow rule.
 
@@ -105,7 +103,7 @@ Each batch delivers rules, decision fixtures, a short list of intentional differ
 2. Route ordinary calls, delegated shell authorization, and queued requests through the same evaluator. Recheck active config and Git targets when a request has waited. Check every command in a compound line for denies before allowing the line. Preserve one-time approval, exact session approval, non-UI blocking, and explicit YOLO behavior.
 3. Cover all four scopes; trusted vs untrusted projects; first run with no config; malformed config; disable/replace/restore across reload and package updates; empty default set; and `/guard-list` versus `/guard-clear` indices. Verify legacy regexes still work for PowerShell but new Bash rules do not apply there.
 4. Test known versus unknown values, quotes, `~`, command context changes, input/output/discard redirects, compounds, SSH, and parser unavailability. Include deny-over-allow tests for shipped and local rules. Parse once per command where possible; compile and index rules on config load. Benchmark the old and new paths on common short commands and long compound lines.
-5. Run `npm test`, the targeted strict TypeScript check, `git diff --check`, and a package-content check (`npm pack --dry-run`). In an isolated Pi session with YOLO and Chill off, use harmless local fixtures: verify allow, disable the shipped rule and observe a prompt, add an equivalent user rule and observe reuse, then add a deny and observe a block. Leave approval input to the user.
+5. Run `npm test`, the targeted strict TypeScript check, `git diff --check`, and a package-content check (`npm pack --dry-run`). In an isolated Pi session with YOLO off, use harmless local fixtures: verify allow, disable the shipped rule and observe a prompt, add an equivalent user rule and observe reuse, then add a deny and observe a block. Leave approval input to the user.
 6. Remove `READ_ONLY_COMMANDS` and obsolete decision tables/branches, including the independent harmless fast path. Update README examples, listing/clear semantics, upgrade notes, and developer instructions. No version bump until the rollout is reviewed.
 
 ## Decisions to confirm before implementation

@@ -268,7 +268,7 @@ for (const shell of ["bash", "powershell"] as const) {
 		const allowRules: BashRule[] = [];
 		let prompts = 0;
 		let changes = 0;
-		const command = shell === "bash" ? "echo ready; npm install foo; npm test" : "Get-Item foo; Get-Item bar";
+		const command = shell === "bash" ? "# comment\nnpm install foo; npm test" : "Get-Item foo; Get-Item bar";
 		const ctx = {
 			cwd: process.cwd(), hasUI: true,
 			ui: {

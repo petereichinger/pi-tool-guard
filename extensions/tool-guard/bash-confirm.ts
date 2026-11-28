@@ -1,5 +1,5 @@
 import { addPersistentRule, loadConfigs, updateBashAllowRule } from "./config-store.ts";
-import { analyzeBash, formatBashAnalysis } from "./bash-analysis.ts";
+import { analyzeBash, formatPendingBashCommands } from "./bash-analysis.ts";
 import { compileBashArgumentPattern, expandBashArgumentSets, matchesBashArgumentPattern, parseBashArgumentCommand, type BashArgumentCommand } from "./bash-argument-rules.ts";
 import { suggestSimilarBashRule } from "./bash-rule-similarity.ts";
 import { evaluateBashAnalysis } from "./bash-evaluation.ts";
@@ -29,18 +29,6 @@ export async function confirmShell(
 	const shellLabel = shell === "powershell" ? "PowerShell" : "Bash";
 	let analysis = shell === "powershell" ? analyzePowerShell(command) : await analyzeBash(command, ctx.cwd);
 	if (isBypassed()) return undefined;
-	const allHarmless = analysis.commands.every((item) => item.harmless);
-	if (allHarmless && !analysis.commands.some((item) => item.git)) {
-		const harmlessEvaluation = evaluateBashAnalysis(analysis, new Set<number>(), bashAllowRules, bashDenyRules, activeConfig);
-		if (harmlessEvaluation.denied) {
-			return {
-				block: true,
-				reason: `${shellLabel} command denied by ${ruleLabel(harmlessEvaluation.denied.ruleDecision!.rule)}: ${formatDisplayedBashCommand(harmlessEvaluation.denied)}`,
-			} as const;
-		}
-		if (ctx.hasUI) ctx.ui.notify(`Allowed harmless ${shellLabel} command:\n${formatBashAnalysis(analysis)}`, "info");
-		return undefined;
-	}
 
 	return runPermissionRequest(async () => {
 		if (isBypassed()) return undefined;
@@ -60,7 +48,7 @@ export async function confirmShell(
 			if (isBypassed()) return undefined;
 			if (shell === "bash" && [...bashAllowRules, ...activeConfig.allowRules].some((rule) => rule.argumentPattern !== undefined)) {
 				for (const item of analysis.commands) {
-					if (!item.harmless) await getArgumentCommand(item.command);
+					await getArgumentCommand(item.command);
 				}
 				if (isBypassed()) return undefined;
 			}
@@ -96,7 +84,7 @@ export async function confirmShell(
 			if (!ctx.hasUI) {
 				return {
 					block: true,
-					reason: `${shellLabel} command blocked because no UI is available to approve potentially harmful commands.\n${formatBashAnalysis(analysis)}`,
+					reason: `${shellLabel} command blocked because no UI is available to approve potentially harmful commands.\n${formatPendingBashCommands(evaluation, analysis)}`,
 				} as const;
 			}
 

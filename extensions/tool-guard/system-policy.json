@@ -8,8 +8,14 @@
         "executable": ["pwd"],
         "redirects": "read-or-discard",
         "arguments": {
-          "options": [{ "names": ["-L", "-P"], "takes": "none" }],
-          "operands": { "type": "known-value", "min": 0, "max": 0 },
+          "options": [
+            { "names": ["-L", "-P"], "takes": "none" }
+          ],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
           "terminator": "--",
           "unknownOptions": "no-match"
         }
@@ -23,7 +29,11 @@
         "redirects": "read-or-discard",
         "arguments": {
           "options": [],
-          "operands": { "type": "known-value", "min": 0, "max": 0 },
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
           "terminator": "--",
           "unknownOptions": "no-match"
         }
@@ -37,7 +47,11 @@
         "redirects": "read-or-discard",
         "arguments": {
           "options": [],
-          "operands": { "type": "known-value", "min": 0, "max": 0 },
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
           "terminator": "--",
           "unknownOptions": "no-match"
         }
@@ -68,7 +82,10 @@
             { "names": ["-t"], "takes": "none" }
           ],
           "shortClusters": true,
-          "operands": { "type": "known-value", "min": 0 },
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
           "terminator": "--",
           "unknownOptions": "no-match"
         }
@@ -89,7 +106,10 @@
             { "names": ["-w", "--words"], "takes": "none" }
           ],
           "shortClusters": true,
-          "operands": { "type": "known-value", "min": 0 },
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
           "terminator": "--",
           "unknownOptions": "no-match"
         }
@@ -115,7 +135,10 @@
             { "names": ["-v", "--show-nonprinting"], "takes": "none" }
           ],
           "shortClusters": true,
-          "operands": { "type": "known-value", "min": 0 },
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
           "terminator": "--",
           "unknownOptions": "no-match"
         }
@@ -135,7 +158,10 @@
             { "names": ["-v", "--verbose"], "takes": "none" }
           ],
           "shortClusters": true,
-          "operands": { "type": "known-value", "min": 0 },
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
           "terminator": "--",
           "unknownOptions": "no-match"
         }
@@ -155,7 +181,10 @@
             { "names": ["-v", "--verbose"], "takes": "none" }
           ],
           "shortClusters": true,
-          "operands": { "type": "known-value", "min": 0 },
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
           "terminator": "--",
           "unknownOptions": "no-match"
         }
@@ -172,10 +201,1355 @@
             { "names": ["-H", "--hidden"], "takes": "none" },
             { "names": ["-d", "--max-depth"], "takes": "unsigned-integer" }
           ],
-          "operands": { "type": "known-value", "min": 0 },
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
           "terminator": "--",
           "unknownOptions": "no-match"
         }
+      }
+    },
+    {
+      "id": "colon.noop",
+      "description": "Run the Bash no-op builtin",
+      "bashCommand": {
+        "executable": [":"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "allowOptionLikeOperands": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "echo.print",
+      "description": "echo print",
+      "bashCommand": {
+        "executable": ["echo"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "allowOptionLikeOperands": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "printf.print",
+      "description": "Print text and simple formats without assigning variables",
+      "bashCommand": {
+        "executable": ["printf"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "leadingOperands": ["[^%]*(?:%[%sb][^%]*)*"],
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "test.empty",
+      "description": "test empty",
+      "bashCommand": {
+        "executable": ["test"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "test.n",
+      "description": "test n",
+      "bashCommand": {
+        "executable": ["test"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["-n"],
+          "leadingOperands": ["[\\s\\S]*"],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "test.z",
+      "description": "test z",
+      "bashCommand": {
+        "executable": ["test"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["-z"],
+          "leadingOperands": ["[\\s\\S]*"],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "bracket.empty",
+      "description": "bracket empty",
+      "bashCommand": {
+        "executable": ["["],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["]"],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "bracket.n",
+      "description": "bracket n",
+      "bashCommand": {
+        "executable": ["["],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["-n"],
+          "leadingOperands": ["[\\s\\S]*", "\\]"],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "bracket.z",
+      "description": "bracket z",
+      "bashCommand": {
+        "executable": ["["],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["-z"],
+          "leadingOperands": ["[\\s\\S]*", "\\]"],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "command.short-lookup",
+      "description": "Look up shell commands without running them",
+      "bashCommand": {
+        "executable": ["command"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["-v"],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 16
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "command.verbose-lookup",
+      "description": "Describe shell command resolution without running a command",
+      "bashCommand": {
+        "executable": ["command"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["-V"],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 16
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "cd.inside",
+      "description": "Change to a resolved directory inside the current working directory",
+      "bashCommand": {
+        "executable": ["cd"],
+        "redirects": "read-or-discard",
+        "cwdDestination": "inside",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-L"] },
+            { "takes": "none", "names": ["-P"] }
+          ],
+          "operands": {
+            "type": "known-value",
+            "min": 1,
+            "max": 1
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "whoami.print",
+      "description": "whoami print",
+      "bashCommand": {
+        "executable": ["whoami"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "id.print",
+      "description": "id print",
+      "bashCommand": {
+        "executable": ["id"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-u", "--user"] },
+            { "takes": "none", "names": ["-g", "--group"] },
+            { "takes": "none", "names": ["-G", "--groups"] },
+            { "takes": "none", "names": ["-n", "--name"] },
+            { "takes": "none", "names": ["-r", "--real"] },
+            { "takes": "none", "names": ["-z", "--zero"] }
+          ],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 1
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "uname.print",
+      "description": "uname print",
+      "bashCommand": {
+        "executable": ["uname"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-a", "--all"] },
+            { "takes": "none", "names": ["-s", "--kernel-name"] },
+            { "takes": "none", "names": ["-n", "--nodename"] },
+            { "takes": "none", "names": ["-r", "--kernel-release"] },
+            { "takes": "none", "names": ["-v", "--kernel-version"] },
+            { "takes": "none", "names": ["-m", "--machine"] },
+            { "takes": "none", "names": ["-p", "--processor"] },
+            { "takes": "none", "names": ["-i", "--hardware-platform"] },
+            { "takes": "none", "names": ["-o", "--operating-system"] }
+          ],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "which.lookup",
+      "description": "which lookup",
+      "bashCommand": {
+        "executable": ["which"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-a"] }
+          ],
+          "operands": {
+            "type": "known-value",
+            "min": 1
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "whereis.lookup",
+      "description": "whereis lookup",
+      "bashCommand": {
+        "executable": ["whereis"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-b"] },
+            { "takes": "none", "names": ["-m"] },
+            { "takes": "none", "names": ["-s"] },
+            { "takes": "none", "names": ["-u"] }
+          ],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 1
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "type.lookup",
+      "description": "type lookup",
+      "bashCommand": {
+        "executable": ["type"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-a"] },
+            { "takes": "none", "names": ["-f"] },
+            { "takes": "none", "names": ["-p"] },
+            { "takes": "none", "names": ["-P"] },
+            { "takes": "none", "names": ["-t"] }
+          ],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 1
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "date.print",
+      "description": "date print",
+      "bashCommand": {
+        "executable": ["date"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-u", "--utc", "--universal"] }
+          ],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 1,
+            "valuePattern": "\\+[\\s\\S]*"
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "ps.print",
+      "description": "ps print",
+      "bashCommand": {
+        "executable": ["ps"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-e", "-A"] },
+            { "takes": "none", "names": ["-f"] },
+            { "takes": "none", "names": ["-l"] },
+            { "takes": "none", "names": ["-a"] },
+            { "takes": "none", "names": ["-x"] },
+            { "takes": "none", "names": ["-u"] },
+            { "takes": "index-list", "names": ["-p"], "attached": true }
+          ],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "ps.aux",
+      "description": "ps aux",
+      "bashCommand": {
+        "executable": ["ps"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["aux"],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "stat.inspect",
+      "description": "stat inspect",
+      "bashCommand": {
+        "executable": ["stat"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-L", "--dereference"] },
+            { "takes": "none", "names": ["--file-system"] },
+            { "takes": "none", "names": ["-t", "--terse"] },
+            { "takes": "token", "names": ["-c", "--format"], "attached": true },
+            { "takes": "token", "names": ["--printf"], "attached": true }
+          ],
+          "operands": {
+            "type": "known-value",
+            "min": 1
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "file.inspect",
+      "description": "file inspect",
+      "bashCommand": {
+        "executable": ["file"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-b", "--brief"] },
+            { "takes": "none", "names": ["-L", "--dereference"] },
+            { "takes": "none", "names": ["-h", "--no-dereference"] },
+            { "takes": "none", "names": ["-i", "--mime"] },
+            { "takes": "none", "names": ["--mime-type"] },
+            { "takes": "none", "names": ["--mime-encoding"] },
+            { "takes": "none", "names": ["-N", "--no-pad"] }
+          ],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 1
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "du.measure",
+      "description": "du measure",
+      "bashCommand": {
+        "executable": ["du"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-a", "--all"] },
+            { "takes": "none", "names": ["-h", "--human-readable"] },
+            { "takes": "none", "names": ["-s", "--summarize"] },
+            { "takes": "none", "names": ["-c", "--total"] },
+            { "takes": "none", "names": ["-x", "--one-file-system"] },
+            { "takes": "unsigned-integer", "names": ["-d", "--max-depth"], "attached": true }
+          ],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "df.measure",
+      "description": "df measure",
+      "bashCommand": {
+        "executable": ["df"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-a", "--all"] },
+            { "takes": "none", "names": ["-h", "--human-readable"] },
+            { "takes": "none", "names": ["-i", "--inodes"] },
+            { "takes": "none", "names": ["-k"] },
+            { "takes": "none", "names": ["-l", "--local"] },
+            { "takes": "none", "names": ["-P", "--portability"] },
+            { "takes": "none", "names": ["-T", "--print-type"] }
+          ],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "cut.select",
+      "description": "cut select",
+      "bashCommand": {
+        "executable": ["cut"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "index-list", "names": ["-b", "--bytes"], "attached": true },
+            { "takes": "index-list", "names": ["-c", "--characters"], "attached": true },
+            { "takes": "index-list", "names": ["-f", "--fields"], "attached": true },
+            { "takes": "token", "names": ["-d", "--delimiter"], "attached": true },
+            { "takes": "none", "names": ["-s", "--only-delimited"] },
+            { "takes": "none", "names": ["--complement"] }
+          ],
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "cmp.compare",
+      "description": "cmp compare",
+      "bashCommand": {
+        "executable": ["cmp"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-s", "--quiet", "--silent"] },
+            { "takes": "none", "names": ["-l", "--verbose"] },
+            { "takes": "unsigned-integer", "names": ["-n", "--bytes"], "attached": true }
+          ],
+          "operands": {
+            "type": "known-value",
+            "min": 1,
+            "max": 2
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "comm.compare",
+      "description": "comm compare",
+      "bashCommand": {
+        "executable": ["comm"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-1"] },
+            { "takes": "none", "names": ["-2"] },
+            { "takes": "none", "names": ["-3"] },
+            { "takes": "none", "names": ["--check-order"] },
+            { "takes": "none", "names": ["--nocheck-order"] }
+          ],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 2,
+            "max": 2
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "sort.print",
+      "description": "sort print",
+      "bashCommand": {
+        "executable": ["sort"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-b", "--ignore-leading-blanks"] },
+            { "takes": "none", "names": ["-f", "--ignore-case"] },
+            { "takes": "none", "names": ["-h", "--human-numeric-sort"] },
+            { "takes": "none", "names": ["-n", "--numeric-sort"] },
+            { "takes": "none", "names": ["-r", "--reverse"] },
+            { "takes": "none", "names": ["-u", "--unique"] },
+            { "takes": "none", "names": ["-V", "--version-sort"] },
+            { "takes": "token", "names": ["-k", "--key"], "attached": true },
+            { "takes": "token", "names": ["-t", "--field-separator"], "attached": true }
+          ],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "uniq.print",
+      "description": "uniq print",
+      "bashCommand": {
+        "executable": ["uniq"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-c", "--count"] },
+            { "takes": "none", "names": ["-d", "--repeated"] },
+            { "takes": "none", "names": ["-u", "--unique"] },
+            { "takes": "none", "names": ["-i", "--ignore-case"] },
+            { "takes": "unsigned-integer", "names": ["-f", "--skip-fields"], "attached": true },
+            { "takes": "unsigned-integer", "names": ["-s", "--skip-chars"], "attached": true }
+          ],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 1
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "diff.compare",
+      "description": "diff compare",
+      "bashCommand": {
+        "executable": ["diff"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-q", "--brief"] },
+            { "takes": "none", "names": ["-r", "--recursive"] },
+            { "takes": "none", "names": ["-u", "--unified"] },
+            { "takes": "none", "names": ["-w", "--ignore-all-space"] },
+            { "takes": "none", "names": ["-b", "--ignore-space-change"] },
+            { "takes": "none", "names": ["-i", "--ignore-case"] },
+            { "takes": "none", "names": ["-B", "--ignore-blank-lines"] }
+          ],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 2,
+            "max": 2
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "less.help",
+      "description": "less help",
+      "bashCommand": {
+        "executable": ["less"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["--help"],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "less.version",
+      "description": "less version",
+      "bashCommand": {
+        "executable": ["less"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["--version"],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "more.help",
+      "description": "more help",
+      "bashCommand": {
+        "executable": ["more"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["--help"],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "more.version",
+      "description": "more version",
+      "bashCommand": {
+        "executable": ["more"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["--version"],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "grep.search",
+      "description": "grep search",
+      "bashCommand": {
+        "executable": ["grep", "egrep", "fgrep"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-n", "--line-number"] },
+            { "takes": "none", "names": ["-i", "--ignore-case"] },
+            { "takes": "none", "names": ["-v", "--invert-match"] },
+            { "takes": "none", "names": ["-l", "--files-with-matches"] },
+            { "takes": "none", "names": ["-c", "--count"] },
+            { "takes": "none", "names": ["-H", "--with-filename"] },
+            { "takes": "none", "names": ["-h", "--no-filename"] },
+            { "takes": "none", "names": ["-w", "--word-regexp"] },
+            { "takes": "none", "names": ["-x", "--line-regexp"] },
+            { "takes": "none", "names": ["-E", "--extended-regexp"] },
+            { "takes": "none", "names": ["-F", "--fixed-strings"] },
+            { "takes": "none", "names": ["-r", "--recursive"] },
+            { "takes": "none", "names": ["-q", "--quiet", "--silent"] },
+            { "takes": "token", "names": ["-e", "--regexp"] },
+            { "takes": "unsigned-integer", "names": ["-m", "--max-count"], "attached": true },
+            { "takes": "unsigned-integer", "names": ["-A", "--after-context"], "attached": true },
+            { "takes": "unsigned-integer", "names": ["-B", "--before-context"], "attached": true },
+            { "takes": "unsigned-integer", "names": ["-C", "--context"], "attached": true }
+          ],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "rg.search",
+      "description": "rg search",
+      "bashCommand": {
+        "executable": ["rg"],
+        "redirects": "read-or-discard",
+        "envAbsent": ["RIPGREP_CONFIG_PATH"],
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-n", "--line-number"] },
+            { "takes": "none", "names": ["-i", "--ignore-case"] },
+            { "takes": "none", "names": ["-S", "--smart-case"] },
+            { "takes": "none", "names": ["-N", "--no-line-number"] },
+            { "takes": "none", "names": ["-v", "--invert-match"] },
+            { "takes": "none", "names": ["-l", "--files-with-matches"] },
+            { "takes": "none", "names": ["-c", "--count"] },
+            { "takes": "none", "names": ["-H", "--with-filename"] },
+            { "takes": "none", "names": ["-I", "--no-filename"] },
+            { "takes": "none", "names": ["-w", "--word-regexp"] },
+            { "takes": "none", "names": ["-x", "--line-regexp"] },
+            { "takes": "none", "names": ["-F", "--fixed-strings"] },
+            { "takes": "none", "names": ["--hidden"] },
+            { "takes": "none", "names": ["--no-ignore"] },
+            { "takes": "none", "names": ["--files"] },
+            { "takes": "none", "names": ["-q", "--quiet"] },
+            { "takes": "token", "names": ["-e", "--regexp"] },
+            { "takes": "token", "names": ["-g", "--glob"] },
+            { "takes": "token", "names": ["-t", "--type"] },
+            { "takes": "unsigned-integer", "names": ["-m", "--max-count"], "attached": true },
+            { "takes": "unsigned-integer", "names": ["-A", "--after-context"], "attached": true },
+            { "takes": "unsigned-integer", "names": ["-B", "--before-context"], "attached": true },
+            { "takes": "unsigned-integer", "names": ["-C", "--context"], "attached": true }
+          ],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "rg.search-no-config",
+      "description": "rg search no config",
+      "bashCommand": {
+        "executable": ["rg"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-n", "--line-number"] },
+            { "takes": "none", "names": ["-i", "--ignore-case"] },
+            { "takes": "none", "names": ["-S", "--smart-case"] },
+            { "takes": "none", "names": ["-N", "--no-line-number"] },
+            { "takes": "none", "names": ["-v", "--invert-match"] },
+            { "takes": "none", "names": ["-l", "--files-with-matches"] },
+            { "takes": "none", "names": ["-c", "--count"] },
+            { "takes": "none", "names": ["-H", "--with-filename"] },
+            { "takes": "none", "names": ["-I", "--no-filename"] },
+            { "takes": "none", "names": ["-w", "--word-regexp"] },
+            { "takes": "none", "names": ["-x", "--line-regexp"] },
+            { "takes": "none", "names": ["-F", "--fixed-strings"] },
+            { "takes": "none", "names": ["--hidden"] },
+            { "takes": "none", "names": ["--no-ignore"] },
+            { "takes": "none", "names": ["--files"] },
+            { "takes": "none", "names": ["-q", "--quiet"] },
+            { "takes": "token", "names": ["-e", "--regexp"] },
+            { "takes": "token", "names": ["-g", "--glob"] },
+            { "takes": "token", "names": ["-t", "--type"] },
+            { "takes": "unsigned-integer", "names": ["-m", "--max-count"], "attached": true },
+            { "takes": "unsigned-integer", "names": ["-A", "--after-context"], "attached": true },
+            { "takes": "unsigned-integer", "names": ["-B", "--before-context"], "attached": true },
+            { "takes": "unsigned-integer", "names": ["-C", "--context"], "attached": true }
+          ],
+          "prefix": ["--no-config"],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "ag.search",
+      "description": "ag search",
+      "bashCommand": {
+        "executable": ["ag"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-n", "--numbers"] },
+            { "takes": "none", "names": ["-i", "--ignore-case"] },
+            { "takes": "none", "names": ["-S", "--smart-case"] },
+            { "takes": "none", "names": ["-l", "--files-with-matches"] },
+            { "takes": "none", "names": ["-c", "--count"] },
+            { "takes": "none", "names": ["-Q", "--literal"] },
+            { "takes": "none", "names": ["-w", "--word-regexp"] },
+            { "takes": "none", "names": ["--hidden"] }
+          ],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 1
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "find.paths",
+      "description": "find paths",
+      "bashCommand": {
+        "executable": ["find"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "valuePattern": "(?:/|\\.|[A-Za-z0-9_])[^\\r\\n]*"
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "find.print",
+      "description": "find print",
+      "bashCommand": {
+        "executable": ["find"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["."],
+          "allowOptionLikeOperands": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "valuePattern": "-print|-print0|-empty|-type|[fdl]|-maxdepth|-mindepth|[0-9]+"
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "sed.select-lines",
+      "description": "Print an explicit line or range with no other sed commands",
+      "bashCommand": {
+        "executable": ["sed"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["-n"],
+          "leadingOperands": ["(?:[0-9]+|\\$)(?:,(?:[0-9]+|\\$))?p"],
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "awk.print",
+      "description": "Print each record or one fixed field",
+      "bashCommand": {
+        "executable": ["awk"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "leadingOperands": ["\\{[ \t]*print(?:[ \t]+\\$[0-9]+)?[ \t]*\\}"],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "valuePattern": "[^=]*"
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "git.status",
+      "description": "git status",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-s", "--short"] },
+            { "takes": "none", "names": ["-b", "--branch"] },
+            { "takes": "none", "names": ["--porcelain"] },
+            { "takes": "none", "names": ["--show-stash"] },
+            { "takes": "none", "names": ["-z"] },
+            { "takes": "none", "names": ["--no-ahead-behind"] },
+            { "names": ["--untracked-files"], "takes": "token", "attached": true, "valuePattern": "no|normal|all" }
+          ],
+          "prefix": ["status"],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        },
+        "gitExternalHelpers": "absent"
+      }
+    },
+    {
+      "id": "git.diff",
+      "description": "Compare Git revisions or working files with supported display options",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["--stat"] },
+            { "takes": "none", "names": ["--check"] },
+            { "takes": "none", "names": ["--name-only"] },
+            { "takes": "none", "names": ["--name-status"] },
+            { "takes": "none", "names": ["--numstat"] },
+            { "takes": "none", "names": ["--cached", "--staged"] },
+            { "takes": "none", "names": ["--quiet"] },
+            { "takes": "none", "names": ["--no-ext-diff"] },
+            { "takes": "none", "names": ["--no-textconv"] }
+          ],
+          "prefix": ["diff"],
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        },
+        "gitExternalHelpers": "absent"
+      }
+    },
+    {
+      "id": "git.log",
+      "description": "git log",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["--oneline"] },
+            { "takes": "none", "names": ["--stat"] },
+            { "takes": "none", "names": ["--no-decorate"] },
+            { "takes": "none", "names": ["--all"] },
+            { "takes": "none", "names": ["--no-merges"] },
+            { "takes": "none", "names": ["--no-ext-diff"] },
+            { "takes": "none", "names": ["--no-textconv"] },
+            { "takes": "unsigned-integer", "names": ["-n", "--max-count"], "attached": true }
+          ],
+          "prefix": ["log"],
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        },
+        "gitExternalHelpers": "absent"
+      }
+    },
+    {
+      "id": "git.show",
+      "description": "git show",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["--stat"] },
+            { "takes": "none", "names": ["--name-only"] },
+            { "takes": "none", "names": ["--no-patch", "-s"] },
+            { "takes": "none", "names": ["--no-ext-diff"] },
+            { "takes": "none", "names": ["--no-textconv"] }
+          ],
+          "prefix": ["show"],
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        },
+        "gitExternalHelpers": "absent"
+      }
+    },
+    {
+      "id": "git.rev-parse",
+      "description": "git rev parse",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["--show-toplevel"] },
+            { "takes": "none", "names": ["--show-prefix"] },
+            { "takes": "none", "names": ["--show-cdup"] },
+            { "takes": "none", "names": ["--git-dir"] },
+            { "takes": "none", "names": ["--git-common-dir"] },
+            { "takes": "none", "names": ["--is-inside-work-tree"] },
+            { "takes": "none", "names": ["--is-bare-repository"] },
+            { "takes": "none", "names": ["--verify"] },
+            { "takes": "none", "names": ["--short"] }
+          ],
+          "prefix": ["rev-parse"],
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        },
+        "gitExternalHelpers": "absent"
+      }
+    },
+    {
+      "id": "git.rev-list",
+      "description": "git rev list",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["--count"] },
+            { "takes": "none", "names": ["--all"] },
+            { "takes": "none", "names": ["--no-merges"] },
+            { "takes": "unsigned-integer", "names": ["-n", "--max-count"], "attached": true }
+          ],
+          "prefix": ["rev-list"],
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        },
+        "gitExternalHelpers": "absent"
+      }
+    },
+    {
+      "id": "git.ls-files",
+      "description": "git ls files",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-z"] },
+            { "takes": "none", "names": ["--cached"] },
+            { "takes": "none", "names": ["--modified"] },
+            { "takes": "none", "names": ["--deleted"] },
+            { "takes": "none", "names": ["--others"] },
+            { "takes": "none", "names": ["--exclude-standard"] },
+            { "takes": "none", "names": ["--stage"] }
+          ],
+          "prefix": ["ls-files"],
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        },
+        "gitExternalHelpers": "absent"
+      }
+    },
+    {
+      "id": "git.ls-tree",
+      "description": "git ls tree",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-r"] },
+            { "takes": "none", "names": ["-t"] },
+            { "takes": "none", "names": ["-z"] },
+            { "takes": "none", "names": ["--name-only", "--name-status"] },
+            { "takes": "none", "names": ["--full-tree"] }
+          ],
+          "prefix": ["ls-tree"],
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        },
+        "gitExternalHelpers": "absent"
+      }
+    },
+    {
+      "id": "git.grep",
+      "description": "git grep",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-n"] },
+            { "takes": "none", "names": ["-i"] },
+            { "takes": "none", "names": ["-F"] },
+            { "takes": "none", "names": ["-E"] },
+            { "takes": "none", "names": ["-l"] },
+            { "takes": "none", "names": ["-w"] },
+            { "takes": "none", "names": ["-c"] },
+            { "takes": "token", "names": ["-e"] }
+          ],
+          "prefix": ["grep"],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        },
+        "gitExternalHelpers": "absent"
+      }
+    },
+    {
+      "id": "git.blame",
+      "description": "git blame",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["--line-porcelain"] },
+            { "takes": "none", "names": ["--porcelain", "-p"] },
+            { "takes": "none", "names": ["-w"] },
+            { "takes": "none", "names": ["--no-progress"] }
+          ],
+          "prefix": ["blame"],
+          "operands": {
+            "type": "known-value",
+            "min": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        },
+        "gitExternalHelpers": "absent"
+      }
+    },
+    {
+      "id": "git.branch-list",
+      "description": "git branch list",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-l", "--list"] },
+            { "takes": "none", "names": ["-a", "--all"] },
+            { "takes": "none", "names": ["-r", "--remotes"] },
+            { "takes": "none", "names": ["-v", "--verbose"] }
+          ],
+          "prefix": ["branch"],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        },
+        "gitExternalHelpers": "absent"
+      }
+    },
+    {
+      "id": "git.tag-list",
+      "description": "git tag list",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-l", "--list"] }
+          ],
+          "prefix": ["tag"],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        },
+        "gitExternalHelpers": "absent"
+      }
+    },
+    {
+      "id": "git.remote-list",
+      "description": "git remote list",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-v", "--verbose"] }
+          ],
+          "prefix": ["remote"],
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        },
+        "gitExternalHelpers": "absent"
       }
     }
   ]

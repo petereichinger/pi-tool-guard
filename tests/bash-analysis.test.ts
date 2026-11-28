@@ -31,26 +31,32 @@ test("fd requires rules even with known home-relative arguments", async (t) => {
 	const command = "fd -H -d 3 . ~/.config/pi/agent/extensions";
 	for (const source of [command, command.replace("fd ", "fdfind "), "fd . ~"]) {
 		const risk = (await analyzeBash(source, cwd)).commands[0];
-		assert.equal(risk.harmless, false, source);
+
 		assert.equal(risk.unfamiliar, undefined, source);
 		assert.equal(risk.cliFacts?.executable, source.startsWith("fdfind") ? "fdfind" : "fd");
 	}
-	assert.equal((await analyzeBash(`${command} -X echo`, cwd)).commands[0].harmless, false);
+	assert.deepEqual((await analyzeBash(`${command} -X echo`, cwd)).commands[0].cliFacts?.argv.slice(-2), ["-X", "echo"]);
 	assert.match((await analyzeBash(`${command} > output`, cwd)).commands[0].reason, /redirection/);
 	for (const path of ["~other/repo", "~+/repo", "~-/repo", "~/a*"]) {
-		assert.equal((await analyzeBash(`fd . ${path}`, cwd)).commands[0].harmless, false, path);
+		assert.equal((await analyzeBash(`fd . ${path}`, cwd)).commands[0].cliFacts, undefined, path);
 	}
-	assert.equal((await analyzeBash(`export HOME=/tmp; ${command}`, cwd)).commands.at(-1)?.harmless, false);
+	assert.equal((await analyzeBash(`export HOME=/tmp; ${command}`, cwd)).commands.at(-1)?.cliFacts, undefined);
 });
+
+function visibleFacts(facts: Awaited<ReturnType<typeof analyzeBash>>["commands"][number]["cliFacts"]) {
+	if (!facts) return undefined;
+	const { envKeys, ...visible } = facts;
+	return visible;
+}
 
 test("CLI facts resolve literal and inherited arguments without approving fd", async (t) => {
 	const { cwd } = await fixture(t);
 	const analysis = await analyzeBash('fd -H "literal value" "$HOME" ~/nested', cwd);
-	assert.deepEqual(analysis.commands[0].cliFacts, {
+	assert.deepEqual(visibleFacts(analysis.commands[0].cliFacts), {
 		executable: "fd", argv: ["-H", "literal value", process.env.HOME, `${process.env.HOME}/nested`], redirects: "none",
 	});
-	assert.equal(analysis.commands[0].harmless, false);
-	assert.deepEqual((await analyzeBash("'fdfind' --version", cwd)).commands[0].cliFacts, {
+
+	assert.deepEqual(visibleFacts((await analyzeBash("'fdfind' --version", cwd)).commands[0].cliFacts), {
 		executable: "fdfind", argv: ["--version"], redirects: "none",
 	});
 });
@@ -86,7 +92,7 @@ test("CLI facts do not guess unknown contexts or compound wrapper semantics", as
 test("simple pipeline stages keep separate CLI facts and enclosing writes stay visible", async (t) => {
 	const { cwd } = await fixture(t);
 	const analysis = await analyzeBash("fd -H . ~/docs < input | wc -l > output", cwd);
-	assert.deepEqual(analysis.commands.map(({ command, cliFacts }) => [command, cliFacts]), [
+	assert.deepEqual(analysis.commands.map(({ command, cliFacts }) => [command, visibleFacts(cliFacts)]), [
 		["fd -H . ~/docs < input", { executable: "fd", argv: ["-H", ".", `${process.env.HOME}/docs`], redirects: "read" }],
 		["wc -l", { executable: "wc", argv: ["-l"], redirects: "none" }],
 		["> output", undefined],
@@ -110,8 +116,8 @@ test("allows cd into the current directory or a subdirectory", async (t) => {
 	if (process.platform === "win32") targets.push(child.replace(/^([a-zA-Z]):[\\/]/, (_match, drive) => `/${drive.toLowerCase()}/`).replaceAll("\\", "/"));
 	for (const target of targets) {
 		const analysis = await analyzeBash(`cd "${target.replaceAll("\\", "/")}"`, cwd);
-		assert.deepEqual(analysis.commands.map(({ name, harmless, reason }) => ({ name, harmless, reason })), [
-			{ name: "cd", harmless: true, reason: "cd stays inside current working directory" },
+		assert.deepEqual(analysis.commands.map(({ name, cliFacts }) => ({ name, destination: cliFacts?.cwdDestination })), [
+			{ name: "cd", destination: "inside" },
 		]);
 	}
 });
@@ -120,12 +126,12 @@ test("does not automatically allow cd outside the current directory or to a dyna
 	const { cwd } = await fixture(t);
 	try {
 		const outside = await analyzeBash("cd ..", cwd);
-		assert.equal(outside.commands[0].harmless, false);
-		assert.equal(outside.commands[0].reason, "cd leaves current working directory");
+
+		assert.equal(outside.commands[0].cliFacts?.cwdDestination, "outside");
 
 		const dynamic = await analyzeBash('cd "$TARGET"', cwd);
-		assert.equal(dynamic.commands[0].harmless, false);
-		assert.equal(dynamic.commands[0].reason, "cd destination uses shell expansion");
+
+		assert.equal(dynamic.commands[0].cliFacts, undefined);
 	} finally {
 		await rm(cwd, { recursive: true, force: true });
 	}
@@ -135,8 +141,7 @@ test("allows cd to inherited home and simple environment variable paths", async 
 	const { cwd } = await fixture(t);
 	for (const target of ["$HOME", "${HOME}/nested", '"$HOME/nested"', '"${HOME}"', "$TOOL_GUARD_TEST_TARGET", '"${TOOL_GUARD_TEST_TARGET}"']) {
 		const analysis = await analyzeBash(`cd ${target}`, cwd);
-		assert.equal(analysis.commands[0].harmless, true, target);
-		assert.equal(analysis.commands[0].reason, "cd stays inside current working directory", target);
+		assert.equal(analysis.commands[0].cliFacts?.cwdDestination, "inside", target);
 	}
 });
 
@@ -145,27 +150,27 @@ test("requires quotes around expanded cd paths containing spaces", async (t) => 
 	const target = join(cwd, "nested folder");
 	await mkdir(target);
 	process.env.TOOL_GUARD_TEST_TARGET = target.replaceAll("\\", "/");
-	assert.equal((await analyzeBash('cd "$TOOL_GUARD_TEST_TARGET"', cwd)).commands[0].harmless, true);
-	assert.equal((await analyzeBash("cd $TOOL_GUARD_TEST_TARGET", cwd)).commands[0].harmless, false);
+	assert.equal((await analyzeBash('cd "$TOOL_GUARD_TEST_TARGET"', cwd)).commands[0].cliFacts?.cwdDestination, "inside");
+	assert.equal((await analyzeBash("cd $TOOL_GUARD_TEST_TARGET", cwd)).commands[0].cliFacts?.cwdDestination, undefined);
 });
 
 test("does not guess cd targets affected by CDPATH or inline environment assignments", async (t) => {
 	const { cwd } = await fixture(t);
-	assert.equal((await analyzeBash('CDPATH=/elsewhere cd nested', cwd)).commands[0].harmless, false);
+	assert.equal((await analyzeBash('CDPATH=/elsewhere cd nested', cwd)).commands[0].cliFacts?.cwdDestination, undefined);
 	const previous = process.env.CDPATH;
 	t.after(() => {
 		if (previous === undefined) delete process.env.CDPATH;
 		else process.env.CDPATH = previous;
 	});
 	process.env.CDPATH = "/elsewhere";
-	assert.equal((await analyzeBash('cd nested', cwd)).commands[0].harmless, false);
+	assert.equal((await analyzeBash('cd nested', cwd)).commands[0].cliFacts?.cwdDestination, undefined);
 });
 
 test("does not resolve unknown or complex cd expansions", async (t) => {
 	const { cwd } = await fixture(t);
 	for (const command of ['cd "$TARGET"', "cd ${TARGET}", 'cd "${HOME:-/elsewhere}"', 'cd "$(pwd)"', "cd $((1 + 1))"]) {
 		const analysis = await analyzeBash(command, cwd);
-		assert.equal(analysis.commands[0].harmless, false, command);
+
 	}
 });
 
@@ -181,7 +186,7 @@ test("does not assume inherited cd variables survive shell mutations or loops", 
 		const analysis = await analyzeBash(command, cwd);
 		const cd = analysis.commands.find((item) => item.name === "cd");
 		assert.ok(cd, command);
-		assert.equal(cd.harmless, false, command);
+		assert.equal(cd.cliFacts?.cwdDestination, undefined, command);
 	}
 });
 
@@ -191,16 +196,16 @@ test("rejects cd through a symlink followed by parent traversal outside cwd", { 
 	await symlink(join(root, "outside", "child"), join(cwd, "link"));
 	for (const command of ["cd link/..", 'cd "${HOME}/link/.."']) {
 		const analysis = await analyzeBash(command, cwd);
-		assert.equal(analysis.commands[0].harmless, false, command);
-		assert.equal(analysis.commands[0].reason, "cd leaves current working directory", command);
+
+		assert.equal(analysis.commands[0].cliFacts?.cwdDestination, "outside", command);
 	}
 });
 
 test("allows a read-only command that discards output to /dev/null", async () => {
 	for (const redirect of [">/dev/null", "2>/dev/null", "&>/dev/null"]) {
 		const analysis = await analyzeBash(`rg -n "issue.?8|#8|TODO|planned" README.md AGENTS.md .forgejo .git ${redirect}`);
-		assert.deepEqual(analysis.commands.map(({ name, harmless, reason }) => ({ name, harmless, reason })), [
-			{ name: "rg", harmless: true, reason: "known read-only command" },
+		assert.deepEqual(analysis.commands.map(({ name, cliFacts }) => ({ name, redirects: cliFacts?.redirects })), [
+			{ name: "rg", redirects: "discard" },
 		]);
 	}
 });
@@ -209,11 +214,11 @@ test("analyzes a quoted ssh remote command command-by-command", async () => {
 	const analysis = await analyzeBash("ssh host 'ls && rm -rf /tmp/example'");
 
 	assert.deepEqual(
-		analysis.commands.map(({ command, name, harmless, splitter }) => ({ command, name, harmless, splitter })),
+		analysis.commands.map(({ command, name, splitter }) => ({ command, name, splitter })),
 		[
-			{ command: "ssh host", name: "ssh", harmless: false, splitter: undefined },
-			{ command: "ls", name: "ls", harmless: false, splitter: "ssh remote →" },
-			{ command: "rm -rf /tmp/example", name: "rm", harmless: false, splitter: "&&" },
+			{ command: "ssh host", name: "ssh", splitter: undefined },
+			{ command: "ls", name: "ls", splitter: "ssh remote →" },
+			{ command: "rm -rf /tmp/example", name: "rm", splitter: "&&" },
 		],
 	);
 });
@@ -223,10 +228,10 @@ test("accounts for ssh options and space-joined remote argv", async () => {
 
 	assert.equal(analysis.commands[0].command, "ssh -p 2222 host");
 	assert.deepEqual(
-		analysis.commands.slice(1).map(({ command, harmless }) => ({ command, harmless })),
+		analysis.commands.slice(1).map(({ command }) => ({ command })),
 		[
-			{ command: "echo okay", harmless: true },
-			{ command: "touch /tmp/example", harmless: false },
+			{ command: "echo okay" },
+			{ command: "touch /tmp/example" },
 		],
 	);
 });
@@ -236,5 +241,5 @@ test("does not guess an ssh command containing local expansion", async () => {
 
 	assert.equal(analysis.commands.length, 1);
 	assert.equal(analysis.commands[0].name, "ssh");
-	assert.equal(analysis.commands[0].harmless, false);
+
 });

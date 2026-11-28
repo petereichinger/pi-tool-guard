@@ -64,7 +64,7 @@ async function cdDestination(node: any, context: BashCommandContext | undefined)
 
 function collectSimplePipelineStages(node: any, stages: any[]): boolean {
 	if (node.hasError) return false;
-	if (node.type === "command") {
+	if (node.type === "command" || node.type === "test_command") {
 		stages.push(node);
 		return true;
 	}
@@ -132,6 +132,10 @@ export async function bashCommandContexts(root: any, cwd?: string): Promise<Map<
 				const outcomes = await visit(command, current);
 				return { success: outcomes.success, failure: merge(current, outcomes.failure) };
 			}
+		}
+		if (node.type === "test_command" && !node.descendantsOfType("command_substitution").length) {
+			contexts.set(node.startIndex, current);
+			return {};
 		}
 		if (node.type === "command" && !node.descendantsOfType("command_substitution").length) {
 			contexts.set(node.startIndex, current);

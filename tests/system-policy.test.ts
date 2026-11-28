@@ -179,6 +179,56 @@ test("simple pipelines match per stage while preserving redirect, deny, and cont
 	}
 });
 
+test("migrated utilities match supported queries and prompt for unsafe or unsupported forms", async () => {
+	const config = await loadConfigs(ctx);
+	const accepted = [
+		":", "whoami", "id -u", "uname -a", "which rg", "whereis -b git", "type -a git", "command -v git",
+		"date -u +%F", "ps aux", "stat -c %s README.md", "file --brief README.md", "du -sh .", "df -h .",
+		"cut -d : -f1-3 input", "cmp -s a b", "comm -23 a b", "sort -nu input | uniq -c", "diff -u a b",
+		"grep -in needle input", "rg --no-config -n needle .", "ag -i needle .", "find . -maxdepth 2 -type f -print",
+		"sed -n '1,20p' input", "awk '{ print $1 }' input", "cd .", "test -n sample", "[ -z '' ]", "echo --example", "printf '%s\\n' sample",
+	];
+	for (const source of accepted) assert.equal(await check(source, config), undefined, source);
+	const rejected = [
+		"command echo hello", "cd ..", "date -s tomorrow", "less input", "more input", "sort -o result input", "uniq input result",
+		"diff --unrecognized a b", "rg --pre tool needle input", "find . -delete", "find . -exec echo '{}' ';'",
+		"sed -i 's/a/b/' input", "sed 'w output' input", "awk -f script input", "awk '{ print $1 }' key=value input",
+		"printf -v name sample", "printf %n count", "echo ok > file", "test -v NAME", "NAME=sample",
+	];
+	for (const source of rejected) assert.equal((await check(source, config, [], "bash", true))?.block, true, source);
+});
+
+test("disabling System leaves no automatic command approvals in strict mode", async () => {
+	await writeFile(globalPath, JSON.stringify({ bash: { system: { enabled: false } } }));
+	invalidateConfigCache();
+	try {
+		const config = await loadConfigs(ctx);
+		assert.deepEqual(config.allowRules, []);
+		for (const source of [":", "cd .", "fd .", "echo ok | wc -l", "printf '%s' ok", "pwd", "rg needle input", "read name", "NAME=literal"]) {
+			assert.equal((await check(source, config))?.block, true, source);
+		}
+		assert.equal(await check("# comment", config), undefined);
+	} finally {
+		await rm(globalPath, { force: true });
+		invalidateConfigCache();
+	}
+});
+
+test("rg configured through the environment needs explicit --no-config or approval", async () => {
+	const previous = process.env.RIPGREP_CONFIG_PATH;
+	try {
+		const config = await loadConfigs(ctx);
+		delete process.env.RIPGREP_CONFIG_PATH;
+		assert.equal(await check("rg -n needle input", config), undefined);
+		process.env.RIPGREP_CONFIG_PATH = join(root, "rg-options");
+		assert.equal((await check("rg -n needle input", config, [], "bash", true))?.block, true);
+		assert.equal(await check("rg --no-config -n needle input", config), undefined);
+	} finally {
+		if (previous === undefined) delete process.env.RIPGREP_CONFIG_PATH;
+		else process.env.RIPGREP_CONFIG_PATH = previous;
+	}
+});
+
 test("global prototype disables carry over to System overrides", async () => {
 	const { setSystemPolicyEnabled } = await import("../extensions/tool-guard/config-store.ts");
 	await writeFile(globalPath, JSON.stringify({ bash: { defaults: { disabled: ["fd.search"] } } }));

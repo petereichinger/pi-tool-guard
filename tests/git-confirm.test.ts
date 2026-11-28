@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { confirmShell } from "../extensions/tool-guard/bash-confirm.ts";
+import { loadSystemPolicy } from "../extensions/tool-guard/system-policy.ts";
 import { exactRuleSource } from "../extensions/tool-guard/rule-utils.ts";
 import type { BashRule, GitTarget, LoadedConfigState } from "../extensions/tool-guard/types.ts";
 
@@ -39,7 +40,8 @@ async function fixture(t: any) {
 	const sessionDenyTargets: GitTarget[] = [];
 	const allow: BashRule[] = [];
 	const deny: BashRule[] = [];
-	const config = { allowRules: [], denyRules: [], gitAllowTargets: [] } as unknown as LoadedConfigState;
+	const system = await loadSystemPolicy({});
+	const config = { allowRules: system.rules, systemPolicyEntries: system.entries, denyRules: [], gitAllowTargets: [] } as unknown as LoadedConfigState;
 	const ctx = {
 		cwd: root, hasUI: true,
 		ui: {
@@ -73,6 +75,17 @@ test("read-only Git in the current repository needs no UI", async (t) => {
 	assert.equal(await f.run("git status"), undefined);
 	assert.equal(await f.run(`git -C '${f.target.workTree}' status`), undefined);
 	assert.deepEqual(f.prompts, []);
+});
+
+test("Git helpers require approval without hiding the target from deny rules", async (t) => {
+	const f = await fixture(t);
+	f.ctx.hasUI = false;
+	const source = "git -C repo status | wc -l";
+	assert.equal(await f.run(source), undefined);
+	await writeFile(join(f.target.gitDir, "config"), "[core]\n\tbare = false\n\tfsmonitor = monitor-fixture\n");
+	assert.match((await f.run(source))?.reason ?? "", /no UI/);
+	f.sessionDenyTargets.push(f.target);
+	assert.match((await f.run(source))?.reason ?? "", /Git target denied/);
 });
 
 test("read-only Git in other repositories and linked worktrees needs no UI", async (t) => {

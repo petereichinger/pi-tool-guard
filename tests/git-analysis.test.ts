@@ -609,7 +609,7 @@ test("tracks successful static cd commands before Git", async (t) => {
 		assert.ok(commands.length);
 		for (const item of commands) {
 			assert.deepEqual(item.git?.target, { gitDir, workTree: repo }, command);
-			assert.equal(item.harmless, true, command);
+			assert.equal(item.cliFacts?.gitTargetResolved, true, command);
 		}
 	}
 });
@@ -675,10 +675,10 @@ test("external commands preserve Git context without becoming harmless", async (
 		const analysis = await analyzeBash(command, repo);
 		const external = analysis.commands.find((item) => ["gh", "npm", "custom-tool"].includes(item.name));
 		assert.ok(external, command);
-		assert.equal(external.harmless, false, command);
+
 		for (const item of analysis.commands.filter((item) => item.name === "git")) {
 			assert.deepEqual(item.git?.target, { gitDir, workTree: repo }, command);
-			assert.equal(item.harmless, true, command);
+			assert.equal(item.cliFacts?.gitTargetResolved, true, command);
 		}
 	}
 });

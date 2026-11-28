@@ -6,7 +6,7 @@ import { analyzeBash } from "../extensions/tool-guard/bash-analysis.ts";
 async function explicitRisk(command: string) {
 	const analysis = await analyzeBash(command);
 	assert.equal(analysis.parserAvailable, true, command);
-	assert.ok(analysis.commands.some((part) => !part.harmless && !part.unfamiliar), command);
+	assert.ok(analysis.commands.some((part) => !part.unfamiliar), command);
 	return analysis;
 }
 
@@ -14,12 +14,12 @@ test("only static unclassified commands are unfamiliar and remain strict-mode ri
 	for (const command of ["widget --version", "./project-tool check", "'widget' 'literal $value'", "wi\\dget check", "widget < input.txt", "LS --version"]) {
 		const analysis = await analyzeBash(command);
 		assert.equal(analysis.commands.length, 1, command);
-		assert.equal(analysis.commands[0].harmless, false, command);
+
 		assert.equal(analysis.commands[0].unfamiliar, true, command);
 	}
 	const analysis = await analyzeBash("echo ok; widget check; rm file");
-	assert.deepEqual(analysis.commands.map(({ harmless, unfamiliar }) => [harmless, unfamiliar]), [
-		[true, undefined], [false, true], [false, undefined],
+	assert.deepEqual(analysis.commands.map(({ unfamiliar }) => unfamiliar), [
+		true, true, undefined,
 	]);
 });
 
@@ -61,7 +61,7 @@ test("inherited argument values are usable only while shell context is known", a
 	assert.equal((await analyzeBash(`widget "$${key}"`)).commands[0].unfamiliar, true);
 	const analysis = await analyzeBash(`export ${key}=changed; widget "$${key}"`);
 	assert.equal(analysis.commands.at(-1)?.unfamiliar, undefined);
-	assert.equal(analysis.commands.at(-1)?.harmless, false);
+
 });
 
 test("writes and dynamic redirects remain explicit risks, including compound or empty commands", async () => {
@@ -70,7 +70,7 @@ test("writes and dynamic redirects remain explicit risks, including compound or 
 		"{ ls; } > out", "(ls) > out", "if true; then ls; fi > out", "{ widget; } > out",
 		"widget < $TOOL_GUARD_UNDEFINED_INPUT", "widget <<< text", "{ ls; } < $TOOL_GUARD_UNDEFINED_INPUT",
 	]) await explicitRisk(command);
-	assert.equal((await analyzeBash("echo ok >/dev/null")).commands[0].harmless, true);
+	assert.equal((await analyzeBash("echo ok >/dev/null")).commands[0].cliFacts?.redirects, "discard");
 	assert.deepEqual((await analyzeBash("widget > out")).commands.map((part) => part.command), ["widget > out"]);
 });
 
@@ -85,18 +85,19 @@ test("shell constructs outside simple commands cannot silently become eligible",
 	for (const command of [
 		"f() { ls; }; f", "ls() { widget; }; ls", "function f { :; }", "declare -a values", "export MODE=value", "unset MODE",
 		"(( x++ ))", "[[ -v values[$index] ]]", "for x in a b; do widget; done", "for ((i=0;i<2;i++)); do ls; done",
-		"case x in x) widget;; esac", "values[$index]=x", "value=$((x++))", "value=${other:=changed}",
+		"case x in x) widget;; esac", "value=literal", "values[$index]=x", "value=$((x++))", "value=${other:=changed}",
 	]) await explicitRisk(command);
-	for (const command of ["echo x | grep x", "{ echo ok; }", "(echo ok)", "if test -n x; then echo ok; fi", "# comment", "value=literal"]) {
+	for (const command of ["{ echo ok; }", "(echo ok)", "if test -n x; then echo ok; fi"]) {
 		const analysis = await analyzeBash(command);
-		assert.equal(analysis.commands.every((part) => part.harmless), true, command);
+		assert.ok(analysis.commands.every((part) => part.cliFacts === undefined), command);
 	}
+	assert.deepEqual((await analyzeBash("# comment")).commands, []);
 });
 
 test("SSH transport stays risky while remote parts retain their own classification", async () => {
 	const analysis = await explicitRisk("ssh host 'widget check; rm file'");
-	assert.deepEqual(analysis.commands.map(({ name, harmless, unfamiliar }) => [name, harmless, unfamiliar]), [
-		["ssh", false, undefined], ["widget", false, true], ["rm", false, undefined],
+	assert.deepEqual(analysis.commands.map(({ name, unfamiliar }) => [name, unfamiliar]), [
+		["ssh", undefined], ["widget", true], ["rm", undefined],
 	]);
 	for (const command of [
 		"ssh host", 'ssh host "$TOOL_GUARD_UNDEFINED_REMOTE"', "ssh host 'widget > out'", "ssh host 'widget &&'",
@@ -104,6 +105,6 @@ test("SSH transport stays risky while remote parts retain their own classificati
 	]) await explicitRisk(command);
 	for (const remote of ["widget > out", "widget &&", "f() { ls; }; f"]) {
 		const result = await analyzeBash(`ssh host '${remote}'`);
-		assert.ok(result.commands.slice(1).some((part) => !part.harmless && !part.unfamiliar), remote);
+		assert.ok(result.commands.slice(1).some((part) => !part.unfamiliar), remote);
 	}
 });

@@ -14,7 +14,6 @@ export function analyzePowerShell(command: string): BashAnalysis {
 			{
 				command,
 				name: "powershell",
-				harmless: false,
 				reason: "PowerShell scripts require explicit approval",
 			},
 		],

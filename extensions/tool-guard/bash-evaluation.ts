@@ -40,7 +40,7 @@ export function evaluateBashAnalysis(
 	const denied = commands.find((item) => item.ruleDecision?.type === "deny");
 	const systemExecutables = new Set(config.systemPolicyEntries?.flatMap(({ bashCommand }) => bashCommand.executable));
 	const pendingDangerous = commands.filter(
-		(item) => !item.harmless && !(riskyOnly && analysis.parserAvailable && item.unfamiliar && !systemExecutables.has(item.name)) &&
+		(item) => !(riskyOnly && !config.systemPolicyUnavailable && analysis.parserAvailable && item.unfamiliar && !systemExecutables.has(item.name.replaceAll("\\", "/").split("/").at(-1)!.replace(/\.exe$/, ""))) &&
 			!item.allowedOnce && item.ruleDecision === undefined,
 	);
 	return { commands, denied, pendingDangerous };

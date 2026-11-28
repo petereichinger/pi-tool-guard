@@ -133,7 +133,7 @@ function includePath(value: string, file: string, home?: string): string {
 	return physicalPath(dirname(file), path);
 }
 
-async function bareSetting(gitDir: string, cwd: string, env: Record<string, string | undefined>, subcommand?: string): Promise<boolean | undefined> {
+async function bareSetting(gitDir: string, cwd: string, env: Record<string, string | undefined>, subcommand?: string, details?: GitAnalysisDetails): Promise<boolean | undefined> {
 	const common = await optionalFile(join(gitDir, "commondir"));
 	let configDir = gitDir;
 	if (common !== undefined) {
@@ -155,12 +155,16 @@ async function bareSetting(gitDir: string, cwd: string, env: Record<string, stri
 		const contents = await optionalFile(file);
 		if (contents === undefined) return;
 		let section = "";
+		if (details && /\\\r?\n/.test(contents)) details.externalHelpersPossible = true;
 		for (const line of contents.split(/\r?\n/)) {
 			const trimmed = line.trim();
 			if (!trimmed || /^[#;]/.test(trimmed)) continue;
 			const header = trimmed.match(/^\[([^\]]+)\]\s*(?:[#;].*)?$/);
 			if (header) {
 				section = header[1].trim().toLowerCase();
+				if (details && /^(?:diff|filter|pager|gpg)(?:[\s.]|$)/.test(section)) {
+					details.externalHelpersPossible = true;
+				}
 				if (/^includeif(?:\s|\.|$)/.test(section)) throw new Error("Git conditional config includes cannot be resolved safely");
 				continue;
 			}
@@ -173,7 +177,11 @@ async function bareSetting(gitDir: string, cwd: string, env: Record<string, stri
 			if (section === "alias" && subcommand && trimmed.match(/^([^\s=]+)\s*(?:=|$)/)?.[1].toLowerCase() === subcommand.toLowerCase()) {
 				throw new Error("Git aliases cannot be resolved safely");
 			}
+			if (details && ((/^remote(?:[\s.]|$)/.test(section) && /^promisor\s*(?:=|$)/i.test(trimmed)) ||
+				(section === "extensions" && /^partialclone\s*(?:=|$)/i.test(trimmed)) ||
+				(section === "log" && /^showsignature\s*(?:=|$)/i.test(trimmed)))) details.externalHelpersPossible = true;
 			if (section !== "core") continue;
+			if (details && /^(?:fsmonitor|pager|sshcommand|hookspath)\s*(?:=|$)/i.test(trimmed)) details.externalHelpersPossible = true;
 			if (/^worktree\s*(?:=|$)/i.test(trimmed)) throw new Error("Git core.worktree config cannot be resolved safely");
 			if (/^bare\s*(?:=|$)/i.test(trimmed)) {
 				if (worktree) throw new Error("Git worktree-specific core.bare config cannot be resolved safely");
@@ -214,7 +222,9 @@ export async function resolveCurrentGitTarget(cwd: string): Promise<{ gitDir: st
 	}
 }
 
-export async function analyzeGitInvocation(node: any, cwd?: string, inheritedEnvironment = process.env): Promise<GitInvocationAnalysis> {
+type GitAnalysisDetails = { externalHelpersPossible?: true };
+
+export async function analyzeGitInvocation(node: any, cwd?: string, inheritedEnvironment = process.env, details?: GitAnalysisDetails): Promise<GitInvocationAnalysis> {
 	const segment = node.parent?.type === "redirected_statement" ? node.parent : node;
 	const original = segment.text.trim();
 	const fail = (error: string): GitInvocationAnalysis => ({ command: original, error });
@@ -299,14 +309,14 @@ export async function analyzeGitInvocation(node: any, cwd?: string, inheritedEnv
 		let workTree: string | undefined;
 		if (gitDirOption !== undefined || bare) {
 			gitDir = await metadataDirectory(physicalPath(effectiveCwd, gitDirOption ?? "."));
-			const configuredBare = await bareSetting(gitDir, effectiveCwd, env, subcommand);
+			const configuredBare = await bareSetting(gitDir, effectiveCwd, env, subcommand, details);
 			if (!bare && (workTreeOption !== undefined || configuredBare !== true)) {
 				workTree = await directory(physicalPath(effectiveCwd, workTreeOption ?? "."));
 			}
 		} else {
 			const discovered = await discover(effectiveCwd);
 			gitDir = discovered.gitDir;
-			if (workTreeOption !== undefined || (await bareSetting(gitDir, effectiveCwd, env, subcommand)) !== true) {
+			if (workTreeOption !== undefined || (await bareSetting(gitDir, effectiveCwd, env, subcommand, details)) !== true) {
 				workTree = workTreeOption === undefined ? discovered.workTree : await directory(physicalPath(effectiveCwd, workTreeOption));
 			}
 		}

@@ -11,7 +11,6 @@ test("PowerShell scripts are conservatively treated as potentially harmful", () 
 		{
 			command,
 			name: "powershell",
-			harmless: false,
 			reason: "PowerShell scripts require explicit approval",
 		},
 	]);

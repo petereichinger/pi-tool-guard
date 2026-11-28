@@ -668,7 +668,7 @@ test("TUI validates a full-command regex and retains it when changing scope", as
 
 test("the approval prompt opens the custom TUI and Escape discards the draft", async () => {
 	const command = "npm install foo bar";
-	const evaluated = { index: 0, command, name: "npm", harmless: false, reason: "test", allowedOnce: false };
+	const evaluated = { index: 0, command, name: "npm", reason: "test", allowedOnce: false };
 	const commands = [evaluated];
 	let prompts = 0;
 	const ui = customUI((screen) => {
@@ -786,7 +786,7 @@ test("TUI Ctrl+Enter does not save in submenus, pattern forms, or regex mode", a
 
 test("TUI Ctrl+Enter saves only the selected pending command", async () => {
 	const commands = ["tool a.txt b.txt", "tool c.txt d.txt"].map((command, index) => ({
-		index, command, name: "tool", harmless: false, reason: "test", allowedOnce: false,
+		index, command, name: "tool", reason: "test", allowedOnce: false,
 	}));
 	let prompts = 0;
 	const ui = customUI((screen) => control(screen).press(ctrlEnter));
@@ -800,7 +800,7 @@ test("TUI Ctrl+Enter saves only the selected pending command", async () => {
 
 test("direct session approval remains exact without opening the editor", async () => {
 	const command = "tool a.txt b.txt";
-	const commands = [{ index: 0, command, name: "tool", harmless: false, reason: "test", allowedOnce: false }];
+	const commands = [{ index: 0, command, name: "tool", reason: "test", allowedOnce: false }];
 	const decision = await selectBashDecision({ mode: "tui", ui: {
 		select: async () => "Allow for this session",
 		custom: async () => { assert.fail("Direct approval must not open the editor"); },
@@ -884,7 +884,6 @@ test("interactive permissions use Pi's native selector with permission status", 
 		index: 0,
 		command: "npm install foo",
 		name: "npm",
-		harmless: false,
 		reason: "unknown command",
 		allowedOnce: false,
 	};
@@ -906,7 +905,7 @@ test("interactive permissions use Pi's native selector with permission status", 
 
 test("the batch session option uses the pending command indicators", async () => {
 	const commands = ["pwd", "npm install foo", "npm test", "already allowed"].map((command, index) => ({
-		command, index, name: command.split(" ")[0]!, harmless: index === 0,
+		command, index, name: command.split(" ")[0]!,
 		reason: "test", allowedOnce: index === 3,
 	}));
 	let title = "";
@@ -940,7 +939,7 @@ test("rpc regex editing returns to the unified menu before saving", async () => 
 		const responses = ["Save allow rule…", "Advanced: Full-command regex…", "Save & allow"];
 		const command = "npm install foo";
 		const evaluatedCommand = {
-			index: 0, command, name: "npm", harmless: false,
+			index: 0, command, name: "npm",
 			reason: "unknown command", allowedOnce: false,
 		};
 		const decision = await selectBashDecision(
@@ -994,7 +993,6 @@ for (const mode of ["tui", "rpc"] as const) {
 			index: 0,
 			command,
 			name: "powershell",
-			harmless: false,
 			reason: "PowerShell scripts require explicit approval",
 			allowedOnce: false,
 		};

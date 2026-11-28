@@ -1,6 +1,6 @@
 # Plan: replace built-in Bash approvals with configured rules
 
-**Status:** `fd`, `pwd`, `true`, `false`, `ls`, `wc`, `cat`, `head`, and `tail` use the read-only System scope. Remaining command families are proposed. Pre-pilot baseline: `814b6a5`. The live fixture confirmed that both `fd` forms match `fd.search` and that disabling it brings back the prompt. Tests cover replacing the rule in all four scopes and deny precedence.
+**Status:** The read-only approvals have moved to System rules and the legacy Bash allow path is removed. System rules cover intentionally narrow forms; unsupported invocations prompt. Tests cover all four writable scopes, System disablement, common pipelines, and command/Git deny precedence. Pre-pilot baseline: `814b6a5`. Chill's separate prompt-only risk classification remains in the analyzer.
 
 ## Outcome
 
@@ -95,7 +95,7 @@ Ship a versioned JSON resource with stable rule IDs. Load it as a separate read-
 | Search and text processing | Inventory `rg`, `find`, `sed`, and `awk` separately. An expression language is not a flat flag list. Permit only verified read-only subsets; leave unknown expressions and external program files to normal approval unless a suitable parser exists. Document any additional prompts. |
 | `cd` and `command` | Express `cd` approval using a resolved destination inside CWD, not string prefix matching. Preserve symlink and unknown-context behavior. Express the supported `command -v`/`-V` lookup forms without approving arbitrary dispatch. |
 | Git | Match the normalized invocation only when the target resolves. Preserve raw and normalized deny checks, target denies, linked-worktree behavior, and redirection facts from the original command. Separate query forms from mutating forms of the same subcommand. Do not restore a repository-approval prompt. |
-| Chill classification | Move command-name-based recognized-risk policy into data as a **prompt classification**, not a deny and not an allow. A matching explicit allow may still approve it. Keep opaque shell structure conservative. In Chill, a known command outside its eligible read-only forms must not become “unfamiliar” just because no allow matched. Test disabled defaults separately. |
+| Chill classification | System rule executables are recognized even with System approvals disabled. Existing prompt-only classification for mutating tools and opaque shell constructs remains separate; it cannot auto-approve a command in strict mode. |
 
 Each batch delivers rules, decision fixtures, a short list of intentional differences, and deletion of the superseded approval logic. Keep CLI parsers, argument-editor suggestions, and safety decisions distinct. A UI suggestion is not an allow rule.
 

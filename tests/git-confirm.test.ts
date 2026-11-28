@@ -41,7 +41,7 @@ async function fixture(t: any) {
 	const allow: BashRule[] = [];
 	const deny: BashRule[] = [];
 	const system = await loadSystemPolicy({});
-	const config = { allowRules: system.rules, systemPolicyEntries: system.entries, denyRules: [], gitAllowTargets: [] } as unknown as LoadedConfigState;
+	const config = { allowRules: system.rules, systemPolicyEntries: system.entries, denyRules: [], gitDenyTargets: [] } as unknown as LoadedConfigState;
 	const ctx = {
 		cwd: root, hasUI: true,
 		ui: {
@@ -190,7 +190,6 @@ test("session and persistent Git target denies override command allows before an
 		const f = await fixture(t);
 		const other = await f.repository("other");
 		f.ctx.cwd = f.target.workTree!;
-		f.config.gitAllowTargets = [other];
 		f.allow.push(rule("git push"));
 		if (scope === "session") f.sessionDenyTargets.push(other);
 		else f.config.gitDenyTargets = [other];
@@ -208,7 +207,6 @@ test("raw and normalized command denies precede operation prompts even in compou
 	for (const scope of ["session", "persistent"]) {
 		const f = await fixture(t);
 		f.allow.push(rule("git push"));
-		f.config.gitAllowTargets = [f.target];
 		for (const denied of ["git -C repo push", "git push"]) {
 			const rules = scope === "session" ? f.deny : f.config.denyRules;
 			rules.splice(0, rules.length, rule(denied, "deny"));

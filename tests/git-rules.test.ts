@@ -9,7 +9,7 @@ import type { BashRule } from "../extensions/tool-guard/types.ts";
 const root = await realpath(await mkdtemp(join(tmpdir(), "guard-git-rules-")));
 const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-const { canonicalizeGitTarget, compileStoredGitTargets, addPersistentGitTarget, invalidateConfigCache, loadConfigs } =
+const { canonicalizeGitTarget, compileStoredGitDenyTargets, addPersistentGitDenyTarget, addPersistentRule, invalidateConfigCache, loadConfigs } =
 	await import("../extensions/tool-guard/config-store.ts");
 const { loadSessionRules, persistedSessionRules } = await import("../extensions/tool-guard/session-rules.ts");
 test.after(async () => {
@@ -26,47 +26,64 @@ function load(data: unknown) {
 const target = { gitDir: join(root, "repo", ".git"), workTree: join(root, "repo") };
 const bare = { gitDir: join(root, "bare.git") };
 
-test("session Git targets round-trip independently of shell and write rules", () => {
+test("session Git denies round-trip independently of shell and write rules", () => {
 	const allow: BashRule = { source: "^git push$", regex: /^git push$/, scope: "session", list: "allow" };
 	const deny: BashRule = { source: "^git reset", regex: /^git reset/, scope: "session", list: "deny" };
 	const stored = persistedSessionRules([allow], [deny], [root], [target, bare]);
-	assert.deepEqual(stored.git?.allowTargets, [target, bare]);
+	assert.deepEqual(stored.git, { denyTargets: [target, bare] });
 	const loaded = load(JSON.parse(JSON.stringify(stored)));
-	assert.deepEqual(loaded.gitAllowTargets, [target, bare]);
+	assert.deepEqual(loaded.gitDenyTargets, [target, bare]);
+	assert.equal("gitAllowTargets" in loaded, false);
 	assert.deepEqual(loaded.allowRules.map((rule) => rule.source), [allow.source]);
 	assert.deepEqual(loaded.denyRules.map((rule) => rule.source), [deny.source]);
 	assert.deepEqual(loaded.writeAllowDirectories, [root]);
 	assert.deepEqual(loaded.errors, []);
-	assert.deepEqual(persistedSessionRules([], [], []).git?.allowTargets, []);
+	assert.deepEqual(persistedSessionRules([], [], []).git, { denyTargets: [] });
+});
+
+test("session snapshots ignore legacy Git allows without validating or persisting them", () => {
+	for (const allowTargets of [[target, bare], [null, {}, { gitDir: "relative" }], "invalid"]) {
+		const loaded = load({ git: { allowTargets, denyTargets: [target] }, bash: { allow: ["^ok$"] } });
+		assert.equal("gitAllowTargets" in loaded, false);
+		assert.deepEqual(loaded.gitDenyTargets, [target]);
+		assert.deepEqual(loaded.errors, []);
+		const stored = persistedSessionRules(loaded.allowRules, loaded.denyRules, loaded.writeAllowDirectories, loaded.gitDenyTargets);
+		assert.deepEqual(stored.git, { denyTargets: [target] });
+		assert.deepEqual(stored.bash?.allow, ["^ok$"]);
+	}
 });
 
 test("session rules use the latest recognized entry and support old entries without Git targets", () => {
 	const loaded = loadSessionRules({ sessionManager: { getEntries: () => [
-		{ type: "custom", customType: SESSION_RULES_ENTRY_TYPE, data: { git: { allowTargets: [target] } } },
+		{ type: "custom", customType: SESSION_RULES_ENTRY_TYPE, data: { git: { denyTargets: [target] } } },
 		{ type: "custom", customType: LEGACY_SESSION_RULES_ENTRY_TYPE, data: { bashAllowRules: ["^old$"] } },
-		{ type: "custom", customType: "unrelated", data: { git: { allowTargets: [bare] } } },
+		{ type: "custom", customType: "unrelated", data: { git: { denyTargets: [bare] } } },
 	] } });
-	assert.deepEqual(loaded.gitAllowTargets, []);
+	assert.deepEqual(loaded.gitDenyTargets, []);
+	assert.equal("gitAllowTargets" in loaded, false);
 	assert.equal(loaded.allowRules[0].source, "^old$");
 	assert.deepEqual(loaded.errors, []);
-	assert.deepEqual(loadSessionRules({ sessionManager: { getEntries: () => [] } }).gitAllowTargets, []);
+	const empty = loadSessionRules({ sessionManager: { getEntries: () => [] } });
+	assert.deepEqual(empty.gitDenyTargets, []);
+	assert.equal("gitAllowTargets" in empty, false);
 });
 
-test("invalid persisted Git targets are rejected while valid entries remain", () => {
+test("invalid persisted Git deny targets are rejected while valid entries remain", () => {
 	const invalid = [null, [], {}, { gitDir: "relative" }, { gitDir: 1 },
 		{ gitDir: root, workTree: "relative" }, { gitDir: `${root}\0bad` }, { gitDir: root, workTree: null }];
-	const loaded = load({ git: { allowTargets: [target, ...invalid, bare] } });
-	assert.deepEqual(loaded.gitAllowTargets, [target, bare]);
+	const loaded = load({ git: { denyTargets: [target, ...invalid, bare] } });
+	assert.deepEqual(loaded.gitDenyTargets, [target, bare]);
 	assert.equal(loaded.errors.length, invalid.length);
 	for (const entry of invalid) {
 		assert.throws(() => canonicalizeGitTarget(entry));
 		assert.throws(() => persistedSessionRules([], [], [], [entry as any]));
 	}
-	assert.match(load({ git: { allowTargets: "invalid" } }).errors[0], /must be an array/);
-	assert.deepEqual(compileStoredGitTargets(undefined, "test"), { targets: [], errors: [] });
+	assert.match(load({ git: { denyTargets: "invalid" } }).errors[0], /denyTargets must be an array/);
+	assert.deepEqual(compileStoredGitDenyTargets(undefined, "test"), { targets: [], errors: [] });
+	assert.deepEqual(compileStoredGitDenyTargets([target, bare], "test"), { targets: [target, bare], errors: [] });
 });
 
-test("Git target canonicalization resolves symlinks through missing descendants", { skip: process.platform === "win32" }, async () => {
+test("Git deny target canonicalization resolves symlinks through missing descendants", { skip: process.platform === "win32" }, async () => {
 	const physical = join(root, "physical");
 	const alias = join(root, "alias");
 	await mkdir(physical);
@@ -74,33 +91,40 @@ test("Git target canonicalization resolves symlinks through missing descendants"
 	const canonical = { gitDir: join(physical, "missing", ".git"), workTree: physical };
 	const input = { gitDir: join(alias, "missing", ".git"), workTree: alias };
 	assert.deepEqual(canonicalizeGitTarget(input), canonical);
-	assert.deepEqual(load({ git: { allowTargets: [input] } }).gitAllowTargets, [canonical]);
-	assert.deepEqual(persistedSessionRules([], [], [], [input]).git?.allowTargets, [canonical]);
+	assert.deepEqual(load({ git: { denyTargets: [input] } }).gitDenyTargets, [canonical]);
+	assert.deepEqual(persistedSessionRules([], [], [], [input]).git?.denyTargets, [canonical]);
 	const ctx = { cwd: physical, isProjectTrusted: () => true };
-	await addPersistentGitTarget(ctx, "directory", input);
+	await addPersistentGitDenyTarget(ctx, "directory", input);
 	const stored = JSON.parse(await readFile(join(physical, ".pi", "tool-guard.json"), "utf8"));
-	assert.deepEqual(stored.git.allowTargets, [canonical]);
+	assert.deepEqual(stored.git, { denyTargets: [canonical] });
 });
 
-test("directory Git targets persist, deduplicate exact pairs, and preserve other rules", async () => {
-	const cwd = join(root, "directory");
-	await mkdir(join(cwd, ".pi"), { recursive: true });
-	const path = join(cwd, ".pi", "tool-guard.json");
-	await writeFile(path, JSON.stringify({ version: 1, bash: { allow: ["^npm test$"], deny: ["^rm"] },
-		write: { allowDirectories: [root] } }));
-	const ctx = { cwd, isProjectTrusted: () => true };
-	invalidateConfigCache();
-	await addPersistentGitTarget(ctx, "directory", target);
-	await addPersistentGitTarget(ctx, "directory", target);
-	await addPersistentGitTarget(ctx, "directory", { gitDir: target.gitDir });
-	const stored = JSON.parse(await readFile(path, "utf8"));
-	assert.deepEqual(stored.git.allowTargets, [target, { gitDir: target.gitDir }]);
-	assert.deepEqual(stored.bash, { allow: ["^npm test$"], deny: ["^rm"] });
-	assert.deepEqual(stored.write.allowDirectories, [root]);
-	invalidateConfigCache();
-	const loaded = await loadConfigs(ctx);
-	assert.deepEqual(loaded.directory.gitAllowTargets, stored.git.allowTargets);
-	assert.deepEqual(loaded.gitAllowTargets, stored.git.allowTargets);
-	const untrusted = await loadConfigs({ cwd, isProjectTrusted: () => false });
-	assert.deepEqual(untrusted.gitAllowTargets, []);
+test("normal persistent rule writes remove legacy Git allows, not config loads", async () => {
+	for (const [index, allowTargets] of [[target, bare], "invalid", [null, {}]].entries()) {
+		const cwd = join(root, `migration-${index}`);
+		await mkdir(join(cwd, ".pi"), { recursive: true });
+		const path = join(cwd, ".pi", "tool-guard.json");
+		const config = { version: 1, metadata: { owner: "fixture", tags: ["keep"] },
+			bash: { allow: ["^npm test$"], deny: ["^rm"] }, write: { allowDirectories: [root] },
+			git: { allowTargets, denyTargets: [target, bare], metadata: { keep: true } } };
+		const original = JSON.stringify(config);
+		await writeFile(path, original);
+		const ctx = { cwd, isProjectTrusted: () => true };
+		invalidateConfigCache();
+		const loaded = await loadConfigs(ctx);
+		assert.equal(await readFile(path, "utf8"), original);
+		assert.equal("gitAllowTargets" in loaded, false);
+		assert.equal("gitAllowTargets" in loaded.directory, false);
+		assert.deepEqual(loaded.gitDenyTargets, [target, bare]);
+		assert.deepEqual(loaded.errors, []);
+		await addPersistentRule(ctx, "directory", "allow", "^git push$");
+		const stored = JSON.parse(await readFile(path, "utf8"));
+		assert.deepEqual(stored.git, { denyTargets: [target, bare], metadata: { keep: true } });
+		assert.deepEqual(stored.metadata, config.metadata);
+		assert.deepEqual(stored.bash.deny, config.bash.deny);
+		assert.equal(stored.bash.allow.length, 2);
+		assert.deepEqual(stored.write, config.write);
+		invalidateConfigCache();
+		assert.deepEqual((await loadConfigs(ctx)).gitDenyTargets, [target, bare]);
+	}
 });

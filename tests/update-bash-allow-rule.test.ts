@@ -28,7 +28,7 @@ async function fixture(source: BashRuleScope, entries: StoredBashRule[] = [origi
 	};
 	const config = (allow: StoredBashRule[]) => ({
 		version: 1, extraConfig: { preserve: true }, bash: { allow, deny: ["^blocked$"] },
-		write: { allowDirectories: ["/keep"] }, git: { allowTargets: [] },
+		write: { allowDirectories: ["/keep"] }, git: { denyTargets: [{ gitDir: "/keep/repo.git" }] },
 	});
 	for (const [scope, path] of Object.entries(paths)) {
 		await mkdir(dirname(path), { recursive: true });

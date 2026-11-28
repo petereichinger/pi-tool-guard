@@ -22,7 +22,6 @@ export default function toolGuard(pi: ExtensionAPI) {
 	const bashAllowRules: BashRule[] = [];
 	const bashDenyRules: BashRule[] = [];
 	const writeAllowDirectories: string[] = [];
-	const gitAllowTargets: GitTarget[] = [];
 	const gitDenyTargets: GitTarget[] = [];
 	let sessionRuleErrors: string[] = [];
 	const runPermissionRequest = createPermissionRequestRunner();
@@ -33,11 +32,10 @@ export default function toolGuard(pi: ExtensionAPI) {
 	};
 	const saveSessionRules = () => {
 		sessionRuleErrors = [];
-		pi.appendEntry(SESSION_RULES_ENTRY_TYPE, persistedSessionRules(bashAllowRules, bashDenyRules, writeAllowDirectories, gitAllowTargets, gitDenyTargets));
+		pi.appendEntry(SESSION_RULES_ENTRY_TYPE, persistedSessionRules(bashAllowRules, bashDenyRules, writeAllowDirectories, gitDenyTargets));
 	};
 
-	const replaceSessionRules = (allowRules: BashRule[], denyRules: BashRule[], allowDirectories: string[], targets: GitTarget[], denyTargets: GitTarget[]) => {
-		gitAllowTargets.splice(0, gitAllowTargets.length, ...targets);
+	const replaceSessionRules = (allowRules: BashRule[], denyRules: BashRule[], allowDirectories: string[], denyTargets: GitTarget[]) => {
 		gitDenyTargets.splice(0, gitDenyTargets.length, ...denyTargets);
 		bashAllowRules.splice(0, bashAllowRules.length, ...allowRules);
 		bashDenyRules.splice(0, bashDenyRules.length, ...denyRules);
@@ -57,7 +55,6 @@ export default function toolGuard(pi: ExtensionAPI) {
 		bashAllowRules,
 		bashDenyRules,
 		writeAllowDirectories,
-		gitAllowTargets,
 		gitDenyTargets,
 		saveSessionRules,
 		getSessionRuleErrors: () => sessionRuleErrors,
@@ -68,7 +65,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 		const writeAllowDirectoryRules = await Promise.all(
 			session.writeAllowDirectories.map((path) => canonicalizeForPolicy(resolve(ctx.cwd, stripAtPrefix(path)))),
 		);
-		replaceSessionRules(session.allowRules, session.denyRules, writeAllowDirectoryRules, session.gitAllowTargets ?? [], session.gitDenyTargets ?? []);
+		replaceSessionRules(session.allowRules, session.denyRules, writeAllowDirectoryRules, session.gitDenyTargets);
 		sessionRuleErrors = session.errors;
 		const config = await loadConfigs(ctx);
 		const warnings = [...sessionRuleErrors, ...config.errors];

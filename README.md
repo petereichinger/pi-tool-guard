@@ -127,7 +127,7 @@ Target denies use the exact path-pair format under `git.denyTargets`:
 
 Paths must be absolute. Omit `workTree` for a bare repository. Repo-scoped rules still belong to pi's current repository, not the repository passed to `-C`.
 
-Previously saved Git target allow rules are inactive and remain in config and session files. They are marked inactive in `/guard-list`. Remove them with `/guard-clear session git all` or `/guard-clear directory git 1`.
+Tool Guard ignores Git target allows saved by older versions. It removes `git.allowTargets` the next time it saves that config and omits the field from new session rule snapshots. Loading a config does not rewrite it, and old session history is not changed.
 
 ### Persistent session, directory, repo, and global rules
 
@@ -152,7 +152,7 @@ The shell confirmation dialog can also save allow rules for each dangerous Bash 
 
 ```text
 /guard-list [all|session|directory|repo|global|system]
-/guard-clear [session|directory|repo|global] [all|allow|deny|write|git|git-deny|number] [all|number]
+/guard-clear [session|directory|repo|global] [all|allow|deny|write|git-deny|number] [all|number]
 ```
 
 For backwards compatibility, `/guard-clear 2` removes session allow rule #2. Write-directory allows are cleared with `/guard-clear session write all`, `/guard-clear session write 1`, `/guard-clear directory write all`, or `/guard-clear global write 1`. Persistent shell command rules are cleared with commands such as `/guard-clear directory allow 2`, `/guard-clear repo allow all`, or `/guard-clear global deny all`.

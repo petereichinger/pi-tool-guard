@@ -25,7 +25,7 @@ import type {
 } from "./types.ts";
 
 function defaultConfig(): PermissionConfig {
-	return { version: 1, bash: { allow: [], deny: [] }, write: { allowDirectories: [] }, git: { allowTargets: [], denyTargets: [] } };
+	return { version: 1, bash: { allow: [], deny: [] }, write: { allowDirectories: [] }, git: { denyTargets: [] } };
 }
 
 export function canonicalizeGitTarget(value: unknown): GitTarget {
@@ -62,11 +62,11 @@ export function canonicalizeGitTarget(value: unknown): GitTarget {
 	};
 }
 
-export function compileStoredGitTargets(entries: unknown, label: string, list: BashRuleList = "allow"): { targets: GitTarget[]; errors: string[] } {
+export function compileStoredGitDenyTargets(entries: unknown, label: string): { targets: GitTarget[]; errors: string[] } {
 	const targets: GitTarget[] = [];
 	const errors: string[] = [];
 	if (entries === undefined) return { targets, errors };
-	if (!Array.isArray(entries)) return { targets, errors: [`${label}: Git ${list}Targets must be an array`] };
+	if (!Array.isArray(entries)) return { targets, errors: [`${label}: Git denyTargets must be an array`] };
 	for (const [index, entry] of entries.entries()) {
 		try {
 			targets.push(canonicalizeGitTarget(entry));
@@ -162,8 +162,7 @@ async function compileConfigFile(
 	const allow = compileStoredBashRules(config.bash?.allow, scope, "allow", path);
 	const deny = compileStoredBashRules(config.bash?.deny, scope, "deny", path);
 	const writeAllowDirectories = await compileStoredWriteDirectories(config.write?.allowDirectories, scope, path);
-	const git = compileStoredGitTargets(config.git?.allowTargets, `${path}: ${scope}`);
-	const gitDeny = compileStoredGitTargets(config.git?.denyTargets, `${path}: ${scope}`, "deny");
+	const gitDeny = compileStoredGitDenyTargets(config.git?.denyTargets, `${path}: ${scope}`);
 	return {
 		path,
 		scope,
@@ -171,7 +170,6 @@ async function compileConfigFile(
 		allowRules: allow.rules,
 		denyRules: deny.rules,
 		writeAllowDirectories: writeAllowDirectories.rules,
-		gitAllowTargets: git.targets,
 		gitDenyTargets: gitDeny.targets,
 		errors: [
 			...file.warnings,
@@ -179,7 +177,6 @@ async function compileConfigFile(
 			...allow.errors,
 			...deny.errors,
 			...writeAllowDirectories.errors,
-			...git.errors,
 			...gitDeny.errors,
 		],
 	};
@@ -230,11 +227,6 @@ export async function loadConfigs(ctx: any): Promise<LoadedConfigState> {
 			...(repoConfig?.writeAllowDirectories ?? []),
 			...globalConfig.writeAllowDirectories,
 		],
-		gitAllowTargets: [
-			...(directoryConfig.gitAllowTargets ?? []),
-			...(repoConfig?.gitAllowTargets ?? []),
-			...(globalConfig.gitAllowTargets ?? []),
-		],
 		gitDenyTargets: [
 			...(directoryConfig.gitDenyTargets ?? []),
 			...(repoConfig?.gitDenyTargets ?? []),
@@ -282,6 +274,11 @@ async function loadWritableConfig(
 }
 
 async function saveConfigFile(path: string, config: PermissionConfig) {
+	const git = config.git;
+	if (git && typeof git === "object" && !Array.isArray(git) && Object.hasOwn(git, "allowTargets")) {
+		Reflect.deleteProperty(git, "allowTargets");
+		if (Object.keys(git).length === 0) delete config.git;
+	}
 	await configStore.write(path, config);
 }
 
@@ -451,35 +448,31 @@ export async function addPersistentWriteDirectory(ctx: any, scope: PersistentBas
 	await saveConfigFile(file.path, file.config);
 }
 
-export async function addPersistentGitTarget(ctx: any, scope: PersistentBashRuleScope, target: GitTarget, list: BashRuleList = "allow") {
+export async function addPersistentGitDenyTarget(ctx: any, scope: PersistentBashRuleScope, target: GitTarget) {
 	const canonical = canonicalizeGitTarget(target);
 	const file = await loadWritableConfig(ctx, scope);
 	file.config.git = file.config.git && typeof file.config.git === "object" && !Array.isArray(file.config.git) ? file.config.git : {};
-	const key = list === "allow" ? "allowTargets" : "denyTargets";
-	file.config.git[key] ??= [];
-	const compiled = compileStoredGitTargets(file.config.git[key], file.path, list);
+	const compiled = compileStoredGitDenyTargets(file.config.git.denyTargets, file.path);
 	if (compiled.errors.length > 0) throw new Error(compiled.errors.join("\n"));
-	file.config.git[key] = compiled.targets;
 	if (!compiled.targets.some((entry) => entry.gitDir === canonical.gitDir && entry.workTree === canonical.workTree)) {
-		file.config.git[key].push(canonical);
+		compiled.targets.push(canonical);
 	}
+	file.config.git.denyTargets = compiled.targets;
 	await saveConfigFile(file.path, file.config);
 }
 
-export async function removePersistentGitTargets(ctx: any, scope: PersistentBashRuleScope, target: string, list: BashRuleList = "allow") {
+export async function removePersistentGitDenyTargets(ctx: any, scope: PersistentBashRuleScope, target: string) {
 	const file = await loadWritableConfig(ctx, scope);
 	file.config.git = file.config.git && typeof file.config.git === "object" && !Array.isArray(file.config.git) ? file.config.git : {};
-	const key = list === "allow" ? "allowTargets" : "denyTargets";
-	const entries = file.config.git[key];
 	if (target === "all") {
-		file.config.git[key] = [];
+		file.config.git.denyTargets = [];
 	} else {
 		const index = Number(target) - 1;
-		const compiled = compileStoredGitTargets(entries, file.path, list);
+		const compiled = compileStoredGitDenyTargets(file.config.git.denyTargets, file.path);
 		if (compiled.errors.length > 0) throw new Error(`${compiled.errors.join("\n")}\nClear all Git targets to remove invalid entries.`);
 		if (!Number.isInteger(index) || index < 0 || index >= compiled.targets.length) throw new Error(`No ${scope} Git target #${target}`);
 		compiled.targets.splice(index, 1);
-		file.config.git[key] = compiled.targets;
+		file.config.git.denyTargets = compiled.targets;
 	}
 	await saveConfigFile(file.path, file.config);
 }

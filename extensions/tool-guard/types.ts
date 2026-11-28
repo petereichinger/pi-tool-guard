@@ -55,7 +55,7 @@ export type GitTarget = {
 };
 
 export type PermissionConfig = {
-	git?: { allowTargets?: GitTarget[]; denyTargets?: GitTarget[] };
+	git?: { denyTargets?: GitTarget[] };
 	version?: number;
 	bash?: {
 		system?: { enabled?: boolean; disabled?: string[] };
@@ -81,7 +81,6 @@ export type LoadedConfigFile = {
 	allowRules: BashRule[];
 	denyRules: BashRule[];
 	writeAllowDirectories: WriteDirectoryRule[];
-	gitAllowTargets?: GitTarget[];
 	gitDenyTargets?: GitTarget[];
 	errors: string[];
 };
@@ -96,7 +95,6 @@ export type LoadedConfigState = {
 	allowRules: BashRule[];
 	denyRules: BashRule[];
 	writeAllowDirectories: WriteDirectoryRule[];
-	gitAllowTargets?: GitTarget[];
 	gitDenyTargets?: GitTarget[];
 	errors: string[];
 };
@@ -105,8 +103,7 @@ export type LoadedSessionRuleState = {
 	allowRules: BashRule[];
 	denyRules: BashRule[];
 	writeAllowDirectories: string[];
-	gitAllowTargets?: GitTarget[];
-	gitDenyTargets?: GitTarget[];
+	gitDenyTargets: GitTarget[];
 	errors: string[];
 };
 

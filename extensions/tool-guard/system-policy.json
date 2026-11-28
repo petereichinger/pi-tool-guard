@@ -1,0 +1,182 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "pwd.print",
+      "description": "Print the current working directory",
+      "bashCommand": {
+        "executable": ["pwd"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [{ "names": ["-L", "-P"], "takes": "none" }],
+          "operands": { "type": "known-value", "min": 0, "max": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "true.exit",
+      "description": "Return a successful status",
+      "bashCommand": {
+        "executable": ["true"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "operands": { "type": "known-value", "min": 0, "max": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "false.exit",
+      "description": "Return a failure status",
+      "bashCommand": {
+        "executable": ["false"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "operands": { "type": "known-value", "min": 0, "max": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "ls.list",
+      "description": "List files and directories with common display and sort options",
+      "bashCommand": {
+        "executable": ["ls"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "names": ["-1"], "takes": "none" },
+            { "names": ["-a", "--all"], "takes": "none" },
+            { "names": ["-A", "--almost-all"], "takes": "none" },
+            { "names": ["-d", "--directory"], "takes": "none" },
+            { "names": ["-F", "--classify"], "takes": "none" },
+            { "names": ["-h", "--human-readable"], "takes": "none" },
+            { "names": ["-i", "--inode"], "takes": "none" },
+            { "names": ["-l"], "takes": "none" },
+            { "names": ["-n", "--numeric-uid-gid"], "takes": "none" },
+            { "names": ["-p"], "takes": "none" },
+            { "names": ["-r", "--reverse"], "takes": "none" },
+            { "names": ["-R", "--recursive"], "takes": "none" },
+            { "names": ["-s", "--size"], "takes": "none" },
+            { "names": ["-S"], "takes": "none" },
+            { "names": ["-t"], "takes": "none" }
+          ],
+          "shortClusters": true,
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "wc.count",
+      "description": "Count lines, words, bytes, or characters in files or standard input",
+      "bashCommand": {
+        "executable": ["wc"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "names": ["-c", "--bytes"], "takes": "none" },
+            { "names": ["-l", "--lines"], "takes": "none" },
+            { "names": ["-L", "--max-line-length"], "takes": "none" },
+            { "names": ["-m", "--chars"], "takes": "none" },
+            { "names": ["-w", "--words"], "takes": "none" }
+          ],
+          "shortClusters": true,
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "cat.read",
+      "description": "Print files or standard input with common output formatting options",
+      "bashCommand": {
+        "executable": ["cat"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "names": ["-A", "--show-all"], "takes": "none" },
+            { "names": ["-b", "--number-nonblank"], "takes": "none" },
+            { "names": ["-e"], "takes": "none" },
+            { "names": ["-E", "--show-ends"], "takes": "none" },
+            { "names": ["-n", "--number"], "takes": "none" },
+            { "names": ["-s", "--squeeze-blank"], "takes": "none" },
+            { "names": ["-t"], "takes": "none" },
+            { "names": ["-T", "--show-tabs"], "takes": "none" },
+            { "names": ["-u"], "takes": "none" },
+            { "names": ["-v", "--show-nonprinting"], "takes": "none" }
+          ],
+          "shortClusters": true,
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "head.read",
+      "description": "Print the first lines or bytes without writing a file",
+      "bashCommand": {
+        "executable": ["head"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "names": ["-n", "--lines"], "takes": "unsigned-integer", "attached": true },
+            { "names": ["-c", "--bytes"], "takes": "unsigned-integer", "attached": true },
+            { "names": ["-q", "--quiet", "--silent"], "takes": "none" },
+            { "names": ["-v", "--verbose"], "takes": "none" }
+          ],
+          "shortClusters": true,
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "tail.read",
+      "description": "Print the last lines or bytes without following the file",
+      "bashCommand": {
+        "executable": ["tail"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "names": ["-n", "--lines"], "takes": "unsigned-integer", "attached": true },
+            { "names": ["-c", "--bytes"], "takes": "unsigned-integer", "attached": true },
+            { "names": ["-q", "--quiet", "--silent"], "takes": "none" },
+            { "names": ["-v", "--verbose"], "takes": "none" }
+          ],
+          "shortClusters": true,
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "fd.search",
+      "description": "Search by pattern, optionally including hidden entries or limiting depth",
+      "bashCommand": {
+        "executable": ["fd", "fdfind"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "names": ["-H", "--hidden"], "takes": "none" },
+            { "names": ["-d", "--max-depth"], "takes": "unsigned-integer" }
+          ],
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    }
+  ]
+}

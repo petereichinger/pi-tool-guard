@@ -17,7 +17,7 @@ test("only static unclassified commands are unfamiliar and remain strict-mode ri
 		assert.equal(analysis.commands[0].harmless, false, command);
 		assert.equal(analysis.commands[0].unfamiliar, true, command);
 	}
-	const analysis = await analyzeBash("ls; widget check; rm file");
+	const analysis = await analyzeBash("echo ok; widget check; rm file");
 	assert.deepEqual(analysis.commands.map(({ harmless, unfamiliar }) => [harmless, unfamiliar]), [
 		[true, undefined], [false, true], [false, undefined],
 	]);
@@ -31,6 +31,7 @@ test("mutating utilities and opaque interpreters or wrappers are explicit risks"
 		"source script", ". script", "python3 script.py", "node script.js", "npm run build", "make", "curl url",
 		"tar xf archive.tar", "rsync source target", "kill 123", "systemctl restart service", "git reset --hard",
 		"/bin/sed -i s/a/b/ file", "command rm file", "find . -delete", "fd -x rm", "sed -i s/a/b/ file",
+		"fd .", "fdfind .", "fd --version", "/usr/bin/fd .", "'/usr/bin/fdfind' .", "fd.exe .",
 	]) {
 		const analysis = await explicitRisk(command);
 		assert.equal(analysis.commands[0].unfamiliar, undefined, command);
@@ -69,7 +70,7 @@ test("writes and dynamic redirects remain explicit risks, including compound or 
 		"{ ls; } > out", "(ls) > out", "if true; then ls; fi > out", "{ widget; } > out",
 		"widget < $TOOL_GUARD_UNDEFINED_INPUT", "widget <<< text", "{ ls; } < $TOOL_GUARD_UNDEFINED_INPUT",
 	]) await explicitRisk(command);
-	assert.equal((await analyzeBash("ls >/dev/null")).commands[0].harmless, true);
+	assert.equal((await analyzeBash("echo ok >/dev/null")).commands[0].harmless, true);
 	assert.deepEqual((await analyzeBash("widget > out")).commands.map((part) => part.command), ["widget > out"]);
 });
 
@@ -86,7 +87,7 @@ test("shell constructs outside simple commands cannot silently become eligible",
 		"(( x++ ))", "[[ -v values[$index] ]]", "for x in a b; do widget; done", "for ((i=0;i<2;i++)); do ls; done",
 		"case x in x) widget;; esac", "values[$index]=x", "value=$((x++))", "value=${other:=changed}",
 	]) await explicitRisk(command);
-	for (const command of ["ls | cat", "{ ls; }", "(ls)", "if true; then ls; fi", "# comment", "value=literal"]) {
+	for (const command of ["echo x | grep x", "{ echo ok; }", "(echo ok)", "if test -n x; then echo ok; fi", "# comment", "value=literal"]) {
 		const analysis = await analyzeBash(command);
 		assert.equal(analysis.commands.every((part) => part.harmless), true, command);
 	}

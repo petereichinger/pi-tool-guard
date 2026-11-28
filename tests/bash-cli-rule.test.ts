@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { compileCliRule, matchesCliRule, type CliRuleSpec } from "../extensions/tool-guard/bash-cli-rule.ts";
+
+function spec(): CliRuleSpec {
+	return {
+		id: "fixture.read",
+		bashCommand: {
+			executable: ["fixture"],
+			redirects: "read-or-discard",
+			arguments: {
+				options: [
+					{ names: ["-a", "-A", "--all"], takes: "none" },
+					{ names: ["-b", "--brief"], takes: "none" },
+					{ names: ["-n", "--lines"], takes: "unsigned-integer" },
+				],
+				operands: { type: "known-value", min: 0, max: 2 },
+				terminator: "--",
+				unknownOptions: "no-match",
+			},
+		},
+	};
+}
+
+function matches(rule: CliRuleSpec, argv: string[]): boolean {
+	return matchesCliRule(rule, { executable: "fixture", argv, redirects: "none" });
+}
+
+function check(rule: CliRuleSpec, expected: boolean, cases: string[][]) {
+	for (const argv of cases) assert.equal(matches(rule, argv), expected, JSON.stringify(argv));
+}
+
+function enabled(): CliRuleSpec {
+	const rule = spec();
+	rule.bashCommand.arguments.shortClusters = true;
+	rule.bashCommand.arguments.options[2] = { names: ["-n", "--lines"], takes: "unsigned-integer", attached: true };
+	return compileCliRule(rule);
+}
+
+test("new syntax is opt-in and existing separate options remain unchanged", () => {
+	const rule = compileCliRule(spec());
+	assert.deepEqual(rule, spec());
+	check(rule, true, [[], ["-a", "-b"], ["--lines", "20"], ["-n", "0"], ["file", "-n", "20"]]);
+	check(rule, false, [["-ab"], ["-n20"], ["--lines=20"], ["-n"], ["-n", "-1"], ["-a", "--all"]]);
+});
+
+test("clusters accept only declared no-value short options and reject duplicate aliases", () => {
+	const input = spec();
+	input.bashCommand.arguments.shortClusters = true;
+	const rule = compileCliRule(input);
+	assert.deepEqual(rule, input);
+	check(rule, true, [["-ab"], ["-ba"], ["-Ab"], ["-ab", "-n", "20"]]);
+	check(rule, false, [
+		["-aa"], ["-aA"], ["-aba"], ["-ab", "--all"], ["--brief", "-ab"],
+		["-ax"], ["-axb"], ["-xn20"], ["-an20"], ["-an", "20"], ["-na", "20"],
+		["-n20"], ["--ab"], ["-a=b"], ["-a-b"], ["-ab\n"],
+	]);
+});
+
+test("attached numeric values use each declared alias's exact syntax", () => {
+	const input = spec();
+	input.bashCommand.arguments.options[2] = { names: ["-n", "--lines"], takes: "unsigned-integer", attached: true };
+	const rule = compileCliRule(input);
+	assert.deepEqual(rule, input);
+	check(rule, true, [["-n20"], ["--lines=20"], ["-n0"], ["--lines=00020"], ["-n", "20"], ["--lines", "20"]]);
+	check(rule, false, [
+		["-ab"], ["-n=20"], ["--lines20"], ["--line=20"], ["-x20"], ["--other=20"],
+		["-n-20"], ["--lines=-20"], ["-n+20"], ["-n2.0"], ["-n2e1"], ["-n２０"],
+		["-n20\n"], ["--lines=20\n"], ["-n20x"], ["-n 20"], ["--lines="],
+		["-n20", "--lines", "20"], ["--lines=20", "-n20"],
+	]);
+});
+
+test("attached parsing does not invent aliases or enable other numeric options", () => {
+	const input = spec();
+	input.bashCommand.arguments.options = [
+		{ names: ["-n"], takes: "unsigned-integer", attached: true },
+		{ names: ["--lines"], takes: "unsigned-integer" },
+		{ names: ["--count"], takes: "unsigned-integer", attached: true },
+	];
+	const rule = compileCliRule(input);
+	check(rule, true, [["-n20"], ["--count=20"], ["--lines", "20"]]);
+	check(rule, false, [["--lines=20"], ["--n=20"], ["-count20"], ["--count20"]]);
+});
+
+test("combined opt-ins keep numeric options out of clusters and do not absorb unknown options", () => {
+	const rule = enabled();
+	check(rule, true, [["-ab", "-n20"], ["--lines=20", "-ba"], ["-n20", "file"]]);
+	check(rule, false, [
+		["-abn20"], ["-nab20"], ["-bn", "20"], ["-n20", "--unknown"],
+		["-abx"], ["--unknown=20"], ["--lines=20", "--lines=30"],
+		["-n20", "-n", "30"], ["-ab", "--brief"], ["-n", "--unknown"],
+	]);
+});
+
+test("terminator remains explicit and operands retain their bounds", () => {
+	const rule = enabled();
+	check(rule, true, [["--", "-abn20", "--unknown"], ["--", "--", "-n"], ["-"], ["-ab", "--", "-ab"]]);
+	check(rule, false, [["--", "a", "b", "c"], ["file", "--unknown"], ["-n", "--", "20"]]);
+	const bounded = enabled();
+	bounded.bashCommand.arguments.operands = { type: "known-value", min: 1, max: 1 };
+	check(bounded, true, [["-ab", "-n20", "file"], ["--", "--unknown"]]);
+	check(bounded, false, [["-ab", "-n20"], ["-n20", "a", "b"]]);
+});
+
+test("new fields enforce literal true, strict keys, and numeric-only attached values", () => {
+	for (const value of [false, undefined, null, 1, "true", {}]) {
+		const input = spec();
+		Object.assign(input.bashCommand.arguments, { shortClusters: value });
+		assert.throws(() => compileCliRule(input), /Invalid Bash CLI rule/);
+		const numeric = spec();
+		Object.assign(numeric.bashCommand.arguments.options[2], { attached: value });
+		assert.throws(() => compileCliRule(numeric), /Invalid Bash CLI rule/);
+	}
+	for (const change of [
+		{ attached: true }, { attached: false }, { extra: true }, { shortClusters: true },
+	]) {
+		const input = spec();
+		Object.assign(input.bashCommand.arguments.options[0], change);
+		assert.throws(() => compileCliRule(input), /Invalid Bash CLI rule/);
+	}
+	for (const field of ["attached", "shortCluster", "extra"]) {
+		const input = spec();
+		Object.assign(input.bashCommand.arguments, { [field]: true });
+		assert.throws(() => compileCliRule(input), /Invalid Bash CLI rule/);
+	}
+	for (const names of [["-a", "-a"], ["-a", "--all"], ["-ab"], ["--lines=20"]]) {
+		const input = enabled();
+		input.bashCommand.arguments.options.push({ names, takes: "none" });
+		assert.throws(() => compileCliRule(input), /Invalid Bash CLI rule/);
+	}
+});
+
+test("executable, redirects, and known argument checks still apply", () => {
+	const rule = enabled();
+	for (const redirects of ["none", "read", "discard"] as const) {
+		assert.equal(matchesCliRule(rule, { executable: "fixture", argv: ["-ab", "-n20"], redirects }), true);
+	}
+	for (const redirects of ["write", "unknown"] as const) {
+		assert.equal(matchesCliRule(rule, { executable: "fixture", argv: ["-ab"], redirects }), false);
+	}
+	assert.equal(matchesCliRule(rule, { executable: "other", argv: ["-ab"], redirects: "none" }), false);
+	check(rule, false, [["-ab\0"], ["--", "file\0"]]);
+});

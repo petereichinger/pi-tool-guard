@@ -1,4 +1,5 @@
 import type { BashArgumentPattern, CompiledBashArgumentPattern } from "./bash-argument-rules.ts";
+import type { CliCommandFacts, CliRuleSpec } from "./bash-cli-rule.ts";
 import type { GhGraphqlPattern } from "./gh-graphql-rule.ts";
 
 export type StructuredBashPattern = BashArgumentPattern | GhGraphqlPattern;
@@ -17,18 +18,29 @@ export type BashRegexRule = BashRuleCommon & {
 	source: string;
 	regex: RegExp;
 	argumentPattern?: never;
+	cliRule?: never;
 };
 
 export type BashArgumentRule = BashRuleCommon & {
 	list: "allow";
+	cliRule?: never;
 	argumentPattern: CompiledBashArgumentPattern | { graphqlPattern: GhGraphqlPattern };
 	source?: never;
 	regex?: never;
 };
 
-export type BashRule = BashRegexRule | BashArgumentRule;
+export type BashCliRule = Omit<BashRuleCommon, "scope"> & {
+	scope: BashRuleScope | "system";
+	list: "allow";
+	cliRule: CliRuleSpec;
+	argumentPattern?: never;
+	source?: never;
+	regex?: never;
+};
 
-export type StoredBashRule = string | { source?: unknown; argumentPattern?: unknown; description?: unknown };
+export type BashRule = BashRegexRule | BashArgumentRule | BashCliRule;
+
+export type StoredBashRule = string | { source?: unknown; argumentPattern?: unknown; description?: unknown; id?: unknown; bashCommand?: unknown };
 export type StoredWriteDirectoryRule = string | { path?: unknown; description?: unknown };
 
 export type WriteDirectoryRule = {
@@ -46,6 +58,7 @@ export type PermissionConfig = {
 	git?: { allowTargets?: GitTarget[]; denyTargets?: GitTarget[] };
 	version?: number;
 	bash?: {
+		system?: { enabled?: boolean; disabled?: string[] };
 		allow?: StoredBashRule[];
 		deny?: StoredBashRule[];
 	};
@@ -75,6 +88,7 @@ export type LoadedConfigFile = {
 
 export type LoadedConfigState = {
 	cwd: string;
+	systemPolicyEntries?: CliRuleSpec[];
 	global: LoadedConfigFile;
 	directory: LoadedConfigFile;
 	repo?: LoadedConfigFile;
@@ -98,6 +112,7 @@ export type LoadedSessionRuleState = {
 
 export type BashCommandRisk = {
 	command: string;
+	cliFacts?: CliCommandFacts;
 	originalCommand?: string;
 	git?: { target?: GitTarget; error?: string };
 	name: string;

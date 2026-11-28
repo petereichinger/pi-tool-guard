@@ -71,7 +71,7 @@ export function persistedSessionRules(allowRules: BashRule[], denyRules: BashRul
 		bash: {
 			allow: allowRules.map(storedBashRule),
 			deny: denyRules.map((rule) => {
-				if (rule.argumentPattern !== undefined) throw new Error("structured argument rules are only supported in allow lists");
+				if (rule.argumentPattern !== undefined || rule.cliRule !== undefined) throw new Error("structured argument rules are only supported in allow lists");
 				return storedBashRule(rule);
 			}),
 		},

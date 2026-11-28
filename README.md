@@ -162,7 +162,7 @@ The shell confirmation dialog can also save allow rules for each dangerous Bash 
 ### Listing and clearing rules
 
 ```text
-/guard-list [all|session|directory|repo|global]
+/guard-list [all|session|directory|repo|global|system]
 /guard-clear [session|directory|repo|global] [all|allow|deny|write|git|git-deny|number] [all|number]
 ```
 
@@ -207,7 +207,19 @@ When a write/edit outside the current working directory is requested, the dialog
 
 Agent bash tool calls are parsed with Tree-sitter, so compound lines such as `ls && rm -rf tmp` or `git status | grep foo` are analyzed command-by-command instead of as one opaque string. Because an SSH remote command is only an argument from the local shell parser's perspective, the extension separates a static SSH transport through the destination (for example, `ssh host`) from the remote command and parses the latter separately. For example, `ssh host 'ls && rm -rf tmp'` exposes `ssh host`, `ls`, and `rm -rf tmp` to independent risk and rule checks. This lets an exact allow rule trust one SSH host without trusting other hosts or every remote command. Commands containing local expansions that cannot be reconstructed safely remain conservative and are represented by the potentially harmful outer `ssh` invocation only.
 
-Known read-only Bash commands such as `ls`, `cat`, `grep`, `rg`, safe `fd`, safe `find`, safe `sed`, and read-only `git` subcommands are treated as harmless unless they write through shell redirection. A `cd` to the current working directory or one of its subdirectories is also harmless; native Linux paths, Windows drive paths, and Windows Git Bash/MSYS drive paths such as `/d/source/repo` are supported. Destinations outside that tree or containing unresolved shell expansion still require confirmation. Redirecting output to `/dev/null` (for example, `>/dev/null`, `2>/dev/null`, or `&>/dev/null`) remains harmless. `fd`/`fdfind` calls that use exec actions (`-x`/`--exec` or `-X`/`--exec-batch`) are treated as potentially harmful. Unknown commands and known mutating patterns are treated as potentially harmful.
+Known read-only Bash commands such as `grep`, `rg`, safe `find`, safe `sed`, and read-only `git` subcommands are treated as harmless unless they write through shell redirection. A `cd` to the current working directory or one of its subdirectories is also harmless; native Linux paths, Windows drive paths, and Windows Git Bash/MSYS drive paths such as `/d/source/repo` are supported. Destinations outside that tree or containing unresolved shell expansion still require confirmation. Redirecting output to `/dev/null` (for example, `>/dev/null`, `2>/dev/null`, or `&>/dev/null`) remains harmless. Unknown commands and known mutating patterns are treated as potentially harmful.
+
+### System Bash rules
+
+`fd` and `fdfind` use the System rule `fd.search` instead of a built-in approval. It accepts known operands, optional standalone `-H`/`--hidden` and `-d`/`--max-depth` with a separate unsigned integer, and an optional `--` terminator. Both `fd -H -d 3 . ~/docs` and `fd -d 3 . ~/docs` match. Unknown options, short flag clusters, attached values, write or unresolved redirects, and unsupported shell contexts do not match. These forms require normal approval, even in Chill mode, unless another rule allows them. Explicit denies still win.
+
+`pwd` (with no option or one of `-L` and `-P`), `true`, and `false` use individual System rules that accept no operands. `ls`, `wc`, `cat`, `head`, and `tail` use System rules for common read-only forms, including declared short flag clusters such as `ls -lah` and unsigned counts such as `head -n 20`, `head -n20`, or `tail --lines=20`. `tail` follow mode, signed or suffixed counts, and legacy forms such as `head -20` still prompt. A short cluster cannot include a flag that takes a value. Commands not yet migrated still use the built-in classification.
+
+System rules match each stage of a simple pipeline independently, for example `head -n20 README.md | wc -l`. A write redirect on any stage or on the pipeline still needs approval. Explicit denies still block the whole call. Pipelines containing compound stages, or commands whose shell context is unknown, remain conservative.
+
+- `/guard-list system` lists the read-only rules shipped in `extensions/tool-guard/system-policy.json` and shows their status. `/guard-list global` lists only user-authored global rules; `/guard-list all` includes both.
+- `/guard-system show fd.search` displays the rule JSON. Copy it into `bash.allow` or pass it on one line to `/guard-allow-cli [session|directory|repo|global] <rule JSON>`.
+- `/guard-system disable fd.search` or `/guard-system disable all` writes a user override under global `bash.system`. Use `restore fd.search` to remove an individual disable, or `restore all` to re-enable the scope and clear individual disables. `/guard-clear` only clears user-authored rules.
 
 When a potentially harmful agent Bash or PowerShell tool call is requested, interactive and RPC modes begin with the same approval prompt. PowerShell scripts are currently evaluated as one conservative, potentially harmful command; no PowerShell syntax is assumed harmless. The prompt shows each analyzed command part, including any parser error. Each rule-saving request repeats the current sub-command so it remains visible as one dialog replaces the next. Rule saving happens per dangerous parsed sub-command: if some dangerous parts are already allowed by rules, only the remaining dangerous parts are prompted for. For each prompted sub-command, the dialog offers:
 

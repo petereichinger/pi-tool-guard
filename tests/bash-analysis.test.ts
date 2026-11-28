@@ -26,18 +26,71 @@ async function fixture(t: any) {
 	return { root, cwd };
 }
 
-test("allows fd with a home-relative path without skipping exec or redirect checks", async (t) => {
+test("fd requires rules even with known home-relative arguments", async (t) => {
 	const { cwd } = await fixture(t);
 	const command = "fd -H -d 3 . ~/.config/pi/agent/extensions";
 	for (const source of [command, command.replace("fd ", "fdfind "), "fd . ~"]) {
-		assert.equal((await analyzeBash(source, cwd)).commands[0].harmless, true, source);
+		const risk = (await analyzeBash(source, cwd)).commands[0];
+		assert.equal(risk.harmless, false, source);
+		assert.equal(risk.unfamiliar, undefined, source);
+		assert.equal(risk.cliFacts?.executable, source.startsWith("fdfind") ? "fdfind" : "fd");
 	}
-	assert.match((await analyzeBash(`${command} -X echo`, cwd)).commands[0].reason, /executes commands/);
+	assert.equal((await analyzeBash(`${command} -X echo`, cwd)).commands[0].harmless, false);
 	assert.match((await analyzeBash(`${command} > output`, cwd)).commands[0].reason, /redirection/);
 	for (const path of ["~other/repo", "~+/repo", "~-/repo", "~/a*"]) {
 		assert.equal((await analyzeBash(`fd . ${path}`, cwd)).commands[0].harmless, false, path);
 	}
 	assert.equal((await analyzeBash(`export HOME=/tmp; ${command}`, cwd)).commands.at(-1)?.harmless, false);
+});
+
+test("CLI facts resolve literal and inherited arguments without approving fd", async (t) => {
+	const { cwd } = await fixture(t);
+	const analysis = await analyzeBash('fd -H "literal value" "$HOME" ~/nested', cwd);
+	assert.deepEqual(analysis.commands[0].cliFacts, {
+		executable: "fd", argv: ["-H", "literal value", process.env.HOME, `${process.env.HOME}/nested`], redirects: "none",
+	});
+	assert.equal(analysis.commands[0].harmless, false);
+	assert.deepEqual((await analyzeBash("'fdfind' --version", cwd)).commands[0].cliFacts, {
+		executable: "fdfind", argv: ["--version"], redirects: "none",
+	});
+});
+
+test("CLI facts classify redirects conservatively", async () => {
+	for (const [suffix, redirects] of [
+		["", "none"], [" < input", "read"], [" >/dev/null", "discard"], [" 2>/dev/null", "discard"],
+		[" &>>/dev/null", "discard"], [" > output", "write"], [" >> output", "write"],
+		[" >|/dev/null", "write"], [" 2>&1", "unknown"], [" 0<&3", "unknown"],
+		[" > output 2>/dev/null", "write"], [" < input >/dev/null", "discard"],
+	]) {
+		const command = `fd .${suffix}`;
+		assert.equal((await analyzeBash(command)).commands[0].cliFacts?.redirects, redirects, command);
+	}
+});
+
+test("CLI facts do not guess unknown contexts or compound wrapper semantics", async (t) => {
+	const { cwd } = await fixture(t);
+	for (const command of [
+		"fd *.txt", 'fd "$TARGET"', "MODE=value fd .", "export HOME=/tmp; fd .", "value=literal; fd .",
+		"{ fd .; }", "(fd .)", "fd . | (cat)", "! fd .", "if true; then fd .; fi", "for x in a; do fd .; done",
+		"fd . > $TARGET", "fd . <<< text", "fd . <<EOF\ntext\nEOF", "fd . >", "fd . <> file", "fd $(pwd)",
+		"ssh host 'fd .'",
+	]) {
+		const analysis = await analyzeBash(command, cwd);
+		assert.ok(analysis.commands.length > 0, command);
+		assert.equal(analysis.commands.every((risk) => risk.cliFacts === undefined), true, command);
+	}
+	const analysis = await analyzeBash("ls && fd .; fdfind --version", cwd);
+	assert.equal(analysis.commands.filter((risk) => risk.cliFacts).length, 3);
+});
+
+test("simple pipeline stages keep separate CLI facts and enclosing writes stay visible", async (t) => {
+	const { cwd } = await fixture(t);
+	const analysis = await analyzeBash("fd -H . ~/docs < input | wc -l > output", cwd);
+	assert.deepEqual(analysis.commands.map(({ command, cliFacts }) => [command, cliFacts]), [
+		["fd -H . ~/docs < input", { executable: "fd", argv: ["-H", ".", `${process.env.HOME}/docs`], redirects: "read" }],
+		["wc -l", { executable: "wc", argv: ["-l"], redirects: "none" }],
+		["> output", undefined],
+	]);
 });
 
 test("normalizes MSYS drive paths only on Windows", () => {
@@ -159,7 +212,7 @@ test("analyzes a quoted ssh remote command command-by-command", async () => {
 		analysis.commands.map(({ command, name, harmless, splitter }) => ({ command, name, harmless, splitter })),
 		[
 			{ command: "ssh host", name: "ssh", harmless: false, splitter: undefined },
-			{ command: "ls", name: "ls", harmless: true, splitter: "ssh remote →" },
+			{ command: "ls", name: "ls", harmless: false, splitter: "ssh remote →" },
 			{ command: "rm -rf /tmp/example", name: "rm", harmless: false, splitter: "&&" },
 		],
 	);

@@ -4,6 +4,8 @@ import { stat } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { canonicalizeForPolicy, stripAtPrefix } from "./path-policy.ts";
+import { loadSystemPolicy, validateGlobalSystemConfig } from "./system-policy.ts";
+import type { CliRuleSpec } from "./bash-cli-rule.ts";
 import type { BashArgumentPattern } from "./bash-argument-rules.ts";
 import { compileStoredBashRule, compileStoredBashRules, storedBashRule } from "./rule-utils.ts";
 import type {
@@ -93,8 +95,19 @@ const configStore = createScopedJsonStore<PermissionConfig>({
 	name: "tool-guard",
 	legacyNames: ["simple-permissions"],
 	indent: "\t",
-	decode(value) {
-		return { value: normalizeConfig(value) };
+	decode(value, context) {
+		const warnings: string[] = [];
+		if (context.scope === "global") {
+			const bash = (value as { bash?: unknown } | undefined)?.bash;
+			if (bash && typeof bash === "object" && !Array.isArray(bash) && "defaults" in bash) {
+				const old = bash as Record<string, unknown>;
+				if (!Object.hasOwn(old, "system")) old.system = old.defaults;
+				delete old.defaults;
+			}
+			try { validateGlobalSystemConfig(value); }
+			catch (error) { warnings.push(error instanceof Error ? error.message : String(error)); }
+		}
+		return { value: normalizeConfig(value), warnings };
 	},
 });
 
@@ -176,6 +189,7 @@ export async function loadConfigs(ctx: any): Promise<LoadedConfigState> {
 	const trusted = projectIsTrusted(ctx);
 	const scoped = await configStore.load({ cwd: ctx.cwd, projectTrusted: trusted });
 	const globalConfig = await compileConfigFile(scoped.global, "global");
+	const system = await loadSystemPolicy(globalConfig.config, globalConfig.errors);
 
 	let directoryConfig: LoadedConfigFile;
 	if (scoped.directory) {
@@ -208,7 +222,8 @@ export async function loadConfigs(ctx: any): Promise<LoadedConfigState> {
 		directory: directoryConfig,
 		repo: repoConfig,
 		repoLocation,
-		allowRules: [...directoryConfig.allowRules, ...(repoConfig?.allowRules ?? []), ...globalConfig.allowRules],
+		systemPolicyEntries: system.entries,
+		allowRules: [...directoryConfig.allowRules, ...(repoConfig?.allowRules ?? []), ...globalConfig.allowRules, ...system.rules],
 		denyRules: [...directoryConfig.denyRules, ...(repoConfig?.denyRules ?? []), ...globalConfig.denyRules],
 		writeAllowDirectories: [
 			...directoryConfig.writeAllowDirectories,
@@ -232,6 +247,7 @@ export async function loadConfigs(ctx: any): Promise<LoadedConfigState> {
 				...directoryConfig.errors,
 				...(repoConfig?.errors ?? []),
 				...globalConfig.errors,
+				...system.errors,
 			]),
 		],
 	};
@@ -245,6 +261,7 @@ async function loadWritableConfig(
 	ctx: any,
 	scope: PersistentBashRuleScope,
 ): Promise<{ path: string; sourcePath?: string; config: PermissionConfig }> {
+	configStore.invalidate();
 	const trusted = projectIsTrusted(ctx);
 	if (scope !== "global" && !trusted) {
 		throw new Error(`Cannot write ${scope} config for an untrusted project`);
@@ -268,14 +285,37 @@ async function saveConfigFile(path: string, config: PermissionConfig) {
 	await configStore.write(path, config);
 }
 
-export async function addPersistentRule(ctx: any, scope: PersistentBashRuleScope, list: BashRuleList, sourceOrPattern: string | StructuredBashPattern) {
-	const entry = typeof sourceOrPattern === "string" ? { source: sourceOrPattern } : { argumentPattern: sourceOrPattern };
+export async function addPersistentRule(ctx: any, scope: PersistentBashRuleScope, list: BashRuleList, sourceOrPattern: string | StructuredBashPattern | CliRuleSpec) {
+	const entry = typeof sourceOrPattern === "string" ? { source: sourceOrPattern }
+		: "bashCommand" in sourceOrPattern ? sourceOrPattern : { argumentPattern: sourceOrPattern };
 	const rule = compileStoredBashRule(entry, scope, list);
 	const file = await loadWritableConfig(ctx, scope);
 	file.config.bash ??= { allow: [], deny: [] };
 	file.config.bash.allow ??= [];
 	file.config.bash.deny ??= [];
 	file.config.bash[list]!.push(storedBashRule(rule));
+	await saveConfigFile(file.path, file.config);
+}
+
+export async function setSystemPolicyEnabled(ctx: any, action: "disable" | "restore", target: string): Promise<void> {
+	if (action !== "disable" && action !== "restore") throw new Error("Expected disable or restore");
+	const file = await loadWritableConfig(ctx, "global");
+	validateGlobalSystemConfig(file.config);
+	const system = await loadSystemPolicy(file.config);
+	if (system.errors.length > 0) throw new Error(system.errors.join("\n"));
+	if (target !== "all" && !system.entries.some((entry) => entry.id === target)) {
+		throw new Error(`No System rule with ID ${target}`);
+	}
+	file.config.bash ??= {};
+	const overrides = file.config.bash.system ?? {};
+	if (target === "all") {
+		file.config.bash.system = action === "restore" ? { enabled: true, disabled: [] } : { ...overrides, enabled: false };
+	} else {
+		const disabled = new Set(overrides.disabled ?? []);
+		if (action === "disable") disabled.add(target);
+		else disabled.delete(target);
+		file.config.bash.system = { ...overrides, disabled: [...disabled] };
+	}
 	await saveConfigFile(file.path, file.config);
 }
 
@@ -307,6 +347,7 @@ export async function updateBashAllowRule(
 	onSessionRulesChanged: () => void,
 ): Promise<void> {
 	if (rule.list !== "allow") throw new Error("Only Bash allow rules can be updated");
+	if (rule.scope === "system") throw new Error("System rules are read-only");
 	const original = storedBashRule(rule);
 	const replacement = { ...(typeof original === "string" ? {} : original), argumentPattern: pattern };
 	delete replacement.source;

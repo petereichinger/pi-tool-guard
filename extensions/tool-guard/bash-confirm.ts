@@ -81,7 +81,17 @@ export async function confirmShell(
 			if (deniedGit) {
 				return { block: true, reason: `Git target denied: ${deniedGit.git!.target!.gitDir}; command: ${deniedGit.originalCommand ?? deniedGit.command}` } as const;
 			}
-			if (evaluation.pendingDangerous.length === 0) return undefined;
+			if (evaluation.pendingDangerous.length === 0) {
+				if (ctx.hasUI) {
+					const approvals = evaluation.commands.flatMap(({ command, ruleDecision }) => {
+						const rule = ruleDecision?.rule;
+						if (!rule?.cliRule) return [];
+						return [`${rule.scope} rule ${rule.cliRule.id}: ${command}`];
+					});
+					if (approvals.length) ctx.ui.notify(`Allowed by Bash policy:\n${approvals.join("\n")}`, "info");
+				}
+				return undefined;
+			}
 
 			if (!ctx.hasUI) {
 				return {

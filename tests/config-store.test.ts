@@ -65,7 +65,7 @@ test("loads trusted scopes in directory, repo, global order and gates untrusted 
 	const trustedContext = { cwd, isProjectTrusted: () => true };
 	const trusted = await loadConfigs(trustedContext);
 	assert.deepEqual(
-		trusted.allowRules.map((rule) => rule.source),
+		trusted.allowRules.filter((rule) => rule.scope !== "system").map((rule) => rule.source),
 		["^directory$", "^repo$", "^global$"],
 	);
 	assert.equal(
@@ -76,7 +76,7 @@ test("loads trusted scopes in directory, repo, global order and gates untrusted 
 	invalidateConfigCache();
 	const untrusted = await loadConfigs({ cwd, isProjectTrusted: () => false });
 	assert.deepEqual(
-		untrusted.allowRules.map((rule) => rule.source),
+		untrusted.allowRules.filter((rule) => rule.scope !== "system").map((rule) => rule.source),
 		["^global$"],
 	);
 	assert.equal(untrusted.repo, undefined);
@@ -114,7 +114,7 @@ test("persists directory rules through the shared atomic writer", async () => {
 
 	const reloaded = await loadConfigs(context);
 	assert.deepEqual(
-		reloaded.allowRules.map((rule) => rule.source),
+		reloaded.allowRules.filter((rule) => rule.scope !== "system").map((rule) => rule.source),
 		["^directory$", "^npm\\s+test$", "^repo$", "^global$"],
 	);
 });

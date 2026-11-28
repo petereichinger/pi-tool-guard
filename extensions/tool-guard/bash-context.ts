@@ -3,7 +3,7 @@ import { physicalShellPath, shellDirectory } from "./shell-path.ts";
 import { staticShellWord } from "./shell-word.ts";
 import { sameShellNode } from "./shell-node.ts";
 
-export type BashCommandContext = { cwd: string; env: Record<string, string | undefined> };
+export type BashCommandContext = { cwd: string; env: Record<string, string | undefined>; pipelineStage?: true };
 type Outcomes = { success?: BashCommandContext; failure?: BashCommandContext };
 
 const SHELL_CONTEXT_COMMANDS = new Set([
@@ -62,6 +62,24 @@ async function cdDestination(node: any, context: BashCommandContext | undefined)
 	}
 }
 
+function collectSimplePipelineStages(node: any, stages: any[]): boolean {
+	if (node.hasError) return false;
+	if (node.type === "command") {
+		stages.push(node);
+		return true;
+	}
+	if (node.type === "pipeline") {
+		return node.namedChildren.filter((child: any) => child.type !== "comment")
+			.every((child: any) => collectSimplePipelineStages(child, stages));
+	}
+	if (node.type === "redirected_statement") {
+		const body = node.childForFieldName("body");
+		return body && node.namedChildren.every((child: any) => sameShellNode(child, body) || child.type === "file_redirect") &&
+			collectSimplePipelineStages(body, stages);
+	}
+	return false;
+}
+
 export async function bashCommandContexts(root: any, cwd?: string): Promise<Map<number, BashCommandContext | undefined>> {
 	const contexts = new Map<number, BashCommandContext | undefined>();
 	const markUnknown = (node: any) => {
@@ -94,6 +112,14 @@ export async function bashCommandContexts(root: any, cwd?: string): Promise<Map<
 			return operator === "&&"
 				? { success: after.success, failure: merge(before.failure, after.failure) }
 				: { success: merge(before.success, after.success), failure: after.failure };
+		}
+		if (node.type === "pipeline" || (node.type === "redirected_statement" && node.childForFieldName("body")?.type === "pipeline")) {
+			const stages: any[] = [];
+			if (current && collectSimplePipelineStages(node, stages)) {
+				// Each stage starts with the incoming context. Do not infer context after the pipeline (for example, with lastpipe).
+				for (const stage of stages) contexts.set(stage.startIndex, { ...current, pipelineStage: true });
+			} else markUnknown(node);
+			return {};
 		}
 		if (node.type === "redirected_statement") {
 			const command = node.namedChildren?.[0];

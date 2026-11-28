@@ -1,7 +1,8 @@
 import { LEGACY_SESSION_RULES_ENTRY_TYPE, SESSION_RULES_ENTRY_TYPE } from "./constants.ts";
 import { compileStoredBashRules, storedBashRule } from "./rule-utils.ts";
 import { canonicalizeGitTarget, compileStoredGitDenyTargets } from "./config-store.ts";
-import type { BashRule, GitTarget, LoadedSessionRuleState, PermissionConfig, StoredWriteDirectoryRule } from "./types.ts";
+import type { BashRule, GitTarget, LoadedSessionRuleState, PermissionConfig, StoredWriteDirectoryRule, StoredWritePathRule } from "./types.ts";
+import { compileStoredWritePathRules, compileWritePathRule } from "./write-path-rules.ts";
 
 function normalizeConfig(value: unknown): PermissionConfig {
 	const config = value && typeof value === "object" && !Array.isArray(value) ? (value as PermissionConfig) : { version: 1, bash: {} };
@@ -46,23 +47,31 @@ export function loadSessionRules(ctx: any): LoadedSessionRuleState {
 			(entry.customType === SESSION_RULES_ENTRY_TYPE || entry.customType === LEGACY_SESSION_RULES_ENTRY_TYPE)
 		) latest = entry.data;
 	}
-	if (latest === undefined) return { allowRules: [], denyRules: [], writeAllowDirectories: [], gitDenyTargets: [], errors: [] };
+	if (latest === undefined) return { allowRules: [], denyRules: [], writeAllowDirectories: [], writeAllowPaths: [], gitDenyTargets: [], errors: [] };
 
 	const config = normalizeConfig(latest);
 	const allow = compileStoredBashRules(config.bash?.allow, "session", "allow", "session tool-guard entry");
 	const deny = compileStoredBashRules(config.bash?.deny, "session", "deny", "session tool-guard entry");
 	const writeAllowDirectories = compileWriteDirectories(config.write?.allowDirectories);
+	const writeAllowPaths = compileStoredWritePathRules(config.write?.allowPaths, "session", "session tool-guard entry");
 	const gitDeny = compileStoredGitDenyTargets(config.git?.denyTargets, "session tool-guard entry");
 	return {
 		allowRules: allow.rules,
 		denyRules: deny.rules,
 		writeAllowDirectories: writeAllowDirectories.directories,
+		writeAllowPaths: writeAllowPaths.rules,
 		gitDenyTargets: gitDeny.targets,
-		errors: [...allow.errors, ...deny.errors, ...writeAllowDirectories.errors, ...gitDeny.errors],
+		errors: [...allow.errors, ...deny.errors, ...writeAllowDirectories.errors, ...writeAllowPaths.errors, ...gitDeny.errors],
 	};
 }
 
-export function persistedSessionRules(allowRules: BashRule[], denyRules: BashRule[], writeAllowDirectories: string[], gitDenyTargets: GitTarget[] = []): PermissionConfig {
+export function persistedSessionRules(
+	allowRules: BashRule[],
+	denyRules: BashRule[],
+	writeAllowDirectories: string[],
+	gitDenyTargets: GitTarget[] = [],
+	writeAllowPaths: readonly StoredWritePathRule[] = [],
+): PermissionConfig {
 	return {
 		version: 1,
 		git: { denyTargets: gitDenyTargets.map(canonicalizeGitTarget) },
@@ -75,6 +84,10 @@ export function persistedSessionRules(allowRules: BashRule[], denyRules: BashRul
 		},
 		write: {
 			allowDirectories: writeAllowDirectories.map((path) => ({ path })),
+			allowPaths: writeAllowPaths.map((entry) => {
+				const { kind, pattern } = compileWritePathRule(entry, "session");
+				return { kind, pattern };
+			}),
 		},
 	};
 }

@@ -6,15 +6,16 @@ import { compileBashArgumentPattern, createBashArgumentPattern, matchesBashArgum
 import { suggestArgumentSets } from "../extensions/tool-guard/bash-argument-sets.ts";
 import { editShellAllowRuleTui } from "../extensions/tool-guard/shell-rule-tui.ts";
 import { editShellAllowRule } from "../extensions/tool-guard/shell-rule-ui.ts";
+import { editWriteAllowRuleTui } from "../extensions/tool-guard/write-rule-tui.ts";
 import { selectBashDecision } from "../extensions/tool-guard/ui.ts";
 
 type Custom = ExtensionContext["ui"]["custom"];
 type Screen = Awaited<ReturnType<Parameters<Custom>[0]>>;
 
-function customUI(use: (screen: Screen, isClosed: () => boolean) => void, fg = (_color: string, text: string) => text): Pick<ExtensionContext["ui"], "custom"> {
+function customUI(use: (screen: Screen, isClosed: () => boolean) => void, fg = (_color: string, text: string) => text, message = "Review shell allow rule"): Pick<ExtensionContext["ui"], "custom"> {
 	return {
 		async custom(factory, options) {
-			assert.deepEqual(options?.blocked, { kind: "permission", message: "Review shell allow rule" });
+			assert.deepEqual(options?.blocked, { kind: "permission", message });
 			const { promise, resolve } = Promise.withResolvers<Parameters<Parameters<typeof factory>[3]>[0]>();
 			let closed = false;
 			const screen = await factory({ requestRender() {} } as any, { fg } as any, getKeybindings() as any, (result) => {
@@ -36,6 +37,8 @@ const tab = "\t";
 const backTab = "\x1b[Z";
 const esc = "\x1b";
 const paste = (text: string) => `\x1b[200~${text}\x1b[201~`;
+const right = "\x1b[C";
+const left = "\x1b[D";
 
 function control(screen: Screen) {
 	const content = () => stripTerminalSequences(screen.render(100).join("\n"))
@@ -44,7 +47,7 @@ function control(screen: Screen) {
 		press: (...keys: string[]) => keys.forEach((key) => screen.handleInput!(key)),
 		view: content,
 		rows: () => content().split("\n")
-			.filter((line) => /^(?:> |  )/.test(line)).map((line) => line.slice(2)),
+			.filter((line) => /^(?:> |  (?!Scope   ))/.test(line)).map((line) => line.slice(2)),
 		select: (label: string) => {
 			for (let i = 0; i < 100; i++) {
 				const selected = content().split("\n").find((line) => line.startsWith("> "))?.slice(2);
@@ -59,6 +62,33 @@ function control(screen: Screen) {
 	};
 }
 
+test("write rule editor shares scope navigation, keeps separate drafts, and rejects a nonmatching pattern", async () => {
+	const target = "/notes/project/todo.md";
+	const ui = customUI((screen, closed) => {
+		const { press, view } = control(screen);
+		const rendered = () => screen.render(100).join("\n");
+		assert.match(rendered(), /Scope\s+\[Global\] \[Directory\] \[Repo\] <accent>\[Session\]<\/accent>/);
+		assert.match(rendered(), /Match <accent>\[Glob\]<\/accent> \[Regex\]/);
+		press(down, "\x15", "\x0b", paste("/other/*.txt"), tab, right);
+		assert.match(rendered(), /<accent>\[Global\]<\/accent>/);
+		assert.match(rendered(), /<accent>\[Glob\]<\/accent>/);
+		press(enter, enter);
+		assert.equal(closed(), false);
+		assert.match(view(), /pattern must match/);
+		press(up, up, right);
+		assert.match(rendered(), /Match \[Glob\] <accent>\[Regex\]<\/accent>/);
+		assert.match(view(), /Matches the requested path/);
+		press(down, "\x15", "\x0b", paste("/notes/project/.*\\.md"), up, left);
+		assert.match(view(), /\/other\/\*\.txt/);
+		press(right);
+		assert.match(view(), /\/notes\/project\/\.\*\\\.md/);
+		press(down, down, enter);
+	}, (color, text) => color === "accent" && text.startsWith("[") ? `<accent>${text}</accent>` : text, "Review write allow rule");
+	assert.deepEqual(await editWriteAllowRuleTui(ui, target, ["session", "global"]), {
+		scope: "global", rule: { kind: "regex", pattern: "/notes/project/.*\\.md" },
+	});
+});
+
 const graphqlQuery = "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){title}}}";
 const graphqlCommand = `gh api graphql --hostname github.com -f 'query=${graphqlQuery}' -f owner=octocat -f repo=example -F number=13310`;
 const normalizedGraphqlQuery = "query($owner:String!$repo:String!$number:Int!){repository(owner:$owner name:$repo){pullRequest(number:$number){title}}}";
@@ -72,7 +102,7 @@ for (const modes of [[], ["Any number"], ["Any number", "Exact"]]) {
 			const { rows, select } = control(screen);
 			const requestRows = () => stripTerminalSequences(screen.render(240).join("\n"))
 				.replace(/^(> |  )(\[[^\n]*?\]) +/gm, "$1$2 ")
-				.split("\n").filter((line) => /^(?:> |  )/.test(line)).map((line) => line.slice(2).trimEnd());
+				.split("\n").filter((line) => /^(?:> |  (?!Scope   ))/.test(line)).map((line) => line.slice(2).trimEnd());
 			const expectedRows = [
 				"[Exact] Host: github.com",
 				"[Exact] Repository: octocat/example",
@@ -192,14 +222,14 @@ test("TUI applies the built-in path pattern without opening an editor", async ()
 		const { press, view } = control(screen);
 		assert.match(view(), /^> \[Any path\] asdf.txt blubb.md$/m);
 		assert.doesNotMatch(view(), /1: add|2: --/);
-		press(tab, tab, backTab);
-		assert.match(view(), /Scope: Directory/);
+		press(tab, tab);
+		assert.match(view(), /Save & allow · Directory/);
 		assert.match(view(), /^> \[Any path\]/m);
 		press(enter);
 		assert.match(view(), /^> Match paths$/m);
 		press(enter);
 		assert.match(view(), /^> \[Any path\] asdf.txt blubb.md$/m);
-		assert.match(view(), /Scope: Directory/);
+		assert.match(view(), /Save & allow · Directory/);
 		assert.doesNotMatch(view(), /Regex:|Pattern:/);
 		assert.ok(screen.render(12).every((line) => visibleWidth(line) <= 12));
 		press(down, enter);
@@ -393,7 +423,7 @@ test("TUI update starts at the source scope and Ctrl+Enter updates without editi
 	const parsed = (await parseBashArgumentCommand(command))!;
 	const ui = customUI((screen, isClosed) => {
 		const { press, view, rows } = control(screen);
-		assert.match(view(), /Scope: Directory/);
+		assert.match(view(), /Scope\s+\[Global\] \[Directory\] \[Repo\] \[Session\]/);
 		assert.match(view(), /^> Update rule · Directory\s+\[Ctrl\+Enter\]$/m);
 		assert.equal(rows().filter((label) => /^(?:Update|Move and update|Save)/.test(label)).length, 1);
 		assert.doesNotMatch(view(), /Advanced…|Allow all pending/);
@@ -423,8 +453,7 @@ test("TUI update scope cycling labels a whole-rule move and retains inline addit
 	const parsed = (await parseBashArgumentCommand(command))!;
 	const ui = customUI((screen) => {
 		const { press, view, rows } = control(screen);
-		press(backTab);
-		assert.match(view(), /Scope: Global/);
+		press(tab);
 		assert.match(view(), /^> Move and update rule · Session → Global\s+\[Ctrl\+Enter\]$/m);
 		assert.match(view(), /(?:entire|whole) rule/i);
 		assert.match(view(), /previously approved/i);
@@ -432,9 +461,9 @@ test("TUI update scope cycling labels a whole-rule move and retains inline addit
 		assert.equal(rows().filter((label) => /^(?:Update|Move and update|Save)/.test(label)).length, 1);
 		assert.doesNotMatch(view(), /Save as new rule|Advanced…|Save & allow/);
 		press(tab);
-		assert.match(view(), /^> Update rule · Session\s+\[Ctrl\+Enter\]$/m);
-		press(tab);
 		assert.match(view(), /^> Move and update rule · Session → Directory\s+\[Ctrl\+Enter\]$/m);
+		press(tab);
+		assert.match(view(), /^> Update rule · Session\s+\[Ctrl\+Enter\]$/m);
 		press(tab, ctrlEnter);
 	});
 	const result = await editShellAllowRuleTui(ui, "Bash", command, parsed, ["session", "directory", "global"], false, {
@@ -639,9 +668,11 @@ test("TUI typed defaults retain scope wrapping past unavailable Repo", async () 
 	const ui = customUI((screen) => {
 		const { press, view } = control(screen);
 		press(backTab);
-		assert.match(view(), /Scope: Global/);
-		press(tab, tab, tab);
-		assert.match(view(), /Scope: Global/);
+		assert.match(view(), /Save & allow · Directory/);
+		press(tab);
+		assert.match(view(), /Save & allow · Session/);
+		press(tab);
+		assert.match(view(), /Save & allow · Global/);
 		press(down, enter);
 	});
 	const result = await editShellAllowRuleTui(ui, "Bash", command, await parseBashArgumentCommand(command), ["session", "directory", "global"], false);
@@ -656,7 +687,7 @@ test("TUI validates a full-command regex and retains it when changing scope", as
 		press(up, enter, enter);
 		press("\x15", "\x0b", paste("^git$"), enter);
 		assert.match(view(), /The regex must match the current command/);
-		press("\x15", "\x0b", paste("^npm install .+$"), enter, tab, tab);
+		press("\x15", "\x0b", paste("^npm install .+$"), backTab, enter);
 		assert.match(view(), /Full-command regex: \/\^npm install \.\+\$\//);
 		assert.match(view(), /Save & allow · Repo/);
 		press(up, enter);

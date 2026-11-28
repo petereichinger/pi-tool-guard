@@ -1,4 +1,4 @@
-import { Input, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type Input, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	createBashArgumentPattern, createBashGroupedArgumentPattern,
@@ -9,6 +9,7 @@ import { suggestArgumentSets } from "./bash-argument-sets.ts";
 import { recognizeGhGraphqlRequest } from "./gh-graphql-rule.ts";
 import { escapeRegExp, fullMatchRegex } from "./regex.ts";
 import { exactRuleSource, scopeLabels, updateRuleLabel } from "./rule-utils.ts";
+import { createRuleField, createRuleScopeControl, handleRuleFieldInput, literalControls } from "./rule-editor-tui.ts";
 import { createShellRuleUpdateDraft } from "./shell-rule-update.ts";
 import type { BashDialogDecision, BashRuleScope, BashSetUpdate } from "./types.ts";
 
@@ -47,9 +48,6 @@ function groupItems(command: BashArgumentCommand, group: Group, choice: { kind: 
 	if (option?.style === "separate") return [{ kind: "exact", raw: command.arguments[group.start]!.raw }, choice];
 	return [choice];
 }
-
-const literalControls = (text: string) => text.replace(/[\x00-\x1f\x7f-\x9f]/g,
-	(char) => `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`);
 
 function choiceLabel(choice: BashArgumentChoice | undefined): string {
 	if (!choice) return "Exact";
@@ -101,7 +99,7 @@ export function editShellAllowRuleTui(
 	setUpdate?: BashSetUpdate,
 ): Promise<Rule> {
 	return ui.custom<Rule>((tui, theme, keys, done) => {
-		let scopeIndex = setUpdate ? Math.max(0, scopes.indexOf(setUpdate.scope)) : 0;
+		const scopeControl = createRuleScopeControl(scopes, setUpdate?.scope ?? scopes[0]);
 		const args = parsed?.arguments ?? [];
 		const updateDraft = setUpdate && parsed ? createShellRuleUpdateDraft(setUpdate, parsed) : undefined;
 		const graphql = setUpdate ? undefined : recognizeGhGraphqlRequest(parsed);
@@ -129,7 +127,7 @@ export function editShellAllowRuleTui(
 		const inArguments = () => menus.length === 1 && regex === undefined;
 		const hasSaveShortcut = () => !form && inArguments() && (updateDraft ? updateDraft.ready() : args.length > 0);
 		const row = (label: string, select: () => void): Row => ({ label, select });
-		const currentScope = () => scopes[scopeIndex] ?? "session";
+		const currentScope = scopeControl.current;
 		const fixedPrefix = () => args[1]?.raw === "--" ? groups.find((group) => group.pathspecs && group.start === 2) : undefined;
 		const overlaps = (a: Group, b: Group) => a.start < b.end && b.start < a.end;
 
@@ -238,11 +236,7 @@ export function editShellAllowRuleTui(
 			title: string, hint: string, values: [label: string, prefill: string][],
 			validate: (values: string[]) => string | void, apply: (values: string[]) => void,
 		): void {
-			const fields = values.map(([label, prefill]) => {
-				const input = new Input({ prompt: `> ${label}: ` });
-				input.setValue(literalControls(prefill));
-				return { label, input };
-			});
+			const fields = values.map(([label, prefill]) => ({ label, input: createRuleField(label, prefill) }));
 			const read = () => fields.map(({ input }) => input.getValue());
 			form = { title, hint, fields, selected: 0, validate: () => validate(read()), apply: () => apply(read()) };
 		}
@@ -444,10 +438,6 @@ export function editShellAllowRuleTui(
 			]);
 		}
 
-		function changeScope(step: number): void {
-			if (scopes.length) scopeIndex = (scopeIndex + step + scopes.length) % scopes.length;
-		}
-
 		function validation(active: Form): { ok: boolean; text?: string } {
 			try { return { ok: true, text: active.validate() || undefined }; }
 			catch (error) { return { ok: false, text: error instanceof Error ? error.message : String(error) }; }
@@ -461,7 +451,7 @@ export function editShellAllowRuleTui(
 				const fit = (text: string) => truncateToWidth(text, width);
 				const muted = (text: string) => theme.fg("muted", literalControls(text));
 				const accent = (text: string) => theme.fg("accent", literalControls(text));
-				const lines = [accent(`Save ${shellLabel} allow rule · Scope: ${scopeLabels[currentScope()]}`), muted(command)];
+				const lines = [accent(`Save ${shellLabel} allow rule`), muted(command), scopeControl.render(theme)];
 				if (form) {
 					lines.push(accent(form.title), muted(form.hint));
 					form.fields.forEach(({ label, input }, i) => {
@@ -470,7 +460,7 @@ export function editShellAllowRuleTui(
 					});
 					const check = validation(form);
 					if (check.text) lines.push(theme.fg(check.ok ? "success" : "error", literalControls(check.text)));
-					lines.push(muted(`${form.fields.length > 1 ? "↑/↓ field · " : ""}Enter apply · Esc back`));
+					lines.push(muted(`${form.fields.length > 1 ? "↑/↓ field · " : ""}Enter apply · Tab/Shift+Tab scope · Esc back`));
 				} else {
 					const current = menu();
 					const rows = current.rows();
@@ -523,28 +513,22 @@ export function editShellAllowRuleTui(
 					if (hasSaveShortcut()) save();
 					return;
 				}
-				const nextScope = matchesKey(data, "tab");
-				const previousScope = matchesKey(data, "shift+tab");
+				if (scopeControl.handleInput(data)) {
+					tui.requestRender();
+					return;
+				}
 				const up = keys.matches(data, "tui.select.up");
 				const down = keys.matches(data, "tui.select.down");
 				const confirm = keys.matches(data, "tui.select.confirm");
 				const cancel = keys.matches(data, "tui.select.cancel");
 				if (form) {
-					if (nextScope || previousScope) return;
 					if (cancel) form = undefined;
 					else if (confirm) {
 						if (validation(form).ok) { const apply = form.apply; form = undefined; apply(); }
 					} else if (up || down) {
 						form.selected = (form.selected + (down ? 1 : -1) + form.fields.length) % form.fields.length;
-					} else {
-						const input = form.fields[form.selected]!.input;
-						input.handleInput(data);
-						const value = input.getValue();
-						const plain = literalControls(value);
-						if (plain !== value) input.setValue(plain);
-					}
-				} else if (nextScope || previousScope) changeScope(nextScope ? 1 : -1);
-				else if (cancel) { if (menus.length > 1) back(); else done(undefined); }
+					} else handleRuleFieldInput(form.fields[form.selected]!.input, data);
+				} else if (cancel) { if (menus.length > 1) back(); else done(undefined); }
 				else if (up || down || confirm) {
 					const current = menu();
 					const rows = current.rows();

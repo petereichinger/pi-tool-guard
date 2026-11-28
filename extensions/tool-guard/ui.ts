@@ -1,17 +1,19 @@
-import { dirname, resolve } from "node:path";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { parseBashArgumentCommand } from "./bash-argument-rules.ts";
 import { editShellAllowRuleTui } from "./shell-rule-tui.ts";
 import { editShellAllowRule } from "./shell-rule-ui.ts";
-import { canonicalizeForPolicy, isInside, stripAtPrefix } from "./path-policy.ts";
-import { formatDisplayedBashCommand } from "./rule-utils.ts";
+import { literalControls } from "./rule-editor-tui.ts";
+import { formatDisplayedBashCommand, scopeLabels } from "./rule-utils.ts";
+import { compileWritePathRule, exactWriteGlob, exactWriteRegex, matchesWritePathRule } from "./write-path-rules.ts";
+import { editWriteAllowRuleTui } from "./write-rule-tui.ts";
 import type {
 	BashAnalysis,
 	BashAnalysisEvaluation,
 	BashDialogDecision,
 	BashRuleScope,
 	BashSetUpdate,
-	FileMutationDecision,
 	LoadedConfigState,
+	StoredWritePathRule,
 } from "./types.ts";
 
 type DialogChoice<T> = {
@@ -31,70 +33,57 @@ async function selectAction<T>(ctx: any, title: string, choices: DialogChoice<T>
 	return choices.find((choice) => choice.label === selected)?.value;
 }
 
-async function selectFileMutationDecisionDialog(
-	ctx: any,
-	targetReal: string,
-	actionChoices: DialogChoice<FileMutationDecision>[],
-	scopeChoices: BashRuleScope[],
-): Promise<FileMutationDecision | undefined> {
-	const actionChoice = await selectAction(
-		ctx,
-		`Allow write?\n\n${themed(ctx, "mdCode", targetReal)}`,
-		actionChoices,
-	);
-	if (!actionChoice || actionChoice.type !== "save") return actionChoice;
-
-	const scope = await ctx.ui.select("Save write-directory allow rule scope", scopeChoices);
+async function editWriteAllowRule(ctx: ExtensionContext, targetReal: string, scopes: BashRuleScope[]) {
+	if (ctx.mode === "tui") return editWriteAllowRuleTui(ctx.ui, targetReal, scopes);
+	const kind = await selectAction<"glob" | "regex">(ctx, "Match the resolved path", [
+		{ label: "Glob", value: "glob" }, { label: "Regex", value: "regex" },
+	]);
+	if (!kind) return undefined;
+	const scope = await selectAction(ctx, "Save write allow rule scope", scopes.map((value) => ({ label: scopeLabels[value], value })));
 	if (!scope) return undefined;
-	const modeChoice = await ctx.ui.select("Save write-directory allow rule mode", ["Folder of this file", "Custom path"]);
-	if (!modeChoice) return undefined;
-	return { type: "save", scope, mode: modeChoice === "Custom path" ? "custom" : "folder" };
+	const pattern = await ctx.ui.input(`Full-path ${kind}`, kind === "glob" ? exactWriteGlob(targetReal) : exactWriteRegex(targetReal));
+	return pattern === undefined ? undefined : { scope, rule: { kind, pattern } };
 }
 
 export async function confirmFileMutation(
-	ctx: any,
-	_toolName: string,
-	_requestedPath: string,
+	ctx: ExtensionContext,
 	targetReal: string,
-	_cwdReal: string,
 	config: LoadedConfigState,
-	addAllowedDirectory: (scope: BashRuleScope, path: string) => Promise<void>,
+	addAllowedPath: (scope: BashRuleScope, rule: StoredWritePathRule) => Promise<void>,
 ) {
 	if (!ctx.hasUI) return { block: true, reason: `Write/edit outside CWD blocked: ${targetReal}` } as const;
 
-	const actionChoices: DialogChoice<FileMutationDecision>[] = [
-		{ label: "Allow once", value: { type: "allow-once" } },
-		{ label: "Deny", value: { type: "block" } },
-		{ label: "Add rule…", value: { type: "save", scope: "session", mode: "folder" } },
-	];
-	const scopeChoices: BashRuleScope[] = ["session", "directory", ...(config.repoLocation ? (["repo"] as const) : []), "global"];
-
-	const decision = await selectFileMutationDecisionDialog(ctx, targetReal, actionChoices, scopeChoices);
-
-	if (!decision || decision.type === "block") return { block: true, reason: "Blocked by user" } as const;
-	if (decision.type === "allow-once") return undefined;
-
-	let allowedPath = dirname(targetReal);
-	if (decision.mode === "custom") {
-		const input = await ctx.ui.input("Path to allow writes under", allowedPath);
-		if (!input) return { block: true, reason: "Blocked by user" } as const;
-		allowedPath = await canonicalizeForPolicy(resolve(ctx.cwd, stripAtPrefix(input)));
+	const scopes: BashRuleScope[] = ["session"];
+	if (ctx.isProjectTrusted?.()) {
+		scopes.push("directory");
+		if (config.repoLocation) scopes.push("repo");
 	}
-
-	if (!isInside(allowedPath, targetReal)) {
-		return {
-			block: true,
-			reason: `Allowed path does not include requested path. Allowed path: ${allowedPath}. Requested path: ${targetReal}`,
-		} as const;
-	}
-
-	try {
-		await addAllowedDirectory(decision.scope, allowedPath);
-		ctx.ui.notify(`Allowed writes under ${allowedPath} in ${decision.scope} scope.`, "info");
-		return undefined;
-	} catch (error: any) {
-		ctx.ui.notify(`Could not save ${decision.scope} write rule: ${error.message}`, "error");
-		return { block: true, reason: `Could not save ${decision.scope} write rule: ${error.message}` } as const;
+	scopes.push("global");
+	while (true) {
+		const action = await selectAction(ctx, `Allow write outside the working directory?\n\n${themed(ctx, "mdCode", literalControls(targetReal))}`, [
+			{ label: "Allow for session", value: "session" },
+			{ label: "Create allow rule…", value: "create" },
+			{ label: "Allow once", value: "once" },
+			{ label: "Deny", value: "deny" },
+		]);
+		if (!action || action === "deny") return { block: true, reason: "Blocked by user" } as const;
+		if (action === "once") return undefined;
+		let scope: BashRuleScope = "session";
+		try {
+			if (action === "create") {
+				const draft = await editWriteAllowRule(ctx, targetReal, scopes);
+				if (!draft) continue;
+				scope = draft.scope;
+				if (!matchesWritePathRule(compileWritePathRule(draft.rule, scope), targetReal)) throw new Error("The pattern must match the requested path.");
+				await addAllowedPath(scope, draft.rule);
+			} else await addAllowedPath(scope, { kind: "exact", pattern: targetReal });
+			ctx.ui.notify(`Saved ${scope} write allow rule.`, "info");
+			return undefined;
+		} catch (error) {
+			const reason = `Could not save ${scope} write rule: ${error instanceof Error ? error.message : String(error)}`;
+			ctx.ui.notify(literalControls(reason), "error");
+			return { block: true, reason } as const;
+		}
 	}
 }
 

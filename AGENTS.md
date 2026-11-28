@@ -7,7 +7,7 @@ Guidance for coding agents working in this repository.
 `pi-tool-guard` is a small pi extension that adds a convenience permission gate for agent activity:
 
 - `write` and `edit` tool calls are allowed inside the current pi working directory.
-- `write` and `edit` outside the current working directory require confirmation unless a scoped write-directory rule allows the path.
+- `write` and `edit` outside the current working directory require confirmation unless a scoped write-path or write-directory rule allows the path.
 - `bash` tool calls are parsed with `tree-sitter-bash` and evaluated per subcommand. User `!` / `!!` shell escapes are not gated.
 - Non-empty `powershell` tool calls use the same rule and confirmation flow, but rules match the complete script.
 - In strict mode, the first matching allow rule wins in this order: session, trusted directory, trusted repo, global, System. System rules are shipped, read-only Bash rules for specific command forms. A command without a matching allow needs confirmation. A matching deny blocks the call.
@@ -65,6 +65,8 @@ When modifying the extension, preserve these policy expectations unless explicit
 6. Persist session rules as custom entries in the current pi session file and directory/repo/global rules in JSON config files. System rules are read-only; only global config can disable them. Removing user rules does not restore System rules.
 7. Deny rules override matching allow rules for Bash subcommands and complete PowerShell scripts. Bash command denies check both original and normalized Git command text, and Git target denies still apply.
 8. Non-UI sessions block operations that require confirmation.
+9. Write confirmations default to `Allow for session`, which saves the exact resolved file path as a session rule. The remaining actions are `Create allow rule`, `Allow once`, and `Deny`, in that order. The path-rule editor uses Tab/Shift+Tab for scope strips and Left/Right on the Glob/Regex row. Glob supports `*`, `**`, and `?`; glob and regex match the full resolved path. Existing folder rules and shell redirect policy are unchanged.
+
 
 ## User commands provided by the extension
 
@@ -73,9 +75,9 @@ Register exactly two commands:
 - `/guard [all|session|directory|repo|global|system]` — open the rule browser; defaults to All. Global excludes System rules; All includes them.
 - `/yolo` — toggle the runtime bypass for all guard checks, including denies and outside-CWD writes.
 
-Browser controls: Left/Right changes scope, Up/Down selects a rule, Enter opens details, and Esc returns or closes. In details, Enter prompts for confirmation to remove an individual user rule or disable/restore a System rule globally. Do not provide creation, clear, or bulk commands or browser actions.
+Browser controls: Left/Right changes scope, Up/Down selects a rule, Enter opens details, and Esc returns or closes. In details, Enter prompts for confirmation to remove an individual user rule or disable/restore a System rule globally. Write-path rules appear and can be removed like other user rules. Do not provide creation, clear, or bulk commands or browser actions.
 
-Normal shell and write approval dialogs retain rule saving. Add manual allows and denies in persistent JSON configs using `bash.allow`, `bash.deny`, `write.allowDirectories`, and `git.denyTargets` (absolute `gitDir` and optional `workTree` paths). Global-only `bash.system` supports `enabled` and a `disabled` list of System rule IDs. See `README.md` for config examples.
+Normal shell and write approval dialogs retain rule saving. Add manual allows and denies in persistent JSON configs using `bash.allow`, `bash.deny`, `write.allowPaths`, `write.allowDirectories`, and `git.denyTargets` (absolute `gitDir` and optional `workTree` paths). Global-only `bash.system` supports `enabled` and a `disabled` list of System rule IDs. `write.allowPaths` is an array of `{ "kind": "exact" | "glob" | "regex", "pattern": "..." }` entries. Session quick approval automatically saves an `exact` entry. Existing `write.allowDirectories` entries retain their folder semantics. See `README.md` for config examples.
 
 ## Development notes
 

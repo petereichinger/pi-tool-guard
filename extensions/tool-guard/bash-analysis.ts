@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { standaloneAssignments } from "./bash-assignment.ts";
 import { analyzeGitInvocation } from "./git-analysis.ts";
 import { bashCommandContexts, type BashCommandContext } from "./bash-context.ts";
 import type { CliCommandFacts } from "./bash-cli-rule.ts";
@@ -43,6 +44,10 @@ function bracketArguments(node: any, env: NodeJS.ProcessEnv): (string | undefine
 	return [operator.text, staticShellWord(operand.text, env), "]"];
 }
 
+function simpleAbsolutePathGlob(source: string): boolean {
+	return /^\/[A-Za-z0-9._@%+,:=/?*-]+(?![\s\S])/.test(source) && /[*?]/.test(source) && !source.includes("**");
+}
+
 function cliCommandFacts(node: any, context?: BashCommandContext): CliCommandFacts | undefined {
 	if (!context || (node.type !== "command" && node.type !== "test_command") || node.hasError) return undefined;
 	const segment = getCommandSegmentNode(node);
@@ -56,7 +61,13 @@ function cliCommandFacts(node: any, context?: BashCommandContext): CliCommandFac
 	if ((node.namedChildren ?? []).some((child: any) => child.type === "variable_assignment")) return undefined;
 	const bracket = node.type === "test_command";
 	const executable = bracket ? "[" : getCommandName(node);
-	const argv = bracket ? bracketArguments(node, context.env) : commandArgumentNodes(node).map((argument) => staticShellWord(argument.text, context.env));
+	const absolutePathGlobIndexes = new Set<number>();
+	const argv = bracket ? bracketArguments(node, context.env) : commandArgumentNodes(node).map((argument, index) => {
+		const known = staticShellWord(argument.text, context.env);
+		if (known !== undefined || !simpleAbsolutePathGlob(argument.text)) return known;
+		absolutePathGlobIndexes.add(index);
+		return argument.text as string;
+	});
 	if (!executable || !argv || argv.some((value) => value === undefined)) return undefined;
 	let redirects: CliCommandFacts["redirects"] = "none";
 	for (const redirect of segment.descendantsOfType("file_redirect")) {
@@ -74,7 +85,9 @@ function cliCommandFacts(node: any, context?: BashCommandContext): CliCommandFac
 		} else redirects = "write";
 	}
 	if (segment.descendantsOfType(["heredoc_redirect", "herestring_redirect"]).length) redirects = "unknown";
-	return { executable, argv: argv as string[], redirects, envKeys: new Set(Object.keys(context.env).filter((key) => context.env[key] !== undefined)) };
+	return { executable, argv: argv as string[], redirects,
+		...(absolutePathGlobIndexes.size ? { absolutePathGlobIndexes } : {}),
+		envKeys: new Set(Object.keys(context.env).filter((key) => context.env[key] !== undefined)) };
 }
 
 async function cwdDestination(facts: CliCommandFacts, context: BashCommandContext): Promise<CliCommandFacts["cwdDestination"]> {
@@ -98,11 +111,11 @@ async function cwdDestination(facts: CliCommandFacts, context: BashCommandContex
 	}
 }
 
-function riskForCommand(node: any, splitter: string | undefined, env: NodeJS.ProcessEnv): BashCommandRisk {
+function riskForCommand(node: any, env: NodeJS.ProcessEnv): BashCommandRisk {
 	const segment = getCommandSegmentNode(node);
 	const resolvedName = getCommandName(node);
 	const name = resolvedName ?? "dynamic";
-	const risk = { command: segment.text.trim(), name, ...(splitter ? { splitter } : {}) };
+	const risk = { command: segment.text.trim(), name };
 	if (hasWritingRedirectNode(segment)) return { ...risk, reason: "writes via shell redirection" };
 	if (node.type !== "command" || !resolvedName) return { ...risk, reason: "shell command cannot be resolved statically" };
 	if (segment.descendantsOfType("file_redirect").some((redirect: any) => {
@@ -128,14 +141,20 @@ function collectCommandNodes(node: any, output: any[]) {
 const SHELL_STRUCTURE_NODES = new Set([
 	"program", "list", "pipeline", "negated_command", "compound_statement", "subshell",
 	"if_statement", "elif_clause", "else_clause", "while_statement", "do_group", "redirected_statement",
-	"variable_assignments",
 ]);
 
 function redirectStatementKey(node: { startIndex: number; endIndex: number }): string {
 	return `${node.startIndex}:${node.endIndex}`;
 }
 
-function collectUnrepresentedRisks(node: any, risks: BashCommandRisk[], representedRedirects: Set<string>): void {
+type PositionedRisk = { start: number; end: number; rows: BashCommandRisk[] };
+
+function collectUnrepresentedRisks(
+	node: any,
+	risks: PositionedRisk[],
+	representedRedirects: Set<string>,
+	contexts: Map<number, BashCommandContext | undefined>,
+): void {
 	if (["command", "test_command", "declaration_command", "unset_command", "comment"].includes(node.type)) return;
 	if (node.type === "file_redirect") {
 		if (node.parent?.type === "redirected_statement" && representedRedirects.has(redirectStatementKey(node.parent))) return;
@@ -143,12 +162,54 @@ function collectUnrepresentedRisks(node: any, risks: BashCommandRisk[], represen
 		if ((node.children.some((child: any) => child.type === "<") || isDevNullDiscardRedirect(node)) &&
 			destination && staticShellWord(destination.text) !== undefined) return;
 	} else if (SHELL_STRUCTURE_NODES.has(node.type)) {
-		for (const child of node.namedChildren ?? []) collectUnrepresentedRisks(child, risks, representedRedirects);
+		for (const child of node.namedChildren ?? []) collectUnrepresentedRisks(child, risks, representedRedirects, contexts);
 		return;
 	}
-	// These constructs can execute code or change shell state outside simple commands.
-	risks.push({ command: node.text.trim(), name: node.type,
-		reason: `shell construct cannot be fully analyzed: ${node.type}` });
+	const risk: BashCommandRisk = { command: node.text.trim(), name: node.type,
+		reason: `shell construct cannot be fully analyzed: ${node.type}` };
+	const context = contexts.get(node.startIndex);
+	const assignments = context && standaloneAssignments(node);
+	if (context && assignments && isInSimpleCommandList(node)) {
+		risk.assignmentFacts = {
+			assignments: assignments.map(({ name, value }) => ({ name, value })),
+			exportedNames: context.exportedNames,
+		};
+		risk.reason = "requires a Bash assignment rule";
+	}
+	risks.push({ start: node.startIndex, end: node.endIndex, rows: [risk] });
+}
+
+function isInSimpleCommandList(node: any): boolean {
+	for (let parent = node.parent; parent; parent = parent.parent) {
+		if (parent.type !== "program" && parent.type !== "list") return false;
+	}
+	return true;
+}
+
+const SEPARATORS = new Set([";", "&&", "||", "|", "|&", "&"]);
+
+function sourceOrderedRisks(root: any, risks: PositionedRisk[]): BashCommandRisk[] {
+	const separators: { start: number; end: number; text: string }[] = [];
+	const scan = (node: any) => {
+		if (node.type === "comment") return;
+		if (!node.isNamed && SEPARATORS.has(node.type) && node.text === node.type) {
+			separators.push({ start: node.startIndex, end: node.endIndex, text: node.type });
+			return;
+		}
+		for (const child of node.children ?? []) scan(child);
+	};
+	scan(root);
+	let previousEnd = 0;
+	let nextSeparator = 0;
+	return risks.sort((a, b) => a.start - b.start || b.end - a.end).flatMap(({ start, end, rows }) => {
+		let splitter: string | undefined;
+		while (nextSeparator < separators.length && separators[nextSeparator]!.end <= start) {
+			const separator = separators[nextSeparator++]!;
+			if (separator.start >= previousEnd) splitter = separator.text;
+		}
+		previousEnd = Math.max(previousEnd, end);
+		return splitter ? [{ ...rows[0]!, splitter }, ...rows.slice(1)] : rows;
+	});
 }
 
 const SSH_OPTIONS_WITH_VALUES = new Set([
@@ -226,17 +287,13 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 	const tree = parser.parse(command);
 	const nodes: any[] = [];
 	collectCommandNodes(tree.rootNode, nodes);
-	const sortedNodes = nodes.sort((a, b) => a.startIndex - b.startIndex);
-	let previousEnd = 0;
-	const risks: BashCommandRisk[] = [];
+	const risks: PositionedRisk[] = [];
 	const representedRedirects = new Set<string>();
 	const contexts = await bashCommandContexts(tree.rootNode, cwd);
-	for (const node of sortedNodes) {
-		const splitter = command.slice(previousEnd, node.startIndex).trim();
+	for (const node of nodes) {
 		const segmentNode = getCommandSegmentNode(node);
-		previousEnd = segmentNode.endIndex;
 		const context = contexts.get(node.startIndex);
-		let risk = riskForCommand(node, splitter || undefined, context?.env ?? {});
+		let risk = riskForCommand(node, context?.env ?? {});
 		let facts = cliCommandFacts(node, context);
 		if (risk.name === "git") {
 			const details: { externalHelpersPossible?: true } = {};
@@ -257,7 +314,7 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 				}
 			}
 			risk = { ...risk, command: git.command, originalCommand: risk.command, git: { target: git.target, error: git.error } };
-		} else if (facts?.executable === "cd" && context) {
+		} else if (facts?.executable === "cd" && !facts.absolutePathGlobIndexes && context) {
 			const destination = await cwdDestination(facts, context);
 			if (destination) facts = { ...facts, cwdDestination: destination };
 		}
@@ -267,21 +324,20 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 			if (segmentNode.type === "redirected_statement") representedRedirects.add(redirectStatementKey(segmentNode));
 			if (facts) risk = { ...risk, cliFacts: facts };
 		}
-		risks.push(risk);
-
-		if (!sshParts) continue;
-		const remoteRisks = await risksForParsedCommand(sshParts.remote, parser, depth + 1);
-		if (remoteRisks.length > 0) {
-			remoteRisks[0] = { ...remoteRisks[0], splitter: "ssh remote →" };
-			risks.push(...remoteRisks);
+		const rows = [risk];
+		if (sshParts) {
+			const remoteRisks = await risksForParsedCommand(sshParts.remote, parser, depth + 1);
+			if (remoteRisks.length > 0) {
+				remoteRisks[0] = { ...remoteRisks[0], splitter: "ssh remote →" };
+				rows.push(...remoteRisks);
+			}
 		}
+		risks.push({ start: node.startIndex, end: segmentNode.endIndex, rows });
 	}
-	if (tree.rootNode.hasError) {
-		risks.push({ command, name: "unknown", reason: "bash syntax contains parser errors" });
-	} else {
-		collectUnrepresentedRisks(tree.rootNode, risks, representedRedirects);
-	}
-	return risks;
+	if (!tree.rootNode.hasError) collectUnrepresentedRisks(tree.rootNode, risks, representedRedirects, contexts);
+	const ordered = sourceOrderedRisks(tree.rootNode, risks);
+	if (tree.rootNode.hasError) ordered.push({ command, name: "unknown", reason: "bash syntax contains parser errors" });
+	return ordered;
 }
 
 export async function analyzeBash(command: string, cwd: string = process.cwd()): Promise<BashAnalysis> {

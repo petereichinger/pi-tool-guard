@@ -1,5 +1,5 @@
 import type { BashArgumentPattern, CompiledBashArgumentPattern } from "./bash-argument-rules.ts";
-import type { CliCommandFacts, CliRuleSpec } from "./bash-cli-rule.ts";
+import type { BashAssignmentFacts, BashDeclarativeRuleSpec, CliCommandFacts } from "./bash-cli-rule.ts";
 import type { GhGraphqlPattern } from "./gh-graphql-rule.ts";
 
 export type StructuredBashPattern = BashArgumentPattern | GhGraphqlPattern;
@@ -32,7 +32,7 @@ export type BashArgumentRule = BashRuleCommon & {
 export type BashCliRule = Omit<BashRuleCommon, "scope"> & {
 	scope: BashRuleScope | "system";
 	list: "allow";
-	cliRule: CliRuleSpec;
+	cliRule: BashDeclarativeRuleSpec;
 	argumentPattern?: never;
 	source?: never;
 	regex?: never;
@@ -40,8 +40,10 @@ export type BashCliRule = Omit<BashRuleCommon, "scope"> & {
 
 export type BashRule = BashRegexRule | BashArgumentRule | BashCliRule;
 
-export type StoredBashRule = string | { source?: unknown; argumentPattern?: unknown; description?: unknown; id?: unknown; bashCommand?: unknown };
+export type StoredBashRule = string | { source?: unknown; argumentPattern?: unknown; description?: unknown; id?: unknown; bashCommand?: unknown; bashAssignment?: unknown };
 export type StoredWriteDirectoryRule = string | { path?: unknown; description?: unknown };
+export type StoredWritePathRule = { kind: "exact" | "glob" | "regex"; pattern: string };
+export type WritePathRule = StoredWritePathRule & { scope: BashRuleScope; regex: RegExp };
 
 export type WriteDirectoryRule = {
 	path: string;
@@ -64,6 +66,7 @@ export type PermissionConfig = {
 	};
 	write?: {
 		allowDirectories?: StoredWriteDirectoryRule[];
+		allowPaths?: StoredWritePathRule[];
 	};
 	bashAllowRules?: StoredBashRule[];
 };
@@ -81,13 +84,14 @@ export type LoadedConfigFile = {
 	allowRules: BashRule[];
 	denyRules: BashRule[];
 	writeAllowDirectories: WriteDirectoryRule[];
+	writeAllowPaths?: WritePathRule[];
 	gitDenyTargets?: GitTarget[];
 	errors: string[];
 };
 
 export type LoadedConfigState = {
 	cwd: string;
-	systemPolicyEntries?: CliRuleSpec[];
+	systemPolicyEntries?: BashDeclarativeRuleSpec[];
 	global: LoadedConfigFile;
 	directory: LoadedConfigFile;
 	repo?: LoadedConfigFile;
@@ -95,6 +99,7 @@ export type LoadedConfigState = {
 	allowRules: BashRule[];
 	denyRules: BashRule[];
 	writeAllowDirectories: WriteDirectoryRule[];
+	writeAllowPaths?: WritePathRule[];
 	gitDenyTargets?: GitTarget[];
 	errors: string[];
 };
@@ -103,6 +108,7 @@ export type LoadedSessionRuleState = {
 	allowRules: BashRule[];
 	denyRules: BashRule[];
 	writeAllowDirectories: string[];
+	writeAllowPaths?: WritePathRule[];
 	gitDenyTargets: GitTarget[];
 	errors: string[];
 };
@@ -110,6 +116,7 @@ export type LoadedSessionRuleState = {
 export type BashCommandRisk = {
 	command: string;
 	cliFacts?: CliCommandFacts;
+	assignmentFacts?: BashAssignmentFacts;
 	originalCommand?: string;
 	git?: { target?: GitTarget; error?: string };
 	name: string;
@@ -153,10 +160,3 @@ export type BashDialogDecision =
 	| { type: "save"; scope: BashRuleScope; mode: "regex"; source: string }
 	| { type: "save"; scope: BashRuleScope; mode: "arguments"; pattern: BashArgumentPattern }
 	| { type: "save"; scope: BashRuleScope; mode: "graphql"; pattern: GhGraphqlPattern };
-
-export type FileMutationSaveMode = "folder" | "custom";
-
-export type FileMutationDecision =
-	| { type: "allow-once" }
-	| { type: "block" }
-	| { type: "save"; scope: BashRuleScope; mode: FileMutationSaveMode };

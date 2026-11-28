@@ -39,7 +39,7 @@ async function fixture(t: TestContext, options: { trusted?: boolean; allow?: str
 	let saves = 0;
 	let command!: Command;
 	registerGuardCommands({ registerCommand: (_name: string, value: Command) => { command = value; } } as ExtensionAPI, {
-		bashAllowRules: allow, bashDenyRules: deny, writeAllowDirectories: [], gitDenyTargets: [],
+		bashAllowRules: allow, bashDenyRules: deny, writeAllowDirectories: [], writeAllowPaths: [], gitDenyTargets: [],
 		saveSessionRules: () => { saves++; }, getSessionRuleErrors: () => [],
 	});
 	const screens: ((press: (key: keyof typeof keys) => string, render: () => string) => void)[] = [];
@@ -115,6 +115,21 @@ test("remove the selected persistent entry without changing unrelated settings",
 	const saved = JSON.parse(await readFile(f.globalPath, "utf8"));
 	assert.deepEqual(saved.bash.allow, ["^first$"]);
 	assert.deepEqual(saved.metadata, config.metadata);
+});
+
+test("browse and remove a write path rule without removing a legacy folder rule", async (t) => {
+	const f = await fixture(t);
+	const write = { allowDirectories: ["/legacy"], allowPaths: [{ kind: "glob", pattern: "/notes/*.md" }] };
+	await writeFile(f.globalPath, JSON.stringify({ write }));
+	f.screens.push((press, render) => {
+		assert.match(render(), /Write directory/);
+		assert.match(press("down"), /Write glob · \/notes\/\*\.md/);
+		assert.match(press("enter"), /"kind": "glob"/);
+		press("enter");
+	}, (press) => { press("esc"); });
+	f.confirmations.push(() => true);
+	assert.equal(await f.run("global"), undefined);
+	assert.deepEqual(JSON.parse(await readFile(f.globalPath, "utf8")).write, { allowDirectories: ["/legacy"], allowPaths: [] });
 });
 
 test("do not remove a stale row after the config changes", async (t) => {

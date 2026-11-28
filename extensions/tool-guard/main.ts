@@ -3,16 +3,17 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { confirmShell } from "./bash-confirm.ts";
 import { registerGuardCommands } from "./commands.ts";
 import { WRITING_TOOLS, SESSION_RULES_ENTRY_TYPE } from "./constants.ts";
-import { addPersistentWriteDirectory, invalidateConfigCache, loadConfigs } from "./config-store.ts";
+import { addPersistentWritePathRule, invalidateConfigCache, loadConfigs } from "./config-store.ts";
 import { canonicalizeForPolicy, isInside, realpathOrResolve, stripAtPrefix } from "./path-policy.ts";
 import { createPermissionRequestRunner } from "./permission-queue.ts";
 import { persistedSessionRules, loadSessionRules } from "./session-rules.ts";
 import { confirmFileMutation } from "./ui.ts";
-import type { BashRule, BashRuleScope, GitTarget, PersistentBashRuleScope } from "./types.ts";
+import type { BashRule, BashRuleScope, GitTarget, StoredWritePathRule, WritePathRule } from "./types.ts";
+import { compileWritePathRule, matchesWritePathRule } from "./write-path-rules.ts";
 import { registerYoloMode } from "./yolo-mode.ts";
 
 const POLICY_PROMPT =
-	"\n\nPermission policy active: read/list/search tools are allowed; write/edit targets inside the current working directory are allowed; write/edit targets outside the current working directory require user confirmation unless they are under a scoped write-directory allow rule; agent bash and PowerShell tool calls are guarded. Bash calls are parsed with tree-sitter-bash and classified command-by-command; PowerShell calls conservatively require approval as a complete script. Command allow/deny rules apply to each parsed Bash sub-command or complete PowerShell script. Git repositories and worktrees do not need separate approval. Explicit Git target denies still block matching resolved targets. Ordinary command rules and prompts apply to the normalized Git command when the target resolves, or to the original command when it does not. Deny rules match both raw and normalized commands and override all approvals. System read-only Bash approvals are evaluated by rules, like other scopes. Matching deny regexes override allows and block the shell tool call.";
+	"\n\nPermission policy active: read/list/search tools are allowed; write/edit targets inside the current working directory are allowed; write/edit targets outside the current working directory require user confirmation unless a scoped write allow rule matches their resolved path; agent bash and PowerShell tool calls are guarded. Bash calls are parsed with tree-sitter-bash and classified command-by-command; PowerShell calls conservatively require approval as a complete script. Command allow/deny rules apply to each parsed Bash sub-command or complete PowerShell script. Git repositories and worktrees do not need separate approval. Explicit Git target denies still block matching resolved targets. Ordinary command rules and prompts apply to the normalized Git command when the target resolves, or to the original command when it does not. Deny rules match both raw and normalized commands and override all approvals. System read-only Bash approvals are evaluated by rules, like other scopes. Matching deny regexes override allows and block the shell tool call.";
 const STRICT_PROMPT =
 	" Potentially harmful or unclassified commands require approval unless they match a session, directory, repo, or global allow rule.";
 const YOLO_PROMPT =
@@ -22,6 +23,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 	const bashAllowRules: BashRule[] = [];
 	const bashDenyRules: BashRule[] = [];
 	const writeAllowDirectories: string[] = [];
+	const writeAllowPaths: WritePathRule[] = [];
 	const gitDenyTargets: GitTarget[] = [];
 	let sessionRuleErrors: string[] = [];
 	const runPermissionRequest = createPermissionRequestRunner();
@@ -31,8 +33,8 @@ export default function toolGuard(pi: ExtensionAPI) {
 		return loadConfigs(ctx);
 	};
 	const saveSessionRules = () => {
+		pi.appendEntry(SESSION_RULES_ENTRY_TYPE, persistedSessionRules(bashAllowRules, bashDenyRules, writeAllowDirectories, gitDenyTargets, writeAllowPaths));
 		sessionRuleErrors = [];
-		pi.appendEntry(SESSION_RULES_ENTRY_TYPE, persistedSessionRules(bashAllowRules, bashDenyRules, writeAllowDirectories, gitDenyTargets));
 	};
 
 	const replaceSessionRules = (allowRules: BashRule[], denyRules: BashRule[], allowDirectories: string[], denyTargets: GitTarget[]) => {
@@ -42,19 +44,21 @@ export default function toolGuard(pi: ExtensionAPI) {
 		writeAllowDirectories.splice(0, writeAllowDirectories.length, ...allowDirectories);
 	};
 
-	const addWriteAllowDirectory = async (ctx: any, scope: BashRuleScope, path: string) => {
-		if (scope === "session") {
-			if (!writeAllowDirectories.includes(path)) writeAllowDirectories.push(path);
-			saveSessionRules();
-			return;
+	const addWriteAllowPath = async (ctx: ExtensionContext, scope: BashRuleScope, entry: StoredWritePathRule) => {
+		if (scope !== "session") return addPersistentWritePathRule(ctx, scope, entry);
+		writeAllowPaths.push(compileWritePathRule(entry, scope));
+		try { saveSessionRules(); }
+		catch (error) {
+			writeAllowPaths.pop();
+			throw error;
 		}
-		await addPersistentWriteDirectory(ctx, scope as PersistentBashRuleScope, path);
 	};
 
 	registerGuardCommands(pi, {
 		bashAllowRules,
 		bashDenyRules,
 		writeAllowDirectories,
+		writeAllowPaths,
 		gitDenyTargets,
 		saveSessionRules,
 		getSessionRuleErrors: () => sessionRuleErrors,
@@ -66,6 +70,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 			session.writeAllowDirectories.map((path) => canonicalizeForPolicy(resolve(ctx.cwd, stripAtPrefix(path)))),
 		);
 		replaceSessionRules(session.allowRules, session.denyRules, writeAllowDirectoryRules, session.gitDenyTargets);
+		writeAllowPaths.splice(0, writeAllowPaths.length, ...(session.writeAllowPaths ?? []));
 		sessionRuleErrors = session.errors;
 		const config = await loadConfigs(ctx);
 		const warnings = [...sessionRuleErrors, ...config.errors];
@@ -132,21 +137,15 @@ export default function toolGuard(pi: ExtensionAPI) {
 			if (isYoloEnabled()) return undefined;
 			// Recheck after earlier permission requests have completed. Their newly
 			// saved session or persistent rules may already permit this write.
-			if (writeAllowDirectories.some((directory) => isInside(directory, targetReal))) return undefined;
+			if (writeAllowDirectories.some((directory) => isInside(directory, targetReal)) ||
+				writeAllowPaths.some((rule) => matchesWritePathRule(rule, targetReal))) return undefined;
 
 			const config = await reloadConfigs(ctx);
 			if (isYoloEnabled()) return undefined;
-			if (config.writeAllowDirectories.some((rule) => isInside(rule.path, targetReal))) return undefined;
+			if (config.writeAllowDirectories.some((rule) => isInside(rule.path, targetReal)) ||
+				config.writeAllowPaths?.some((rule) => matchesWritePathRule(rule, targetReal))) return undefined;
 
-			return confirmFileMutation(
-				ctx,
-				event.toolName,
-				inputPath,
-				targetReal,
-				cwdReal,
-				config,
-				(scope, path) => addWriteAllowDirectory(ctx, scope, path),
-			);
+			return confirmFileMutation(ctx, targetReal, config, (scope, entry) => addWriteAllowPath(ctx, scope, entry));
 		});
 	});
 }

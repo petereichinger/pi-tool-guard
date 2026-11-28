@@ -3,7 +3,7 @@ import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/p
 import { invalidateConfigCache, loadConfigs, removePersistentRule, setSystemPolicyEnabled, type PersistentRuleKind } from "./config-store.ts";
 import { exactRuleSource, formatBashRule, scopeLabels, storedBashRule } from "./rule-utils.ts";
 import { systemPolicyUrl } from "./system-policy.ts";
-import type { BashRule, GitTarget, LoadedConfigFile, LoadedConfigState } from "./types.ts";
+import type { BashRule, GitTarget, LoadedConfigFile, LoadedConfigState, StoredWritePathRule, WritePathRule } from "./types.ts";
 
 const labels = { all: "All", ...scopeLabels, system: "System" };
 type Scope = keyof typeof labels;
@@ -13,6 +13,7 @@ interface GuardCommandState {
 	bashAllowRules: BashRule[];
 	bashDenyRules: BashRule[];
 	writeAllowDirectories: string[];
+	writeAllowPaths: WritePathRule[];
 	gitDenyTargets: GitTarget[];
 	saveSessionRules: () => void;
 	getSessionRuleErrors: () => string[];
@@ -39,7 +40,7 @@ function display(text: string): string {
 function bashLabel(rule: BashRule): string {
 	const literal = rule.source?.slice(1, -1).replace(/\\([.*+?^${}()|[\]\\])/g, "$1");
 	const exact = literal !== undefined && exactRuleSource(literal) === rule.source;
-	const format = exact ? "Exact" : rule.cliRule ? "CLI" : rule.argumentPattern ? "Arguments" : "Regex";
+	const format = exact ? "Exact" : rule.cliRule ? ("bashAssignment" in rule.cliRule ? "Assignment" : "CLI") : rule.argumentPattern ? "Arguments" : "Regex";
 	return `${rule.list === "allow" ? "Allow" : "Deny"} · ${format} · ${exact ? literal : formatBashRule(rule)}`;
 }
 
@@ -56,6 +57,8 @@ function removeSessionEntry<T>(entries: T[], index: number, expected: T, save: (
 const denyWarning = "Removing this deny may let a matching allow take effect.";
 const gitLabel = (target: GitTarget) => `Deny · Git target · ${target.gitDir}${target.workTree ? ` · ${target.workTree}` : " · bare repository"}`;
 const json = (value: unknown) => JSON.stringify(value, null, 2);
+const writePathLabel = ({ kind, pattern }: StoredWritePathRule) => `Allow · Write ${kind} · ${pattern}`;
+const writePathDetails = ({ kind, pattern }: StoredWritePathRule) => ({ kind, pattern });
 
 function buildRows(ctx: ExtensionCommandContext, state: GuardCommandState, config: LoadedConfigState): RuleRow[] {
 	const rows: RuleRow[] = [];
@@ -68,6 +71,7 @@ function buildRows(ctx: ExtensionCommandContext, state: GuardCommandState, confi
 	addSession(state.bashAllowRules, bashLabel, storedBashRule);
 	addSession(state.bashDenyRules, bashLabel, storedBashRule, true);
 	addSession(state.writeAllowDirectories, (path) => `Allow · Write directory · ${path}`, (path) => ({ path }));
+	addSession(state.writeAllowPaths, writePathLabel, writePathDetails);
 	addSession(state.gitDenyTargets, gitLabel, (target) => target, true);
 
 	if (ctx.isProjectTrusted()) {
@@ -101,6 +105,7 @@ function buildRows(ctx: ExtensionCommandContext, state: GuardCommandState, confi
 		add("allow", file.allowRules, bashLabel, storedBashRule);
 		add("deny", file.denyRules, bashLabel, storedBashRule);
 		add("write", file.writeAllowDirectories, ({ path }) => `Allow · Write directory · ${path}`, ({ path, description }) => ({ path, description }));
+		add("write-path", file.writeAllowPaths ?? [], writePathLabel, writePathDetails);
 		add("git-deny", file.gitDenyTargets ?? [], gitLabel, (target) => target);
 	}
 }

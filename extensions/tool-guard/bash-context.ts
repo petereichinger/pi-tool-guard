@@ -1,9 +1,10 @@
 import { resolve } from "node:path";
+import { standaloneAssignments } from "./bash-assignment.ts";
 import { physicalShellPath, shellDirectory } from "./shell-path.ts";
 import { staticShellWord } from "./shell-word.ts";
 import { sameShellNode } from "./shell-node.ts";
 
-export type BashCommandContext = { cwd: string; env: Record<string, string | undefined>; pipelineStage?: true };
+export type BashCommandContext = { cwd: string; env: Record<string, string | undefined>; exportedNames: ReadonlySet<string>; pipelineStage?: true };
 type Outcomes = { success?: BashCommandContext; failure?: BashCommandContext };
 
 const SHELL_CONTEXT_COMMANDS = new Set([
@@ -56,7 +57,7 @@ async function cdDestination(node: any, context: BashCommandContext | undefined)
 		const path = physicalShellPath(base, destination);
 		const nextCwd = physical ? await shellDirectory(path) : resolve(path);
 		if (!physical) await shellDirectory(nextCwd);
-		return { cwd: nextCwd, env: { ...env, PWD: nextCwd.replaceAll("\\", "/"), OLDPWD: cwd.replaceAll("\\", "/") } };
+		return { ...context, cwd: nextCwd, env: { ...env, PWD: nextCwd.replaceAll("\\", "/"), OLDPWD: cwd.replaceAll("\\", "/") } };
 	} catch {
 		return undefined;
 	}
@@ -133,6 +134,20 @@ export async function bashCommandContexts(root: any, cwd?: string): Promise<Map<
 				return { success: outcomes.success, failure: merge(current, outcomes.failure) };
 			}
 		}
+		if (node.type === "variable_assignment" || node.type === "variable_assignments") {
+			contexts.set(node.startIndex, current);
+			const assignments = standaloneAssignments(node);
+			// Carry forward only modeled local values. Other names may affect shell behavior;
+			// the System rule separately decides whether the current assignment needs approval.
+			if (!current || !assignments || ["BASH_ENV", "ENV", "SHELLOPTS"].some((name) => current.exportedNames.has(name)) ||
+				assignments.some(({ name, value }) =>
+				value === "unknown" || !/^[a-z_][a-zA-Z0-9_]*$/.test(name) || name === "_" ||
+				name === "auto_resume" || name === "histchars" || current.exportedNames.has(name))) return {};
+			const env = { ...current.env };
+			for (const assignment of assignments) env[assignment.name] = assignment.value === "literal" ? assignment.literal : undefined;
+			const next = { ...current, env };
+			return { success: next, failure: next };
+		}
 		if (node.type === "test_command" && !node.descendantsOfType("command_substitution").length) {
 			contexts.set(node.startIndex, current);
 			return {};
@@ -141,7 +156,7 @@ export async function bashCommandContexts(root: any, cwd?: string): Promise<Map<
 			contexts.set(node.startIndex, current);
 			const name = commandName(node);
 			if (name === "cd") return { success: await cdDestination(node, current), failure: current };
-			const changesContext = !name || SHELL_CONTEXT_COMMANDS.has(name) ||
+			const changesContext = !name || SHELL_CONTEXT_COMMANDS.has(name) || current?.exportedNames.has(`BASH_FUNC_${name}%%`) ||
 				(node.namedChildren ?? []).some((child: any) => child.type === "variable_assignment" || staticShellWord(child.text, current?.env) === undefined);
 			const state = changesContext ? undefined : current;
 			return { success: state, failure: state };
@@ -149,6 +164,6 @@ export async function bashCommandContexts(root: any, cwd?: string): Promise<Map<
 		markUnknown(node);
 		return {};
 	};
-	await visit(root, cwd ? { cwd, env: { ...process.env, PWD: cwd.replaceAll("\\", "/") } } : undefined);
+	await visit(root, cwd ? { cwd, env: { ...process.env, PWD: cwd.replaceAll("\\", "/") }, exportedNames: new Set(Object.keys(process.env)) } : undefined);
 	return contexts;
 }

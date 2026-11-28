@@ -53,7 +53,7 @@ export function staticShellWord(source: string, env?: Record<string, string | un
 			if (!expansion) return undefined;
 			result += expansion.value;
 			index = expansion.end;
-		} else if (character === "`" || "*?[{();&|<>".includes(character) || (character === "~" && index === 0)) return undefined;
+		} else if (character === "`" || "*?[{();&|<>".includes(character) || (character === "~" && (index === 0 || (mode === "assignment" && source[index - 1] === ":")))) return undefined;
 		else result += character;
 	}
 	return quote ? undefined : result;

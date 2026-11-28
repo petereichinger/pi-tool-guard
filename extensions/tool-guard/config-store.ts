@@ -5,7 +5,8 @@ import { isDeepStrictEqual } from "node:util";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { canonicalizeForPolicy, stripAtPrefix } from "./path-policy.ts";
 import { loadSystemPolicy, validateGlobalSystemConfig } from "./system-policy.ts";
-import type { CliRuleSpec } from "./bash-cli-rule.ts";
+import { compileStoredWritePathRules, compileWritePathRule } from "./write-path-rules.ts";
+import type { BashDeclarativeRuleSpec } from "./bash-cli-rule.ts";
 import type { BashArgumentPattern } from "./bash-argument-rules.ts";
 import { compileStoredBashRule, compileStoredBashRules, storedBashRule } from "./rule-utils.ts";
 import type {
@@ -21,7 +22,9 @@ import type {
 	StoredBashRule,
 	StructuredBashPattern,
 	StoredWriteDirectoryRule,
+	StoredWritePathRule,
 	WriteDirectoryRule,
+	WritePathRule,
 } from "./types.ts";
 
 function defaultConfig(): PermissionConfig {
@@ -162,6 +165,7 @@ async function compileConfigFile(
 	const allow = compileStoredBashRules(config.bash?.allow, scope, "allow", path);
 	const deny = compileStoredBashRules(config.bash?.deny, scope, "deny", path);
 	const writeAllowDirectories = await compileStoredWriteDirectories(config.write?.allowDirectories, scope, path);
+	const writeAllowPaths = compileStoredWritePathRules(config.write?.allowPaths, scope, path);
 	const gitDeny = compileStoredGitDenyTargets(config.git?.denyTargets, `${path}: ${scope}`);
 	return {
 		path,
@@ -170,6 +174,7 @@ async function compileConfigFile(
 		allowRules: allow.rules,
 		denyRules: deny.rules,
 		writeAllowDirectories: writeAllowDirectories.rules,
+		writeAllowPaths: writeAllowPaths.rules,
 		gitDenyTargets: gitDeny.targets,
 		errors: [
 			...file.warnings,
@@ -177,6 +182,7 @@ async function compileConfigFile(
 			...allow.errors,
 			...deny.errors,
 			...writeAllowDirectories.errors,
+			...writeAllowPaths.errors,
 			...gitDeny.errors,
 		],
 	};
@@ -226,6 +232,11 @@ export async function loadConfigs(ctx: any): Promise<LoadedConfigState> {
 			...directoryConfig.writeAllowDirectories,
 			...(repoConfig?.writeAllowDirectories ?? []),
 			...globalConfig.writeAllowDirectories,
+		],
+		writeAllowPaths: [
+			...(directoryConfig.writeAllowPaths ?? []),
+			...(repoConfig?.writeAllowPaths ?? []),
+			...(globalConfig.writeAllowPaths ?? []),
 		],
 		gitDenyTargets: [
 			...(directoryConfig.gitDenyTargets ?? []),
@@ -282,9 +293,9 @@ async function saveConfigFile(path: string, config: PermissionConfig) {
 	await configStore.write(path, config);
 }
 
-export async function addPersistentRule(ctx: any, scope: PersistentBashRuleScope, list: BashRuleList, sourceOrPattern: string | StructuredBashPattern | CliRuleSpec) {
+export async function addPersistentRule(ctx: any, scope: PersistentBashRuleScope, list: BashRuleList, sourceOrPattern: string | StructuredBashPattern | BashDeclarativeRuleSpec) {
 	const entry = typeof sourceOrPattern === "string" ? { source: sourceOrPattern }
-		: "bashCommand" in sourceOrPattern ? sourceOrPattern : { argumentPattern: sourceOrPattern };
+		: "bashCommand" in sourceOrPattern || "bashAssignment" in sourceOrPattern ? sourceOrPattern : { argumentPattern: sourceOrPattern };
 	const rule = compileStoredBashRule(entry, scope, list);
 	const file = await loadWritableConfig(ctx, scope);
 	file.config.bash ??= { allow: [], deny: [] };
@@ -441,20 +452,25 @@ export async function updateBashAllowRule(
 	}
 }
 
-export async function addPersistentWriteDirectory(ctx: any, scope: PersistentBashRuleScope, directory: string) {
+export async function addPersistentWritePathRule(ctx: any, scope: PersistentBashRuleScope, rule: StoredWritePathRule): Promise<void> {
+	const { kind, pattern } = compileWritePathRule(rule, scope);
 	const file = await loadWritableConfig(ctx, scope);
-	file.config.write ??= { allowDirectories: [] };
-	file.config.write.allowDirectories ??= [];
-	file.config.write.allowDirectories.push({ path: directory });
+	file.config.write ??= {};
+	if (file.config.write.allowPaths !== undefined && !Array.isArray(file.config.write.allowPaths)) {
+		throw new Error("write allowPaths must be an array");
+	}
+	file.config.write.allowPaths ??= [];
+	file.config.write.allowPaths.push({ kind, pattern });
 	await saveConfigFile(file.path, file.config);
 }
 
-export type PersistentRuleKind = BashRuleList | "write" | "git-deny";
+export type PersistentRuleKind = BashRuleList | "write" | "write-path" | "git-deny";
 
 export async function removePersistentRule(ctx: any, expected: LoadedConfigFile, kind: PersistentRuleKind, visibleIndex: number) {
 	const { scope } = expected;
 	const file = await loadWritableConfig(ctx, scope);
 	const entriesOf = (config: PermissionConfig) => kind === "write" ? config.write?.allowDirectories
+		: kind === "write-path" ? config.write?.allowPaths
 		: kind === "git-deny" ? config.git?.denyTargets : config.bash?.[kind];
 	const entries = entriesOf(file.config);
 	const changed = () => new Error(`The ${scope} rules changed while the browser was open`);
@@ -462,6 +478,7 @@ export async function removePersistentRule(ctx: any, expected: LoadedConfigFile,
 	if (!Array.isArray(entries)) throw changed();
 
 	const visibleEntries = kind === "write" ? expected.writeAllowDirectories
+		: kind === "write-path" ? expected.writeAllowPaths
 		: kind === "git-deny" ? expected.gitDenyTargets : kind === "allow" ? expected.allowRules : expected.denyRules;
 	const selected = visibleEntries?.[visibleIndex];
 	if (selected === undefined) throw changed();
@@ -469,9 +486,12 @@ export async function removePersistentRule(ctx: any, expected: LoadedConfigFile,
 	let index = -1;
 	let currentVisibleIndex = -1;
 	for (const [i, entry] of entries.entries()) {
-		let compiled: BashRule | WriteDirectoryRule | GitTarget | undefined;
+		let compiled: BashRule | WriteDirectoryRule | WritePathRule | GitTarget | undefined;
 		if (kind === "write") compiled = (await compileStoredWriteDirectories([entry as StoredWriteDirectoryRule], scope, expected.path)).rules[0];
-		else if (kind === "git-deny") compiled = compileStoredGitDenyTargets([entry], expected.path).targets[0];
+		else if (kind === "write-path") {
+			try { compiled = compileWritePathRule(entry, scope); }
+			catch { continue; }
+		} else if (kind === "git-deny") compiled = compileStoredGitDenyTargets([entry], expected.path).targets[0];
 		else {
 			try { compiled = compileStoredBashRule(entry, scope, kind); }
 			catch { continue; }

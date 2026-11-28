@@ -168,6 +168,21 @@
       }
     },
     {
+      "id": "head.legacy-lines",
+      "description": "Print the first lines using a leading legacy count such as -25",
+      "bashCommand": {
+        "executable": ["head"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "leadingOptionPattern": "-[0-9]+",
+          "options": [],
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
       "id": "tail.read",
       "description": "Print the last lines or bytes without following the file",
       "bashCommand": {
@@ -192,14 +207,16 @@
     },
     {
       "id": "fd.search",
-      "description": "Search by pattern, optionally including hidden entries or limiting depth",
+      "description": "Search by pattern with optional path, type, hidden entry, and depth filters",
       "bashCommand": {
         "executable": ["fd", "fdfind"],
         "redirects": "read-or-discard",
         "arguments": {
           "options": [
             { "names": ["-H", "--hidden"], "takes": "none" },
-            { "names": ["-d", "--max-depth"], "takes": "unsigned-integer" }
+            { "names": ["-d", "--max-depth"], "takes": "unsigned-integer" },
+            { "names": ["-p", "--full-path"], "takes": "none" },
+            { "names": ["-t", "--type"], "takes": "token", "valuePattern": "f|file|d|dir|directory|l|symlink|s|socket|p|pipe|b|block-device|c|char-device|x|executable|e|empty" }
           ],
           "operands": {
             "type": "known-value",
@@ -1048,7 +1065,8 @@
           "shortClusters": true,
           "operands": {
             "type": "known-value",
-            "min": 0
+            "min": 0,
+            "absolutePathGlobs": true
           },
           "terminator": "--",
           "unknownOptions": "no-match"
@@ -1091,7 +1109,8 @@
           "shortClusters": true,
           "operands": {
             "type": "known-value",
-            "min": 0
+            "min": 0,
+            "absolutePathGlobs": true
           },
           "terminator": "--",
           "unknownOptions": "no-match"
@@ -1550,6 +1569,36 @@
           "unknownOptions": "no-match"
         },
         "gitExternalHelpers": "absent"
+      }
+    },
+    {
+      "id": "shell.assign-local",
+      "description": "Assign literal values or exit status to non-exported ordinary shell variables",
+      "bashAssignment": {
+        "nameNotExported": true,
+        "values": ["literal", "exit-status"],
+        "excludedNames": [
+          "PATH", "IFS", "HOME", "CDPATH", "SHELLOPTS", "BASHOPTS", "BASH_ENV", "ENV",
+          "PROMPT_COMMAND", "PS0", "PS1", "PS2", "PS3", "PS4", "histchars", "auto_resume",
+          "LANG", "LANGUAGE", "LC_ALL", "POSIXLY_CORRECT",
+          "BASH", "BASHPID", "BASH_COMPAT", "BASH_XTRACEFD", "BASH_LOADABLES_PATH",
+          "BASH_ARGV0", "BASH_CMDS", "BASH_ALIASES", "BASH_REMATCH", "BASH_SUBSHELL",
+          "BASH_EXECUTION_STRING", "BASH_COMMAND", "BASH_LINENO", "BASH_SOURCE",
+          "BASH_ARGC", "BASH_ARGV", "BASH_VERSINFO", "BASH_VERSION",
+          "CHILD_MAX", "COLUMNS", "LINES", "DIRSTACK", "EMACS", "FCEDIT", "FIGNORE",
+          "FUNCNAME", "FUNCNEST", "GLOBIGNORE", "GLOBSORT", "GROUPS",
+          "HISTCMD", "HISTCONTROL", "HISTFILE", "HISTFILESIZE", "HISTIGNORE", "HISTSIZE",
+          "HISTTIMEFORMAT", "HOSTFILE", "HOSTNAME", "HOSTTYPE", "IGNOREEOF", "INPUTRC",
+          "LINENO", "MACHTYPE", "MAIL", "MAILCHECK", "MAILPATH", "MAPFILE", "OLDPWD",
+          "OPTARG", "OPTERR", "OPTIND", "OSTYPE", "PIPESTATUS", "PPID", "PWD",
+          "RANDOM", "READLINE_ARGUMENT", "READLINE_LINE", "READLINE_MARK", "READLINE_POINT",
+          "REPLY", "SECONDS", "SRANDOM", "TIMEFORMAT", "TMOUT", "TMPDIR", "UID", "EUID",
+          "COMPREPLY", "COMP_CWORD", "COMP_KEY", "COMP_LINE", "COMP_POINT", "COMP_TYPE",
+          "COMP_WORDBREAKS", "COMP_WORDS", "COPROC", "EPOCHREALTIME", "EPOCHSECONDS", "_",
+          "EXECIGNORE", "SHLVL", "TERM", "TZ"
+        ],
+        "excludedNamePrefixes": ["BASH_", "COMP_", "DYLD_", "LC_", "LD_", "READLINE_"],
+        "envAbsent": ["BASH_ENV", "ENV", "SHELLOPTS"]
       }
     }
   ]

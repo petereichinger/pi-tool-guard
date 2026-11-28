@@ -3,7 +3,7 @@
 A small [pi](https://pi.dev) extension that adds a tool guard. **pi 0.84.4 or newer is required.**
 
 - Files inside the current working directory can be read, written, edited, and created without prompting.
-- `write` / `edit` outside the current working directory require confirmation unless they are under a scoped write-directory allow rule.
+- `write` / `edit` outside the current working directory require confirmation unless a scoped write-path or write-directory allow rule matches.
 - Agent bash tool calls are parsed with `tree-sitter-bash` and each individual command is labelled harmless or potentially harmful.
 - Bash allow/deny rules apply to each parsed sub-command, not to the full bash line as one string.
 - Harmless agent Bash commands are allowed automatically unless a deny rule matches. Git repositories and worktrees do not need separate approval. Explicit Git target denies still apply.
@@ -13,7 +13,7 @@ A small [pi](https://pi.dev) extension that adds a tool guard. **pi 0.84.4 or ne
 - User-entered `!` / `!!` bash commands are not intercepted by this extension.
 - `/yolo` temporarily toggles all tool-guard checks off. While enabled, the Working indicator shows a dancing Kirby animation beside `Vibing...`.
 - Agent Bash and PowerShell tool calls can be allowed or denied with regex rules at four levels: global config, repo config, directory config, and current session.
-- Write confirmations can allow the current operation once or add a scoped write-directory rule for the target file's folder or a custom path.
+- Write confirmations default to saving the exact resolved file path for the session. They can also create scoped glob or regex path rules, allow once, or deny.
 - Interactive mode has a keyboard-driven shell rule editor. RPC mode keeps pi's standard dialogs so RPC clients can answer permission requests.
 - Concurrent permission requests are handled one at a time and recheck current rules when their turn begins, so a rule saved for one agent can automatically satisfy another agent's queued request.
 - In terminals that support OSC 7501, such as [Herdr Desktop](https://herdr.dev), pi reports active guard dialogs and the custom shell rule editor as waiting for permission. Requires pi 1.6.1 or newer. No Herdr extension is required.
@@ -74,7 +74,7 @@ The extension registers exactly two commands: `/guard` and `/yolo`.
 - **Esc** returns from details or closes the browser.
 - In details, **Enter** asks for confirmation to remove a user rule or disable/restore a System rule globally.
 
-The browser does not create rules, clear scopes, or perform bulk actions. Save allow rules from normal approval dialogs, or edit persistent config files to add allows and denies manually.
+The browser shows write-path rules alongside other rules and can remove them individually. It does not create rules, clear scopes, or perform bulk actions. Save allow rules from normal approval dialogs, or edit persistent config files to add allows and denies manually.
 
 Rules match each parsed Bash sub-command, not the whole compound line. For PowerShell, rules match the complete script passed to the tool. Operators such as `&&`, `||`, and `|` are only display context in the Bash dialog; exact and regex rules match the underlying Bash sub-command text itself. Session rules are stored in the current pi session log, so they survive `/reload` and quitting/resuming that session, but they do not become project-wide or global defaults.
 
@@ -120,7 +120,7 @@ Tool Guard ignores Git target allows saved by older versions. It removes `git.al
 
 ### Persistent session, directory, repo, and global rules
 
-Session shell command rules (stored under the compatible `bash` key) and session write-directory allows are saved as custom entries in the current pi session file. Directory-scoped rules are saved in `.pi/tool-guard.json` under the current pi working directory. Repo-scoped rules are saved in the Git common dir as `pi-tool-guard.json`, which means they are shared by all worktrees of the same repository. In the main worktree that is usually `.git/pi-tool-guard.json`. Global rules are saved in `~/.pi/agent/extensions/tool-guard.json`, or under the directory pointed to by `PI_CODING_AGENT_DIR` when that environment variable is set. Repository and directory configs are loaded only when pi considers the project trusted. For compatibility, older `simple-permissions` config/session entries are still read.
+Session shell command rules (stored under the compatible `bash` key), write-path allows, and write-directory allows are saved as custom entries in the current pi session file. Directory-scoped rules are saved in `.pi/tool-guard.json` under the current pi working directory. Repo-scoped rules are saved in the Git common dir as `pi-tool-guard.json`, which means they are shared by all worktrees of the same repository. In the main worktree that is usually `.git/pi-tool-guard.json`. Global rules are saved in `~/.pi/agent/extensions/tool-guard.json`, or under the directory pointed to by `PI_CODING_AGENT_DIR` when that environment variable is set. Repository and directory configs are loaded only when pi considers the project trusted. For compatibility, older `simple-permissions` config/session entries are still read.
 
 Save allow rules at the required scope in an approval dialog, or edit the config file for that scope. Use `/guard` to review rules and remove individual user rules.
 
@@ -130,7 +130,7 @@ The shell confirmation dialog can also save allow rules for each dangerous Bash 
 
 ## Persistent config format
 
-Persistent config files use the same JSON shape. Shell command rules remain under the `bash` key. Full-command rules can be plain regex strings or objects with a `source` regex and optional `description`; exact-command rules store anchored escaped regexes. The Bash argument editor saves structured `argumentPattern` objects in the allow list. Existing regex rules, including argument rules saved by older versions as regex, continue to work. Write-directory rules can be plain path strings or objects with a `path` and optional `description`.
+Persistent config files use the same JSON shape. Shell command rules remain under the `bash` key. Full-command rules can be plain regex strings or objects with a `source` regex and optional `description`; exact-command rules store anchored escaped regexes. The Bash argument editor saves structured `argumentPattern` objects in the allow list. Existing regex rules, including argument rules saved by older versions as regex, continue to work. Write-path rules use `write.allowPaths`, an array of objects with `kind` (`exact`, `glob`, or `regex`) and `pattern`. Exact and glob rules match the full resolved file path; regex rules also match the full path. Existing `write.allowDirectories` rules remain supported as plain path strings or objects with a `path` and optional `description`.
 
 ```json
 {
@@ -153,6 +153,11 @@ Persistent config files use the same JSON shape. Shell command rules remain unde
     ]
   },
   "write": {
+    "allowPaths": [
+      { "kind": "exact", "pattern": "/tmp/report.md" },
+      { "kind": "glob", "pattern": "/tmp/reports/**/*.md" },
+      { "kind": "regex", "pattern": "^/tmp/report-[0-9]+\\.md$" }
+    ],
     "allowDirectories": [
       { "path": "/tmp/my-agent-output", "description": "Scratch output" }
     ]
@@ -160,19 +165,22 @@ Persistent config files use the same JSON shape. Shell command rules remain unde
 }
 ```
 
-`bash.system` is honored only in the global config. Set `enabled` to `false` to disable all System rules, or list individual rule IDs in `disabled`. Remove an ID to restore that rule; set `enabled` to `true` and empty `disabled` to restore all System rules. The browser changes these global overrides only after confirmation. Other fields in the example can be used in directory, repo, or global configs. Add or edit `bash.allow`, `bash.deny`, `git.denyTargets`, and `write.allowDirectories` manually as needed.
+`bash.system` is honored only in the global config. Set `enabled` to `false` to disable all System rules, or list individual rule IDs in `disabled`. Remove an ID to restore that rule; set `enabled` to `true` and empty `disabled` to restore all System rules. The browser changes these global overrides only after confirmation. Other fields in the example can be used in directory, repo, or global configs. Add or edit `bash.allow`, `bash.deny`, `git.denyTargets`, `write.allowPaths`, and `write.allowDirectories` manually as needed.
 
 Shell command deny rules win over allow rules. For allows, more-specific scopes are checked before broader scopes: session, directory, repo, global, then System. Matching happens per parsed Bash sub-command or complete PowerShell script. Write-directory allows apply to writes at or under the configured path.
 
 ## Write confirmation dialog
 
-When a write/edit outside the current working directory is requested, the dialog uses a two-stage flow:
+When a write/edit outside the current working directory needs confirmation, the dialog offers these actions in order:
 
-- Stage 1: `Allow once`, `Deny`, or `Add rule`
-- `Add rule` switches into rule-saving mode
-- In that mode you choose scope (`session`, `directory`, `repo`, or `global`) and folder-vs-custom path, then save
-- `Folder of this file` allows the target file's containing folder
-- `Custom path` prompts for a path and only saves it if it contains the requested target
+- `Allow for session` is first and selected by default. It saves an `exact` rule for the resolved file path in the current session, not for the containing folder.
+- `Create allow rule` opens the path-rule editor.
+- `Allow once` approves the operation without saving a rule.
+- `Deny` blocks the operation.
+
+In the editor, use **Tab/Shift+Tab** to change the scope strip (`session`, `directory`, `repo`, or `global`). Use **Left/Right** on the **Glob/Regex** row to select the rule kind. Both match the full resolved file path, case-sensitively, with `/` separators. Glob supports `*` within a path segment, `**` across directories, and `?` for one character within a segment. Use `\` to escape a glob character. Saved rules use `write.allowPaths`; `/guard` shows them and can remove them like other user rules.
+
+Existing folder rules under `write.allowDirectories` are unchanged: they allow writes at or under the configured directory. Write-path rules apply only to `write` and `edit`; they do not change shell redirect policy.
 
 ## Shell risk analysis and confirmation dialog
 
@@ -182,11 +190,13 @@ In strict mode, Bash commands require a matching allow rule or approval. The shi
 
 ### System Bash rules
 
-`fd` and `fdfind` use the System rule `fd.search` instead of a built-in approval. It accepts known operands, optional standalone `-H`/`--hidden` and `-d`/`--max-depth` with a separate unsigned integer, and an optional `--` terminator. Both `fd -H -d 3 . ~/docs` and `fd -d 3 . ~/docs` match. Unknown options, short flag clusters, attached values, write or unresolved redirects, and unsupported shell contexts do not match. These forms require normal approval, unless another rule allows them. Explicit denies still win.
+The configurable System rule `shell.assign-local` allows ordinary standalone variable assignments whose values are literals or the previous exit status, such as `result=ready` or `result=$?`. It does not run code to evaluate values. It does not match assignments to inherited exported environment variables or Bash control variables, redirects, inline assignments attached to a command, or assignments in unknown shell state. Command substitutions and other code-running value forms still require normal approval unless another rule allows them. Explicit denies still win. Disable this rule through `/guard system` or by adding `shell.assign-local` to the global `bash.system.disabled` list; restore it by removing that ID.
 
-`pwd` (with no option or one of `-L` and `-P`), `true`, and `false` use individual System rules that accept no operands. `ls`, `wc`, `cat`, `head`, and `tail` use System rules for common read-only forms, including declared short flag clusters such as `ls -lah` and unsigned counts such as `head -n 20`, `head -n20`, or `tail --lines=20`. `tail` follow mode, signed or suffixed counts, and legacy forms such as `head -20` still prompt. A short cluster cannot include a flag that takes a value.
+`fd` and `fdfind` use the System rule `fd.search` instead of a built-in approval. It accepts known operands, optional standalone `-H`/`--hidden`, `-p`/`--full-path`, and `-d`/`--max-depth` with a separate unsigned integer, plus `-t`/`--type` with a separate value from `f`/`file`, `d`/`dir`/`directory`, `l`/`symlink`, `x`/`executable`, `e`/`empty`, `s`/`socket`, `p`/`pipe`, `b`/`block-device`, or `c`/`char-device`. An optional `--` terminator is supported. For example, `fd -H -d 3 . ~/docs`, `fd -p -t f . /tmp`, and `fd -d 3 . ~/docs` match. Unknown options, short flag clusters, attached values, write or unresolved redirects, and unsupported shell contexts do not match. These forms require normal approval, unless another rule allows them. Explicit denies still win.
 
-The policy file also defines bounded forms of shell builtins, file comparisons, search and text tools, and system queries. Examples: `cut -d : -f1-3 input`, `sort -nu input | uniq -c`, `find . -maxdepth 2 -type f -print`, `sed -n '1,20p' input`, and `awk '{ print $1 }' input`. A second `uniq` operand is an output file and does not match. Interactive `less` and `more`, arbitrary `awk`/`sed` programs, `find` exec actions, and shell- or file-writing options still require approval. If `RIPGREP_CONFIG_PATH` is set, the shipped `rg` rule requires an explicit leading `--no-config`.
+`pwd` (with no option or one of `-L` and `-P`), `true`, and `false` use individual System rules that accept no operands. `ls`, `wc`, `cat`, `head`, and `tail` use System rules for common read-only forms, including declared short flag clusters such as `ls -lah` and unsigned counts such as `head -n 20`, `head -n20`, or `tail --lines=20`. `tail` follow mode, signed or suffixed counts, and legacy forms such as `tail -20` still prompt. `head` also accepts a standalone legacy leading unsigned count such as `head -25 README.md` through `head.legacy-lines`; this form takes no additional options. `--` remains supported. A short cluster cannot include a flag that takes a value.
+
+The policy file also defines bounded forms of shell builtins, file comparisons, search and text tools, and system queries. Examples: `cut -d : -f1-3 input`, `sort -nu input | uniq -c`, `find . -maxdepth 2 -type f -print`, `sed -n '1,20p' input`, and `awk '{ print $1 }' input`. A second `uniq` operand is an output file and does not match. Interactive `less` and `more`, arbitrary `awk`/`sed` programs, `find` exec actions, and shell- or file-writing options still require approval. The shipped `rg` rules also accept simple unquoted absolute path globs containing only `*` or `?` (not `**` or bracket expressions), after at least one known operand. Relative globs, shell substitutions, and globs used as option values do not match. These globs use the same guards as other `rg` forms. If `RIPGREP_CONFIG_PATH` is set, the shipped `rg` rule requires an explicit leading `--no-config`.
 
 `cd` matches only when its destination resolves inside the current working directory. `command -v` and `command -V` match lookups, not execution. Read-only Git rules require a resolved repository, a supported subcommand and option layout, and no detected external helper configuration. Git target denies still apply even when no System rule matches.
 
@@ -194,7 +204,7 @@ System rules match each stage of a simple pipeline independently, for example `h
 
 Use `/guard system` to inspect shipped rules and their status. Open a rule's details to view its JSON; press **Enter** there to request confirmation to disable or restore it globally. To customize a shipped rule, copy its JSON into `bash.allow` in a user config. System rules themselves remain read-only. Removing user rules does not restore disabled System rules.
 
-When a potentially harmful agent Bash or PowerShell tool call is requested, interactive and RPC modes begin with the same approval prompt. PowerShell scripts are currently evaluated as one conservative, potentially harmful command; no PowerShell syntax is assumed harmless. The prompt shows each analyzed command part, including any parser error. Each rule-saving request repeats the current sub-command so it remains visible as one dialog replaces the next. Rule saving happens per dangerous parsed sub-command: if some dangerous parts are already allowed by rules, only the remaining dangerous parts are prompted for. For each prompted sub-command, the dialog offers:
+When a potentially harmful agent Bash or PowerShell tool call is requested, interactive and RPC modes begin with the same approval prompt. PowerShell scripts are currently evaluated as one conservative, potentially harmful command; no PowerShell syntax is assumed harmless. The prompt shows analyzed commands and standalone assignments in source order, including any parser error. It shows only separators present in the source (`;`, newlines, `&&`, `||`, or `|`), without adding synthetic separators. Each rule-saving request repeats the current sub-command so it remains visible as one dialog replaces the next. Rule saving happens per dangerous parsed sub-command: if some dangerous parts are already allowed by rules, only the remaining dangerous parts are prompted for. For each prompted sub-command, the dialog offers:
 
 - `Allow for this session` is first. It saves an exact rule for the highlighted command without extra dialogs.
 - `Save allow rule…` opens the rule editor for the highlighted command.

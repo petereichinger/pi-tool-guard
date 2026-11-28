@@ -1,13 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { compileStoredBashRule } from "./rule-utils.ts";
-import { compileCliRule, type CliRuleSpec } from "./bash-cli-rule.ts";
+import { compileBashDeclarativeRule, type BashDeclarativeRuleSpec } from "./bash-cli-rule.ts";
 import type { BashRule, PermissionConfig } from "./types.ts";
 
 export const systemPolicyUrl = new URL("./system-policy.json", import.meta.url);
 
 type SystemOverrides = NonNullable<NonNullable<PermissionConfig["bash"]>["system"]>;
 export type LoadedSystemPolicy = {
-	entries: CliRuleSpec[];
+	entries: BashDeclarativeRuleSpec[];
 	rules: BashRule[];
 	errors: string[];
 };
@@ -36,7 +36,7 @@ export function validateGlobalSystemConfig(value: unknown): void {
 	if (object(value.bash) && "system" in value.bash) validateSystemOverrides(value.bash.system);
 }
 
-export async function readSystemPolicy(url = systemPolicyUrl): Promise<CliRuleSpec[]> {
+export async function readSystemPolicy(url = systemPolicyUrl): Promise<BashDeclarativeRuleSpec[]> {
 	const policy: unknown = JSON.parse(await readFile(url, "utf8"));
 	if (!object(policy) || policy.version !== 1 || !Array.isArray(policy.rules)
 		|| Object.keys(policy).some((key) => key !== "version" && key !== "rules")) {
@@ -44,7 +44,7 @@ export async function readSystemPolicy(url = systemPolicyUrl): Promise<CliRuleSp
 	}
 	const ids = new Set<string>();
 	return policy.rules.map((entry: unknown) => {
-		const rule = compileCliRule(entry);
+		const rule = compileBashDeclarativeRule(entry);
 		if (rule.id === "all" || ids.has(rule.id)) throw new Error(`Invalid or duplicate bundled rule ID: ${rule.id}`);
 		ids.add(rule.id);
 		return rule;
@@ -52,7 +52,7 @@ export async function readSystemPolicy(url = systemPolicyUrl): Promise<CliRuleSp
 }
 
 export async function loadSystemPolicy(config: PermissionConfig, configErrors: readonly string[] = []): Promise<LoadedSystemPolicy> {
-	let entries: CliRuleSpec[] = [];
+	let entries: BashDeclarativeRuleSpec[] = [];
 	try {
 		entries = await readSystemPolicy();
 		const rules = entries.map((entry) => compileStoredBashRule(entry, "system", "allow"));

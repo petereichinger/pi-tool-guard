@@ -75,7 +75,7 @@ test("CLI facts classify redirects conservatively", async () => {
 test("CLI facts do not guess unknown contexts or compound wrapper semantics", async (t) => {
 	const { cwd } = await fixture(t);
 	for (const command of [
-		"fd *.txt", 'fd "$TARGET"', "MODE=value fd .", "export HOME=/tmp; fd .", "value=literal; fd .",
+		"fd *.txt", 'fd "$TARGET"', "MODE=value fd .", "export HOME=/tmp; fd .", "value=$(pwd); fd .",
 		"{ fd .; }", "(fd .)", "fd . | (cat)", "! fd .", "if true; then fd .; fi", "for x in a; do fd .; done",
 		"fd . > $TARGET", "fd . <<< text", "fd . <<EOF\ntext\nEOF", "fd . >", "fd . <> file", "fd $(pwd)",
 		"ssh host 'fd .'",

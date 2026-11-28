@@ -120,7 +120,7 @@ test("listing and file readers use narrow System rules in normal mode", async ()
 		["ls.list", ["ls", "ls -lah -- ~/docs -name", "ls --all -tr .", "ls . >/dev/null"], ["ls --unknown", "ls -laZ .", "ls -a --all ."]],
 		["wc.count", ["wc -lw README.md", "wc --bytes -- -name", "wc -l < README.md"], ["wc --files0-from=list", "wc -lx README.md"]],
 		["cat.read", ["cat 'notes and files.txt'", "cat -nsv -- -name", "cat --show-ends README.md"], ["cat --unknown README.md", "cat -nZ README.md"]],
-		["head.read", ["head -n 4 README.md", "head -n4 README.md", "head --bytes=12 README.md", "head -qv README.md"], ["head -n -4 README.md", "head -n", "head -12 README.md", "head -qn4 README.md"]],
+		["head.read", ["head -n 4 README.md", "head -n4 README.md", "head --bytes=12 README.md", "head -qv README.md"], ["head -n -4 README.md", "head -n", "head -qn4 README.md"]],
 		["tail.read", ["tail -c 12 README.md", "tail -c12 README.md", "tail --lines=4 README.md", "tail -n 5 -- -name"], ["tail -f README.md", "tail -F README.md", "tail --follow=name README.md", "tail -n +4 README.md", "tail --lines=4k README.md"]],
 	] as const;
 	const config = await loadConfigs(ctx);
@@ -183,7 +183,7 @@ test("migrated utilities match supported queries and prompt for unsafe or unsupp
 		"command echo hello", "cd ..", "date -s tomorrow", "less input", "more input", "sort -o result input", "uniq input result",
 		"diff --unrecognized a b", "rg --pre tool needle input", "find . -delete", "find . -exec echo '{}' ';'",
 		"sed -i 's/a/b/' input", "sed 'w output' input", "awk -f script input", "awk '{ print $1 }' key=value input",
-		"printf -v name sample", "printf %n count", "echo ok > file", "test -v NAME", "NAME=sample",
+		"printf -v name sample", "printf %n count", "echo ok > file", "test -v NAME", "PATH=sample",
 	];
 	for (const source of rejected) assert.equal((await check(source, config))?.block, true, source);
 });
@@ -216,6 +216,139 @@ test("rg configured through the environment needs explicit --no-config or approv
 	} finally {
 		if (previous === undefined) delete process.env.RIPGREP_CONFIG_PATH;
 		else process.env.RIPGREP_CONFIG_PATH = previous;
+	}
+});
+
+test("fd type and full-path aliases compose with legacy head pipelines", async () => {
+	const config = await loadConfigs(ctx);
+	for (const source of [
+		"fd -t f", "fd --type f", "fd -p pattern", "fd --full-path pattern",
+		"fdfind --type f --full-path pattern /absolute",
+		"fd -t f 'pattern' /absolute -p | head -25",
+		"fd --type f 'pattern' /absolute --full-path | head -25",
+	]) assert.equal(await check(source, config), undefined, source);
+	for (const source of [
+		"fd -t", "fd -t -- pattern", "fd -p --unknown pattern", "fd -t f pattern /absolute -p > output",
+		"fd -t f pattern /absolute -p | head -25 > output",
+	]) assert.equal((await check(source, config))?.block, true, source);
+});
+
+test("legacy head line counts require a strict first option and preserve safety checks", async () => {
+	const config = await loadConfigs(ctx);
+	assert.ok(config.allowRules.some((rule) => rule.scope === "system" && rule.cliRule.id === "head.legacy-lines"));
+	for (const source of ["head -25", "head -25 README.md", "head -12 README.md", "head -25 < README.md", "head -25 README.md | wc -l"]) {
+		assert.equal(await check(source, config), undefined, source);
+	}
+	for (const source of [
+		"head -25c README.md", "head -25q README.md", "head -25k README.md",
+		"head -q -25 README.md", "head README.md -25", "head -25 -12 README.md",
+		"head -25 --unknown README.md", "head -25 > output", "head -25 README.md >> output",
+	]) assert.equal((await check(source, config))?.block, true, source);
+});
+
+test("rg allows only simple absolute path globs after a known search pattern", async () => {
+	const previous = process.env.RIPGREP_CONFIG_PATH;
+	try {
+		delete process.env.RIPGREP_CONFIG_PATH;
+		const config = await loadConfigs(ctx);
+		for (const source of [
+			"rg -n 'pattern' /absolute/*/extensions.md",
+			"rg -n 'pattern' /absolute/?/extensions.md",
+			"rg -n 'pattern' /absolute/*/extensions.md | head -25",
+			"rg -n 'pattern' /absolute/*/extensions.md 2>/dev/null",
+		]) assert.equal(await check(source, config), undefined, source);
+		for (const source of [
+			"rg -n 'pattern' relative/*/extensions.md",
+			"rg -n 'pattern' ./absolute/*/extensions.md",
+			"rg -n 'pattern' /absolute/[ab]/extensions.md",
+			"rg -n 'pattern' /absolute/**/extensions.md",
+			"rg -n /absolute/*/extensions.md 'pattern'",
+			"rg -n /absolute/*/extensions.md",
+			"rg -e /absolute/*/extensions.md input",
+			"rg -g /absolute/*/extensions.md 'pattern'",
+			"rg -n 'pattern' /absolute/*/extensions.md > output",
+			"rg -n 'pattern' /absolute/*/extensions.md | head -25 > output",
+			"rg -n 'pattern' /absolute/$(pwd)/*/extensions.md",
+			"rg -n 'pattern' /absolute/`pwd`/*/extensions.md",
+			"rg -n 'pattern' /absolute/$UNKNOWN/*/extensions.md",
+			"rg -n 'pattern' /absolute/{a,b}/*/extensions.md",
+			"rg -n 'pattern' /absolute/*/extensions.md; if true; then",
+			"if true; then rg -n 'pattern' /absolute/*/extensions.md; fi",
+			"rg -n 'pattern' /absolute/*/extensions.md | (head -25)",
+		]) assert.equal((await check(source, config))?.block, true, source);
+		process.env.RIPGREP_CONFIG_PATH = join(root, "rg-options");
+		assert.equal((await check("rg -n 'pattern' /absolute/*/extensions.md", config))?.block, true);
+		assert.equal(await check("rg --no-config -n 'pattern' /absolute/*/extensions.md", config), undefined);
+	} finally {
+		if (previous === undefined) delete process.env.RIPGREP_CONFIG_PATH;
+		else process.env.RIPGREP_CONFIG_PATH = previous;
+	}
+});
+
+test("absolute globs remain nonmatching outside opted-in rg rules", async () => {
+	const config = await loadConfigs(ctx);
+	for (const source of [
+		"fd pattern /absolute/*/extensions.md", "ls /absolute/*/extensions.md",
+		"cat /absolute/*/extensions.md", "head -25 /absolute/*/extensions.md",
+		"grep pattern /absolute/*/extensions.md", "git grep pattern /absolute/*/extensions.md",
+	]) assert.equal((await check(source, config))?.block, true, source);
+});
+
+test("CLI operand glob opt-in survives compilation without satisfying operand counts", async () => {
+	const entry = {
+		id: "fixture.globs",
+		bashCommand: {
+			executable: ["fixture-globs"], redirects: "read-or-discard",
+			arguments: {
+				options: [{ names: ["-e"], takes: "token" }],
+				operands: { type: "known-value", min: 2, absolutePathGlobs: true },
+				terminator: "--", unknownOptions: "no-match",
+			},
+		},
+	};
+	const rule = compileStoredBashRule(entry, "session", "allow");
+	assert.deepEqual(rule.cliRule, entry);
+	const config = await loadConfigs(ctx);
+	assert.equal(await check("fixture-globs pattern input /absolute/*/extensions.md", config, [rule]), undefined);
+	for (const source of [
+		"fixture-globs pattern /absolute/*/extensions.md",
+		"fixture-globs /absolute/*/extensions.md pattern input",
+		"fixture-globs pattern input relative/*/extensions.md",
+		"fixture-globs -e /absolute/*/extensions.md pattern input",
+	]) assert.equal((await check(source, config, [rule]))?.block, true, source);
+	for (const override of [{ absolutePathGlobs: false }, { absolutePathGlobs: "true" }, { absolutePathGlobs: 1 },
+		{ absolutePathGlobs: null }, { max: 2 }, { valuePattern: "input" }]) {
+		assert.throws(() => compileStoredBashRule({ ...entry, bashCommand: { ...entry.bashCommand, arguments: {
+			...entry.bashCommand.arguments, operands: { ...entry.bashCommand.arguments.operands, ...override },
+		} } }, "session", "allow"), /Invalid Bash CLI rule/);
+	}
+});
+
+test("CLI leading option pattern survives compilation and matches only the first token", async () => {
+	const entry = {
+		id: "fixture.legacy-lines",
+		bashCommand: {
+			executable: ["fixture-head"], redirects: "read-or-discard",
+			arguments: {
+				leadingOptionPattern: "-[0-9]+", options: [],
+				operands: { type: "known-value", min: 0 }, terminator: "--", unknownOptions: "no-match",
+			},
+		},
+	};
+	const rule = compileStoredBashRule(entry, "session", "allow");
+	assert.deepEqual(rule.cliRule, entry);
+	const config = await loadConfigs(ctx);
+	for (const source of ["fixture-head -25", "fixture-head -25 input"]) {
+		assert.equal(await check(source, config, [rule]), undefined, source);
+	}
+	for (const source of [
+		"fixture-head", "fixture-head input -25", "fixture-head -q -25", "fixture-head -25c",
+		"fixture-head -25 -12", "fixture-head -25 --unknown", "fixture-head -25 > output",
+	]) assert.equal((await check(source, config, [rule]))?.block, true, source);
+	for (const value of [true, 25, null, "["]) {
+		assert.throws(() => compileStoredBashRule({ ...entry, bashCommand: { ...entry.bashCommand, arguments: {
+			...entry.bashCommand.arguments, leadingOptionPattern: value,
+		} } }, "session", "allow"), /Invalid Bash CLI rule/);
 	}
 });
 

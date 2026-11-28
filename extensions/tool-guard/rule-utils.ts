@@ -1,7 +1,7 @@
 import { compileBashArgumentPattern, formatBashArgumentPattern, matchesBashArgumentPattern } from "./bash-argument-rules.ts";
 import type { BashArgumentCommand } from "./bash-argument-rules.ts";
 import { compileGhGraphqlPattern, matchesGhGraphqlPattern } from "./gh-graphql-rule.ts";
-import { compileCliRule, matchesCliRule, type CliCommandFacts } from "./bash-cli-rule.ts";
+import { compileBashDeclarativeRule, matchesBashAssignmentRule, matchesCliRule, type BashAssignmentFacts, type CliCommandFacts } from "./bash-cli-rule.ts";
 import { escapeRegExp } from "./regex.ts";
 import type { BashCommandRisk, BashRegexRule, BashRule, BashRuleList, BashRuleScope, StoredBashRule } from "./types.ts";
 
@@ -33,9 +33,9 @@ export function compileStoredBashRule(entry: unknown, scope: BashRuleScope | "sy
 		? entry as Record<string, unknown> : undefined;
 	const description = typeof object?.description === "string" ? object.description : undefined;
 	let rule: BashRule;
-	if (object && "bashCommand" in object) {
+	if (object && ("bashCommand" in object || "bashAssignment" in object)) {
 		if (list !== "allow") throw new Error("Structured Bash command rules are only supported in allow lists");
-		rule = { cliRule: compileCliRule(object), description, scope, list };
+		rule = { cliRule: compileBashDeclarativeRule(object), description, scope, list };
 	} else if (scope === "system") {
 		throw new Error("System rules must use a declarative Bash command matcher");
 	} else if (object && "argumentPattern" in object) {
@@ -86,9 +86,11 @@ export function storedBashRule(rule: BashRule): StoredBashRule {
 		: { source: rule.source, ...description };
 }
 
-export function matchingBashRule(command: string, rules: BashRule[], argumentCommand?: BashArgumentCommand, facts?: CliCommandFacts): BashRule | undefined {
+export function matchingBashRule(command: string, rules: BashRule[], argumentCommand?: BashArgumentCommand, facts?: CliCommandFacts, assignmentFacts?: BashAssignmentFacts): BashRule | undefined {
 	return rules.find((rule) => {
-		if (rule.cliRule) return facts !== undefined && matchesCliRule(rule.cliRule, facts);
+		if (rule.cliRule) return "bashAssignment" in rule.cliRule
+			? assignmentFacts !== undefined && matchesBashAssignmentRule(rule.cliRule, assignmentFacts)
+			: facts !== undefined && matchesCliRule(rule.cliRule, facts);
 		if (rule.argumentPattern !== undefined) {
 			if (rule.list !== "allow" || argumentCommand === undefined) return false;
 			return "graphqlPattern" in rule.argumentPattern ? matchesGhGraphqlPattern(rule.argumentPattern.graphqlPattern, argumentCommand)
@@ -100,7 +102,7 @@ export function matchingBashRule(command: string, rules: BashRule[], argumentCom
 }
 
 export function formatBashRule(rule: BashRule): string {
-	if (rule.cliRule) return `${rule.cliRule.id}: ${rule.cliRule.description ?? rule.cliRule.bashCommand.executable.join(", ")}`;
+	if (rule.cliRule) return `${rule.cliRule.id}: ${rule.cliRule.description ?? ("bashCommand" in rule.cliRule ? rule.cliRule.bashCommand.executable.join(", ") : "local assignments")}`;
 	if (!rule.argumentPattern) return `/${rule.source}/`;
 	if ("graphqlPattern" in rule.argumentPattern) {
 		const { host, owner, repo, number, query } = rule.argumentPattern.graphqlPattern;

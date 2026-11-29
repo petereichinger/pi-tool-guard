@@ -85,6 +85,7 @@ test("default System set preserves stable shipped rule IDs", async () => {
 		"file.inspect", "du.measure", "df.measure", "cut.select", "cmp.compare", "comm.compare", "sort.print", "uniq.print", "diff.compare",
 		"less.help", "less.version", "more.help", "more.version", "grep.search", "jq.filter", "rg.search", "rg.search-no-config", "ag.search",
 		"realpath.resolve", "readlink.inspect", "basename.print", "dirname.print", "tr.translate", "paste.merge", "nl.number",
+		"sha256sum.compute", "od.dump", "man.locate",
 		"find.paths", "find.print", "sed.select-lines", "awk.print", "git.status", "git.diff", "git.log", "git.show", "git.rev-parse",
 		"git.rev-list", "git.ls-files", "git.ls-tree", "git.grep", "git.blame", "git.branch-list", "git.tag-list", "git.remote-list", "shell.assign-local",
 	];

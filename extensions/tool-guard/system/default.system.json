@@ -1462,6 +1462,61 @@
       }
     },
     {
+      "id": "sha256sum.compute",
+      "description": "Compute SHA-256 digests without reading a checksum manifest",
+      "bashCommand": {
+        "executable": ["sha256sum"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "names": ["-b", "--binary"], "takes": "none" },
+            { "names": ["-t", "--text"], "takes": "none" },
+            { "names": ["--tag"], "takes": "none" },
+            { "names": ["-z", "--zero"], "takes": "none" }
+          ],
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "od.dump",
+      "description": "Dump input bytes with explicit offset, length, and format options",
+      "bashCommand": {
+        "executable": ["od"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "names": ["-A", "--address-radix"], "takes": "token", "attached": true, "valuePattern": "[doxn]" },
+            { "names": ["-j", "--skip-bytes"], "takes": "unsigned-integer", "attached": true },
+            { "names": ["-N", "--read-bytes"], "takes": "unsigned-integer", "attached": true },
+            { "names": ["-t", "--format"], "takes": "token", "attached": true, "valuePattern": "[ac]|[doux][1248]?" },
+            { "names": ["-v", "--output-duplicates"], "takes": "none" }
+          ],
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "man.locate",
+      "description": "Locate manual pages without rendering them or invoking a pager",
+      "bashCommand": {
+        "executable": ["man"],
+        "redirects": "read-or-discard",
+        "envAbsent": ["MANOPT"],
+        "arguments": {
+          "prefix": ["-w"],
+          "options": [],
+          "operands": { "type": "known-value", "min": 1, "max": 2, "valuePattern": "[A-Za-z0-9_][A-Za-z0-9_.+-]*" },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
       "id": "git.status",
       "description": "git status",
       "bashCommand": {

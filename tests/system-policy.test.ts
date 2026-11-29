@@ -289,6 +289,48 @@ test("path and text utilities allow narrow stdout forms", async () => {
 	assert.equal(await check("cat input | tr a b | nl", config), undefined);
 });
 
+test("command lookup forms do not approve command execution", async () => {
+	const config = await loadConfigs(ctx);
+	for (const source of ["command -v git od", "command -V -- man"]) {
+		assert.equal(await check(source, config), undefined, source);
+	}
+	for (const source of ["command git status", "command -p git status", "command -- git status", "command -v git > output"]) {
+		assert.equal((await check(source, config))?.block, true, source);
+	}
+});
+
+test("checksum and byte inspection do not approve manifests or write redirects", async () => {
+	const config = await loadConfigs(ctx);
+	for (const source of [
+		"sha256sum -b -- input -name", "sha256sum --zero a b", "sha256sum --tag input",
+		"cat input | sha256sum", "od -An -tx1 -N16 input", "od --skip-bytes=2 --format=c --read-bytes 8 input",
+	]) assert.equal(await check(source, config), undefined, source);
+	for (const source of [
+		"sha256sum -c manifest", "sha256sum --check manifest", "sha256sum -b input > output",
+		"od -N-1 input", "od -N1k input", "od -t", "od -tx3 input", "od -tx1 input > output",
+	]) assert.equal((await check(source, config))?.block, true, source);
+});
+
+test("man only locates named pages and requires MANOPT to be absent", async () => {
+	const config = await loadConfigs(ctx);
+	const previous = process.env.MANOPT;
+	try {
+		delete process.env.MANOPT;
+		for (const source of ["man -w git", "man -w 1 bash", "man -w -- git-log", "man -w 1 bash >/dev/null"]) {
+			assert.equal(await check(source, config), undefined, source);
+		}
+		for (const source of [
+			"man bash", "man -w", "man -w 1 bash git", "man -w ./bash.1", "man -w -P cat bash",
+			"man -w -- -P", "man -w bash > output", "MANOPT=-l man -w bash",
+		]) assert.equal((await check(source, config))?.block, true, source);
+		process.env.MANOPT = "-l";
+		assert.equal((await check("man -w bash", config))?.block, true);
+	} finally {
+		if (previous === undefined) delete process.env.MANOPT;
+		else process.env.MANOPT = previous;
+	}
+});
+
 test("disabling System leaves no automatic command approvals in strict mode", async () => {
 	await writeFile(globalPath, JSON.stringify({ bash: { system: { enabled: false } } }));
 	invalidateConfigCache();

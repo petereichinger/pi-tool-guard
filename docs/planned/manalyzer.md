@@ -8,9 +8,9 @@ The first pass added manual-verified forms for `ls`, `wc`, `head`, `tail`, `fd` 
 
 ## Open work
 
-- Review the remaining System executables, including shell builtins. Use the Bash manual for builtins rather than the similarly named external utilities.
+- Review the remaining System executables, including shell builtins. Use the Bash manual for builtins rather than the similarly named external utilities. The `command` review is complete: keep `-v` and `-V` for lookup, and do not approve `-p` on its own because it executes the named command.
 - Review `ps` selection syntax across implementations before adding formats or selectors. In procps, Unix `-u` requires a user list; BSD-style `u` selects an output format.
 - Continue the Git review per subcommand without changing target or helper checks. `status`, `diff`, `log`, `show`, and `ls-tree` now have additional documented forms. Defer syntax that requires optional attached values, such as `--porcelain=v2` and `--unified=0`, until the matcher can enforce it exactly.
 - For `find`, `sed`, `awk`, and `jq`, keep the expression or script grammar bounded; do not model structured arguments as unrestricted operands.
-- Review additional executable candidates separately. Path and text rules now cover `realpath`, `readlink`, `basename`, `dirname`, `tr`, `paste`, and `nl`. Candidates for a later pass include `sha256sum`, `cksum`, `od`, `man`, `tree`, and `xxd`.
+- Review additional executable candidates separately. Path and text rules now cover `realpath`, `readlink`, `basename`, `dirname`, `tr`, `paste`, and `nl`. Rules now also cover `sha256sum` digest computation, `od` byte dumps, and `man -w` named page lookup without `MANOPT`. Candidates for a later pass include `cksum`, `tree`, and `xxd`.
 - Check platform differences before adding short aliases with different meanings. Keep options that write files, run helpers, or follow indefinitely outside this review.

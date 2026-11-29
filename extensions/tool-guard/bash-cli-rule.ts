@@ -7,6 +7,7 @@ export type CliCommandFacts = {
 	executable: string;
 	argv: string[];
 	absolutePathGlobIndexes?: ReadonlySet<number>;
+	withoutBraceExpansion?: { argv: string[]; absolutePathGlobIndexes?: ReadonlySet<number> };
 	gitTargetResolved?: true;
 	gitExternalHelpersAbsent?: true;
 	cwdDestination?: "inside" | "outside";
@@ -202,6 +203,12 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 }
 
 export function matchesCliRule(rule: CliRuleSpec, facts: CliCommandFacts): boolean {
+	// Bash can disable brace expansion; the same rule must cover either argument vector.
+	return matchesCliInvocation(rule, facts) && (!facts.withoutBraceExpansion ||
+		matchesCliInvocation(rule, { ...facts, absolutePathGlobIndexes: undefined, ...facts.withoutBraceExpansion }));
+}
+
+function matchesCliInvocation(rule: CliRuleSpec, facts: CliCommandFacts): boolean {
 	if (!rule.bashCommand.executable.includes(facts.executable) ||
 		!["none", "read", "discard"].includes(facts.redirects) || !Array.isArray(facts.argv) ||
 		!Array.from(facts.argv).every((value) => typeof value === "string" && !value.includes("\0"))) return false;

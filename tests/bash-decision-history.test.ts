@@ -40,12 +40,12 @@ function start(t: { after(fn: () => void): void }) {
 		choices, previews, ctx, events,
 		get manager() { return manager; },
 		reopen() { manager = SessionManager.open(manager.getSessionFile()!); },
-		async call(id: string, command: string) {
-			manager.appendMessage({ role: "assistant", content: [{ type: "toolCall", id, name: "bash", arguments: { command } }],
+		async call(id: string, command: string, name = "bash") {
+			manager.appendMessage({ role: "assistant", content: [{ type: "toolCall", id, name, arguments: { command } }],
 				api: "openai-completions", provider: "openai", model: "test", stopReason: "toolUse", timestamp: Date.now(),
 				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 			});
-			return hooks.get("tool_call")!({ toolName: "bash", toolCallId: id, input: { command } }, ctx);
+			return hooks.get("tool_call")!({ toolName: name, toolCallId: id, input: { command } }, ctx);
 		},
 		async exportReport(args = "") {
 			const before = new Set(readdirSync(root));
@@ -92,6 +92,18 @@ test("a saved session rule remains distinct from the user blocking the rest of t
 		{ index: 1, decision: "allowed-rule", rule: { scope: "session", kind: "regex" } }, { index: 2, decision: "pending" },
 	]);
 	assert.doesNotMatch(JSON.stringify(records), /PRIVATE_/);
+});
+
+test("PowerShell calls are outside Tool Guard's policy and history", async (t) => {
+	const r = start(t);
+	r.ctx.hasUI = false;
+	assert.equal(await r.call("ps", "Get-Item PRIVATE_ARGUMENT", "powershell"), undefined);
+	assert.ok(!r.manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === BASH_HISTORY_ENTRY_TYPE));
+	let responded = false;
+	r.events.emit("tool-guard:authorize-shell:v1", {
+		ctx: r.ctx, shell: "powershell", command: "Get-Item PRIVATE_ARGUMENT", respond: () => { responded = true; },
+	});
+	assert.equal(responded, false);
 });
 
 test("delegated Bash calls have generated request IDs and no transcript summary", async (t) => {

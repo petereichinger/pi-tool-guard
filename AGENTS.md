@@ -9,7 +9,7 @@ Guidance for coding agents working in this repository.
 - `write` and `edit` tool calls are allowed inside the current pi working directory.
 - `write` and `edit` outside the current working directory require confirmation unless a scoped write-path or write-directory rule allows the path.
 - `bash` tool calls are parsed with `tree-sitter-bash` and evaluated per subcommand. User `!` / `!!` shell escapes are not gated.
-- Non-empty `powershell` tool calls use the same rule and confirmation flow, but rules match the complete script.
+- PowerShell tool calls are not gated by this extension.
 - In strict mode, the first matching allow rule wins in this order: session, trusted directory, trusted repo, global, System. System rules are shipped, read-only Bash rules for specific command forms. A command without a matching allow needs confirmation. A matching deny blocks the call.
 
 This is **not** a sandbox. It is a pi extension that runs with normal user permissions.
@@ -63,7 +63,7 @@ When modifying the extension, preserve these policy expectations unless explicit
 4. Keep Bash command facts separate from approval decisions. Use the shared matcher for shipped and user-authored declarative rules. With System disabled and no other allow rules, no Bash subcommand is approved automatically in strict mode.
 5. System rules do not allow file-writing redirects. A rule can explicitly allow a recognized discard to `/dev/null`. Do not treat an unresolved redirect as safe.
 6. Persist session rules as custom entries in the current pi session file and directory/repo/global rules in JSON config files. System rules are read-only; only global config can disable them. Removing user rules does not restore System rules.
-7. Deny rules override matching allow rules for Bash subcommands and complete PowerShell scripts. Bash command denies check both original and normalized Git command text, and Git target denies still apply.
+7. Deny rules override matching allow rules for Bash subcommands. Bash command denies check both original and normalized Git command text, and Git target denies still apply.
 8. Non-UI sessions block operations that require confirmation.
 9. Write confirmations default to `Allow for session`, which saves the exact resolved file path as a session rule. The remaining actions are `Create allow rule`, `Allow once`, and `Deny`, in that order. The path-rule editor uses Tab/Shift+Tab for scope strips and Left/Right on the Glob/Regex row. Glob supports `*`, `**`, and `?`; glob and regex match the full resolved path. Existing folder rules and shell redirect policy are unchanged.
 
@@ -85,6 +85,7 @@ Normal shell and write approval dialogs retain rule saving. Add manual allows an
 - Run `npm test` for the test suite. When changing System policy packaging, use `npm pack --dry-run` to check that `extensions/tool-guard/system-policy.json` is included.
 - Use `npm version` to create new versions; do not manually edit the version in `package.json` or `package-lock.json`.
 - Keep README behavior descriptions in sync with the implementation under `extensions/tool-guard/`.
+- When changing request routing, policy evaluation, approval flow, or persistence, review the Mermaid diagram and module descriptions in `docs/implemented/architecture-overview.md`. Update affected parts in the same change.
 - Keep the extension entry point in `extensions/tool-guard.ts` pointing at the main implementation under `extensions/tool-guard/main.ts`.
 - Prefer responsibility-based modules under `extensions/tool-guard/` instead of growing `extensions/tool-guard.ts` again.
 - When changing Bash parsing, preserve per-stage evaluation of simple pipelines and account for redirects on both commands and enclosing pipelines.

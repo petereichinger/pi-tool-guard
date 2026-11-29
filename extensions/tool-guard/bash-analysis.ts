@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { standaloneAssignments } from "./bash-assignment.ts";
+import { expandLiteralBraceArgument, MAX_BRACE_WORDS } from "./bash-brace-expansion.ts";
 import { analyzeGitInvocation } from "./git-analysis.ts";
 import { bashCommandContexts, type BashCommandContext } from "./bash-context.ts";
 import type { CliCommandFacts } from "./bash-cli-rule.ts";
@@ -48,6 +49,41 @@ function simpleAbsolutePathGlob(source: string): boolean {
 	return /^\/[A-Za-z0-9._@%+,:=/?*-]+(?![\s\S])/.test(source) && /[*?]/.test(source) && !source.includes("**");
 }
 
+type CliArguments = Pick<CliCommandFacts, "argv" | "absolutePathGlobIndexes" | "withoutBraceExpansion">;
+
+function cliArguments(node: any, executable: string, env: BashCommandContext["env"]): CliArguments | undefined {
+	const argv: string[] = [];
+	const literalArgv: string[] = [];
+	const globIndexes = new Set<number>();
+	const literalGlobIndexes = new Set<number>();
+	let remaining = MAX_BRACE_WORDS;
+	for (const { text } of commandArgumentNodes(node)) {
+		const known = staticShellWord(text, env);
+		if (known !== undefined || simpleAbsolutePathGlob(text)) {
+			if (known === undefined) {
+				globIndexes.add(argv.length);
+				literalGlobIndexes.add(literalArgv.length);
+			}
+			argv.push(known ?? text);
+			literalArgv.push(known ?? text);
+			continue;
+		}
+		if (["git", "cd", "ssh"].includes(executable)) return undefined;
+		const expanded = expandLiteralBraceArgument(text, remaining);
+		if (!expanded) return undefined;
+		remaining -= expanded.length;
+		argv.push(...expanded);
+		literalArgv.push(text);
+	}
+	return {
+		argv,
+		...(globIndexes.size ? { absolutePathGlobIndexes: globIndexes } : {}),
+		...(remaining < MAX_BRACE_WORDS ? { withoutBraceExpansion: {
+			argv: literalArgv, ...(literalGlobIndexes.size ? { absolutePathGlobIndexes: literalGlobIndexes } : {}),
+		} } : {}),
+	};
+}
+
 function cliCommandFacts(node: any, context?: BashCommandContext): CliCommandFacts | undefined {
 	if (!context || (node.type !== "command" && node.type !== "test_command") || node.hasError) return undefined;
 	const segment = getCommandSegmentNode(node);
@@ -61,14 +97,12 @@ function cliCommandFacts(node: any, context?: BashCommandContext): CliCommandFac
 	if ((node.namedChildren ?? []).some((child: any) => child.type === "variable_assignment")) return undefined;
 	const bracket = node.type === "test_command";
 	const executable = bracket ? "[" : getCommandName(node);
-	const absolutePathGlobIndexes = new Set<number>();
-	const argv = bracket ? bracketArguments(node, context.env) : commandArgumentNodes(node).map((argument, index) => {
-		const known = staticShellWord(argument.text, context.env);
-		if (known !== undefined || !simpleAbsolutePathGlob(argument.text)) return known;
-		absolutePathGlobIndexes.add(index);
-		return argument.text as string;
-	});
-	if (!executable || !argv || argv.some((value) => value === undefined)) return undefined;
+	if (!executable) return undefined;
+	const bracketArgv = bracket ? bracketArguments(node, context.env) : undefined;
+	const args = bracket
+		? bracketArgv?.every((value): value is string => value !== undefined) ? { argv: bracketArgv } : undefined
+		: cliArguments(node, executable, context.env);
+	if (!args) return undefined;
 	let redirects: CliCommandFacts["redirects"] = "none";
 	for (const redirect of segment.descendantsOfType("file_redirect")) {
 		const destination = redirect.childForFieldName("destination");
@@ -85,8 +119,7 @@ function cliCommandFacts(node: any, context?: BashCommandContext): CliCommandFac
 		} else redirects = "write";
 	}
 	if (segment.descendantsOfType(["heredoc_redirect", "herestring_redirect"]).length) redirects = "unknown";
-	return { executable, argv: argv as string[], redirects,
-		...(absolutePathGlobIndexes.size ? { absolutePathGlobIndexes } : {}),
+	return { executable, ...args, redirects,
 		envKeys: new Set(Object.keys(context.env).filter((key) => context.env[key] !== undefined)) };
 }
 
@@ -295,6 +328,9 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 		const context = contexts.get(node.startIndex);
 		let risk = riskForCommand(node, context?.env ?? {});
 		let facts = cliCommandFacts(node, context);
+		if (facts?.withoutBraceExpansion && risk.reason === "command arguments use unresolved shell expansion") {
+			risk.reason = "requires a Bash allow rule";
+		}
 		if (risk.name === "git") {
 			const details: { externalHelpersPossible?: true } = {};
 			const git = await analyzeGitInvocation(node, context?.cwd, context?.env, details);

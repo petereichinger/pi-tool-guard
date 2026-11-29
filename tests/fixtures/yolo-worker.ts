@@ -93,7 +93,7 @@ process.on("message", async (message: any) => {
 				const blocked: boolean[] = [];
 				for (const event of [
 					{ toolName: "bash", input: { command: "guard-yolo-probe-command" } },
-					{ toolName: "powershell", input: { command: "guard-yolo-probe-command" } },
+					{ toolName: "bash", input: { command: "guard-yolo-probe-command | guard-yolo-probe-stage" } },
 					{ toolName: "write", input: { path: join(tmpdir(), "guard-yolo-probe-file"), content: "test" } },
 					{ toolName: "edit", input: { path: join(tmpdir(), "guard-yolo-probe-file") } },
 				]) {

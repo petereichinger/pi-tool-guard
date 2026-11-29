@@ -4,7 +4,6 @@ import { compileBashArgumentPattern, expandBashArgumentSets, matchesBashArgument
 import { suggestSimilarBashRule } from "./bash-rule-similarity.ts";
 import { evaluateBashAnalysis } from "./bash-evaluation.ts";
 import type { BashDecisionCapture, BashDecisionOutcome } from "./bash-decision-history.ts";
-import { analyzePowerShell } from "./powershell-analysis.ts";
 import { addExactRule, compileStoredBashRule, exactRuleSource, formatDisplayedBashCommand, matchingBashRule, ruleLabel } from "./rule-utils.ts";
 import type { PermissionRequestRunner } from "./permission-queue.ts";
 import { selectBashDecision } from "./ui.ts";
@@ -14,7 +13,6 @@ const runImmediately: PermissionRequestRunner = (request) => request();
 
 export async function confirmShell(
 	ctx: any,
-	shell: "bash" | "powershell",
 	command: string,
 	bashAllowRules: BashRule[],
 	bashDenyRules: BashRule[],
@@ -35,8 +33,7 @@ export async function confirmShell(
 		return { block: true, reason } as const;
 	};
 	let activeConfig = config;
-	const shellLabel = shell === "powershell" ? "PowerShell" : "Bash";
-	let analysis = shell === "powershell" ? analyzePowerShell(command) : await analyzeBash(command, ctx.cwd);
+	let analysis = await analyzeBash(command, ctx.cwd);
 	if (isBypassed()) return allow("bypassed");
 
 	return runPermissionRequest(async () => {
@@ -44,18 +41,18 @@ export async function confirmShell(
 		// This request may have waited behind another agent's prompt. Reload
 		// persistent rules before evaluating it so newly saved rules take effect.
 		if (reloadConfig) activeConfig = await reloadConfig();
-		if (shell === "bash" && analysis.commands.some((item) => item.git)) analysis = await analyzeBash(command, ctx.cwd);
+		if (analysis.commands.some((item) => item.git)) analysis = await analyzeBash(command, ctx.cwd);
 
 		const allowedOnceIndexes = new Set<number>();
 		const argumentCommands = new Map<string, BashArgumentCommand | undefined>();
 		const getArgumentCommand = async (candidate: string) => {
-			if (shell !== "bash" || !analysis.parserAvailable) return undefined;
+			if (!analysis.parserAvailable) return undefined;
 			if (!argumentCommands.has(candidate)) argumentCommands.set(candidate, await parseBashArgumentCommand(candidate));
 			return argumentCommands.get(candidate);
 		};
 		while (true) {
 			if (isBypassed()) return allow("bypassed");
-			if (shell === "bash" && [...bashAllowRules, ...activeConfig.allowRules].some((rule) => rule.argumentPattern !== undefined)) {
+			if ([...bashAllowRules, ...activeConfig.allowRules].some((rule) => rule.argumentPattern !== undefined)) {
 				for (const item of analysis.commands) {
 					await getArgumentCommand(item.command);
 				}
@@ -66,7 +63,7 @@ export async function confirmShell(
 			);
 			history?.evaluate(evaluation);
 			if (evaluation.denied) {
-				return block("denied-rule", `${shellLabel} command denied by ${ruleLabel(evaluation.denied.ruleDecision!.rule)}: ${formatDisplayedBashCommand(evaluation.denied)}`);
+				return block("denied-rule", `Bash command denied by ${ruleLabel(evaluation.denied.ruleDecision!.rule)}: ${formatDisplayedBashCommand(evaluation.denied)}`);
 			}
 			const gitDenyTargets = [...sessionGitDenyTargets, ...(activeConfig.gitDenyTargets ?? [])];
 			for (const item of evaluation.commands) {
@@ -95,7 +92,7 @@ export async function confirmShell(
 			}
 
 			if (!ctx.hasUI) {
-				return block("blocked-no-ui", `${shellLabel} command blocked because no UI is available to approve potentially harmful commands.\n${formatPendingBashCommands(evaluation, analysis)}`);
+				return block("blocked-no-ui", `Bash command blocked because no UI is available to approve potentially harmful commands.\n${formatPendingBashCommands(evaluation, analysis)}`);
 			}
 
 			const target = evaluation.pendingDangerous[0]!;
@@ -120,7 +117,6 @@ export async function confirmShell(
 				analysis,
 				target.index,
 				activeConfig,
-				shellLabel,
 				review,
 			);
 			if (!decision || decision.type === "block") {
@@ -137,7 +133,7 @@ export async function confirmShell(
 				}
 				onSessionRulesChanged();
 				history?.act("save-rule", evaluation.pendingDangerous.map(({ index }) => index), "session");
-				ctx.ui.notify(`Added exact ${shellLabel} session allow rules for all pending commands.`, "info");
+				ctx.ui.notify("Added exact Bash session allow rules for all pending commands.", "info");
 				continue;
 			}
 
@@ -190,7 +186,7 @@ export async function confirmShell(
 			}
 
 			const ruleKind = decision.mode === "arguments" ? "argument" : decision.mode;
-			ctx.ui.notify(`Added ${ruleKind} ${shellLabel} allow rule in ${decision.scope} scope.`, "info");
+			ctx.ui.notify(`Added ${ruleKind} Bash allow rule in ${decision.scope} scope.`, "info");
 		}
 	});
 }

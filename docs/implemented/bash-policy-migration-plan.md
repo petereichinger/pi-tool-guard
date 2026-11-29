@@ -8,7 +8,7 @@ A maintainer should be able to answer “Why did this `fd` command run?” by re
 
 Ship the read-only System scope as data. Use the same rule format, compiler, evaluator, and diagnostics for shipped rules and user rules. Do **not** move a list of command names into JSON and leave the approval decisions in `if (name === …)` branches. Do **not** replace the list with full-command regexes.
 
-This migration covers Bash command approvals. It does not change the Pi tools intercepted, PowerShell script handling, file write permissions, project trust, or the explicit YOLO bypass. Tool Guard remains a convenience gate, not a sandbox.
+This migration covers Bash command approvals. It does not change the Pi tools intercepted, file write permissions, project trust, or the explicit YOLO bypass. Tool Guard remains a convenience gate, not a sandbox.
 
 ## 1. Record the current behavior before replacing it
 
@@ -101,7 +101,7 @@ Each batch delivers rules, decision fixtures, a short list of intentional differ
 
 1. Add a decision-corpus test that runs old and new behavior against the same facts/config during migration. Review **every new automatic approval**; default to prompting until its safety conditions are demonstrated. Record stricter differences with a reason. Do not ship two live approval engines after cutover.
 2. Route ordinary calls, delegated shell authorization, and queued requests through the same evaluator. Recheck active config and Git targets when a request has waited. Check every command in a compound line for denies before allowing the line. Preserve one-time approval, exact session approval, non-UI blocking, and explicit YOLO behavior.
-3. Cover all four scopes; trusted vs untrusted projects; first run with no config; malformed config; disable/replace/restore across reload and package updates; empty default set; and removal of the selected rule even when invalid entries are hidden. Verify legacy regexes still work for PowerShell but new Bash rules do not apply there.
+3. Cover all four scopes; trusted vs untrusted projects; first run with no config; malformed config; disable/replace/restore across reload and package updates; empty default set; and removal of the selected rule even when invalid entries are hidden. Verify legacy Bash regexes still work.
 4. Test known versus unknown values, quotes, `~`, command context changes, input/output/discard redirects, compounds, SSH, and parser unavailability. Include deny-over-allow tests for shipped and local rules. Parse once per command where possible; compile and index rules on config load. Benchmark the old and new paths on common short commands and long compound lines.
 5. Run `npm test`, the targeted strict TypeScript check, `git diff --check`, and a package-content check (`npm pack --dry-run`). In an isolated Pi session with YOLO off, use harmless local fixtures: verify allow, disable the shipped rule and observe a prompt, add an equivalent user rule and observe reuse, then add a deny and observe a block. Leave approval input to the user.
 6. Remove `READ_ONLY_COMMANDS` and obsolete decision tables/branches, including the independent harmless fast path. Update README examples, rule browser semantics, upgrade notes, and developer instructions. No version bump until the rollout is reviewed.

@@ -110,11 +110,11 @@ test("saving a GraphQL rule in the confirmation flow allows only the approved re
 		},
 		notify() {},
 	} };
-	assert.equal(await confirmShell(ctx, "bash", baseline, rules, [], config, () => saves++), undefined);
+	assert.equal(await confirmShell(ctx, baseline, rules, [], config, () => saves++), undefined);
 	assert.deepEqual(responses, []);
 	assert.equal(saves, 1);
 	assert.deepEqual(rules.map(storedBashRule), [{ argumentPattern: { ...await pattern(), number: null } }]);
-	const check = (source: string) => confirmShell({ ...ctx, hasUI: false }, "bash", source, rules, [], config);
+	const check = (source: string) => confirmShell({ ...ctx, hasUI: false }, source, rules, [], config);
 	assert.equal(await check(otherNumber), undefined);
 	assert.equal((await check(otherNumber.replace("title", "body")))?.block, true);
 });
@@ -131,11 +131,11 @@ test("GraphQL structured rules roundtrip through config and cannot override a de
 		assert.deepEqual(stored.bash.allow, [{ argumentPattern }]);
 		assert.deepEqual(config.directory.allowRules.map(storedBashRule), stored.bash.allow);
 		assert.deepEqual(config.directory.errors, []);
-		assert.equal(await confirmShell(ctx, "bash", otherNumber, [], [], config), undefined);
-		assert.match((await confirmShell(ctx, "bash", otherNumber.replace("title", "body"), [], [], config))!.reason, /no UI/);
+		assert.equal(await confirmShell(ctx, otherNumber, [], [], config), undefined);
+		assert.match((await confirmShell(ctx, otherNumber.replace("title", "body"), [], [], config))!.reason, /no UI/);
 		const deny: BashRule[] = [];
 		addRule("number=13311", deny, "session", "deny");
-		assert.match((await confirmShell(ctx, "bash", otherNumber, [], deny, config))!.reason, /denied by session deny rule/);
+		assert.match((await confirmShell(ctx, otherNumber, [], deny, config))!.reason, /denied by session deny rule/);
 		assert.throws(() => compileStoredBashRule({ argumentPattern }, "session", "deny"), /only supported in allow/);
 		assert.throws(() => compileStoredBashRule({ argumentPattern: { ...argumentPattern, query: "mutation {something}" } }, "session", "allow"), /Invalid GitHub GraphQL query/);
 	} finally {

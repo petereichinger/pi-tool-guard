@@ -20,8 +20,8 @@ const fd = "fd -H -d 3 . ~/.config/pi/agent/extensions";
 const ctx = { cwd: join(root, "repo"), hasUI: false, isProjectTrusted: () => true };
 await mkdir(join(ctx.cwd, ".git"), { recursive: true });
 
-function check(command: string, config: Awaited<ReturnType<typeof loadConfigs>>, session: BashRule[] = [], shell: "bash" | "powershell" = "bash") {
-	return confirmShell(ctx, shell, command, session, [], config);
+function check(command: string, config: Awaited<ReturnType<typeof loadConfigs>>, session: BashRule[] = []) {
+	return confirmShell(ctx, command, session, [], config);
 }
 
 test("shipped policy approves only supported fd search layouts", async () => {
@@ -34,11 +34,23 @@ test("shipped policy approves only supported fd search layouts", async () => {
 	for (const source of ["fd -x echo", "fd -X echo", "fd --exec echo", "fd -l", "fd -Hx echo", "fd -d", "fd -d -- .", "fd -d -1", "fd -H --hidden .", "fd --unknown .", "fd -d3 .", "fd . > output", "fd . > output 2>/dev/null", "fd . 1>&2", "fd . <<< 'input'", "fd . ~/\u002a", "fd . ~other/docs", "fd . | wc -l > output", "(fd .) > output", "HOME=/tmp fd . ~/docs", "ssh fixture 'fd .'", "fd .; if true; then"]) {
 		assert.equal((await check(source, config))?.block, true, source);
 	}
-	assert.equal((await check(fd, config, [], "powershell"))?.block, true);
 	const notices: string[] = [];
 	const ui = { ...ctx, hasUI: true, ui: { notify: (message: string) => notices.push(message) } };
-	assert.equal(await confirmShell(ui, "bash", fd, [], [], config), undefined);
+	assert.equal(await confirmShell(ui, fd, [], [], config), undefined);
 	assert.match(notices.join("\n"), /system rule fd\.search/);
+});
+
+test("System rules check both expanded and literal brace operands without changing redirect or deny precedence", async () => {
+	const config = await loadConfigs(ctx);
+	for (const source of ["cat {a,b}.txt", "wc -l {src,test}/{a,b}.ts", "cat {a,b} | wc -l", "cat {a,b} 2>/dev/null"]) {
+		assert.equal(await check(source, config), undefined, source);
+	}
+	for (const source of [
+		"uniq {input,output}", "cut -b {1,2} input", "cat {a,b} > output", "cat {a,b} | wc -l > output",
+		"fd . {path,--exec}", "cat {a,b}*", "cat {a,{b,c}}", "cat {1..4}", "set +B; cat {a,b}",
+	]) assert.equal((await check(source, config))?.block, true, source);
+	const deny = compileStoredBashRule("^cat \\{a,b\\}$", "session", "deny");
+	assert.match((await confirmShell(ctx, "cat {a,b}", [], [deny], config))?.reason ?? "", /denied by/);
 });
 
 test("System rules copy to every user scope and enable independently without hidden approvals", async () => {
@@ -86,7 +98,7 @@ test("System rules copy to every user scope and enable independently without hid
 	config = await loadConfigs(ctx);
 	assert.equal(await check("pwd", config), undefined);
 	const deny = compileStoredBashRule("^fd ", "session", "deny");
-	assert.match((await confirmShell(ctx, "bash", `pwd && ${fd}`, [], [deny], config))!.reason, /denied by session deny rule/);
+	assert.match((await confirmShell(ctx, `pwd && ${fd}`, [], [deny], config))!.reason, /denied by session deny rule/);
 	assert.deepEqual(JSON.parse(await readFile(globalPath, "utf8")).bash.allow, []);
 });
 
@@ -138,7 +150,7 @@ test("listing and file readers use narrow System rules in normal mode", async ()
 			assert.equal((await check(accepted[0], disabled))?.block, true, id);
 		}
 		const deny = compileStoredBashRule("^cat ", "session", "deny");
-		assert.match((await confirmShell(ctx, "bash", "ls && cat README.md", [], [deny], config))!.reason, /denied by session deny rule/);
+		assert.match((await confirmShell(ctx, "ls && cat README.md", [], [deny], config))!.reason, /denied by session deny rule/);
 	} finally {
 		await rm(globalPath, { force: true });
 		invalidateConfigCache();
@@ -152,7 +164,7 @@ test("git log accepts a standalone numeric count under the existing System rule"
 	await mkdir(join(gitDir, "refs"));
 	await writeFile(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
 	const config = await loadConfigs(gitCtx);
-	const run = (source: string, denies: BashRule[] = []) => confirmShell(gitCtx, "bash", source, [], denies, config);
+	const run = (source: string, denies: BashRule[] = []) => confirmShell(gitCtx, source, [], denies, config);
 	for (const source of ["git log -4", "git log -25 --oneline", "git log --oneline -0", "git log HEAD -4 -- README.md", "git log -n4", "git log --max-count=4"]) {
 		assert.equal(await run(source), undefined, source);
 	}
@@ -184,7 +196,7 @@ test("simple pipelines match per stage while preserving redirect, deny, and cont
 	}
 	for (const source of ["^head ", "^wc "]) {
 		const deny = compileStoredBashRule(source, "session", "deny");
-		const result = await confirmShell(ctx, "bash", "head -n20 README.md | wc -l", [], [deny], config);
+		const result = await confirmShell(ctx, "head -n20 README.md | wc -l", [], [deny], config);
 		assert.match(result!.reason, /denied by session deny rule/);
 	}
 });

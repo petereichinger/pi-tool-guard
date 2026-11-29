@@ -15,11 +15,11 @@ import { compileWritePathRule, matchesWritePathRule } from "./write-path-rules.t
 import { registerYoloMode } from "./yolo-mode.ts";
 
 const POLICY_PROMPT =
-	"\n\nPermission policy active: read/list/search tools are allowed; write/edit targets inside the current working directory are allowed; write/edit targets outside the current working directory require user confirmation unless a scoped write allow rule matches their resolved path; agent bash and PowerShell tool calls are guarded. Bash calls are parsed with tree-sitter-bash and classified command-by-command; PowerShell calls conservatively require approval as a complete script. Command allow/deny rules apply to each parsed Bash sub-command or complete PowerShell script. Git repositories and worktrees do not need separate approval. Explicit Git target denies still block matching resolved targets. Ordinary command rules and prompts apply to the normalized Git command when the target resolves, or to the original command when it does not. Deny rules match both raw and normalized commands and override all approvals. System read-only Bash approvals are evaluated by rules, like other scopes. Matching deny regexes override allows and block the shell tool call.";
+	"\n\nPermission policy active: read/list/search tools are allowed; write/edit targets inside the current working directory are allowed; write/edit targets outside the current working directory require user confirmation unless a scoped write allow rule matches their resolved path; agent Bash tool calls are guarded. Bash calls are parsed with tree-sitter-bash and classified command-by-command. Command allow/deny rules apply to each parsed Bash sub-command. Git repositories and worktrees do not need separate approval. Explicit Git target denies still block matching resolved targets. Ordinary command rules and prompts apply to the normalized Git command when the target resolves, or to the original command when it does not. Deny rules match both raw and normalized commands and override all approvals. System read-only Bash approvals are evaluated by rules, like other scopes. Matching deny regexes override allows and block the shell tool call.";
 const STRICT_PROMPT =
 	" Potentially harmful or unclassified commands require approval unless they match a session, directory, repo, or global allow rule.";
 const YOLO_PROMPT =
-	"\n\nYOLO mode is active: tool-guard allows all shell and file mutation tool calls without confirmation.";
+	"\n\nYOLO mode is active: tool-guard allows all Bash, write, and edit tool calls without confirmation.";
 
 export default function toolGuard(pi: ExtensionAPI) {
 	const bashAllowRules: BashRule[] = [];
@@ -86,8 +86,8 @@ export default function toolGuard(pi: ExtensionAPI) {
 			(isYoloEnabled() ? YOLO_PROMPT : STRICT_PROMPT),
 	}));
 
-	const authorizeShell = async (ctx: ExtensionContext, shell: "bash" | "powershell", command: string, source?: BashDecisionSource) => {
-		const history = shell === "bash" && source ? captureBashDecision(source) : undefined;
+	const authorizeBash = async (ctx: ExtensionContext, command: string, source?: BashDecisionSource) => {
+		const history = source ? captureBashDecision(source) : undefined;
 		const session = history ? ctx.sessionManager : undefined;
 		try {
 			if (isYoloEnabled()) {
@@ -97,7 +97,6 @@ export default function toolGuard(pi: ExtensionAPI) {
 			const config = await reloadConfigs(ctx);
 			return await confirmShell(
 				ctx,
-				shell,
 				command,
 				bashAllowRules,
 				bashDenyRules,
@@ -123,24 +122,23 @@ export default function toolGuard(pi: ExtensionAPI) {
 
 	type AuthorizationRequest = {
 		ctx: ExtensionContext;
-		shell: "bash" | "powershell";
+		shell: "bash";
 		command: string;
 		respond: (decision: Promise<string | null>) => void;
 	};
 	pi.events.on("tool-guard:authorize-shell:v1", (data) => {
 		const request = data as Partial<AuthorizationRequest> | undefined;
-		if (!request?.ctx || (request.shell !== "bash" && request.shell !== "powershell") ||
+		if (!request?.ctx || request.shell !== "bash" ||
 			typeof request.command !== "string" || typeof request.respond !== "function") return;
-		const source = request.shell === "bash" ? { requestId: randomUUID() } : undefined;
-		request.respond(authorizeShell(request.ctx, request.shell, request.command, source)
+		request.respond(authorizeBash(request.ctx, request.command, { requestId: randomUUID() })
 			.then((decision) => decision?.block ? decision.reason : null));
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (event.toolName === "bash" || event.toolName === "powershell") {
+		if (event.toolName === "bash") {
 			const { toolCallId, parentToolCallId } = event;
 			const source = toolCallId ? { toolCallId, ...(parentToolCallId ? { parentToolCallId } : {}) } : undefined;
-			return authorizeShell(ctx, event.toolName, String((event.input as any).command ?? ""), source);
+			return authorizeBash(ctx, String((event.input as any).command ?? ""), source);
 		}
 		if (isYoloEnabled()) return undefined;
 

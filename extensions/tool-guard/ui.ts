@@ -93,10 +93,8 @@ export async function selectBashDecision(
 	analysis: BashAnalysis,
 	targetIndex: number,
 	config: LoadedConfigState,
-	shellLabel = "Bash",
 	setUpdate?: BashSetUpdate,
 ): Promise<BashDialogDecision | undefined> {
-	const shellName = shellLabel.toLowerCase();
 	const pendingIndexes = new Set(evaluation.pendingDangerous.map((item) => item.index));
 	const commandLines = evaluation.commands.length === 0
 		? [themed(ctx, "muted", " No executable commands detected")]
@@ -111,7 +109,7 @@ export async function selectBashDecision(
 		? []
 		: [themed(ctx, "error", `Parser error: ${analysis.error}`)];
 	const title = [
-		`Allow ${shellName} command?`,
+		"Allow bash command?",
 		"",
 		...commandLines,
 		"",
@@ -132,7 +130,7 @@ export async function selectBashDecision(
 		if (action === "once") return { type: "allow-once" };
 		if (action !== "save" || !targetCommand) return { type: "block" };
 
-		const argumentCommand = shellLabel === "Bash" && analysis.parserAvailable
+		const argumentCommand = analysis.parserAvailable
 			? await parseBashArgumentCommand(targetCommand.command) : undefined;
 		let update = setUpdate;
 		if (setUpdate?.mismatch) {
@@ -152,7 +150,7 @@ export async function selectBashDecision(
 		}
 		scopes.push("global");
 		const editRule = ctx.mode === "tui" ? editShellAllowRuleTui : editShellAllowRule;
-		const decision = await editRule(ctx.ui, shellLabel, targetCommand.command, argumentCommand, scopes, evaluation.pendingDangerous.length > 1, update);
+		const decision = await editRule(ctx.ui, targetCommand.command, argumentCommand, scopes, evaluation.pendingDangerous.length > 1, update);
 		if (decision) return decision;
 	}
 }

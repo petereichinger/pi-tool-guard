@@ -91,7 +91,6 @@ function entryLabel(entry?: Entry): string {
 
 export function editShellAllowRuleTui(
 	ui: Pick<ExtensionContext["ui"], "custom">,
-	shellLabel: string,
 	command: string,
 	parsed: BashArgumentCommand | undefined,
 	scopes: BashRuleScope[],
@@ -451,7 +450,7 @@ export function editShellAllowRuleTui(
 				const fit = (text: string) => truncateToWidth(text, width);
 				const muted = (text: string) => theme.fg("muted", literalControls(text));
 				const accent = (text: string) => theme.fg("accent", literalControls(text));
-				const lines = [accent(`Save ${shellLabel} allow rule`), muted(command), scopeControl.render(theme)];
+				const lines = [accent("Save Bash allow rule"), muted(command), scopeControl.render(theme)];
 				if (form) {
 					lines.push(accent(form.title), muted(form.hint));
 					form.fields.forEach(({ label, input }, i) => {

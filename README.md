@@ -8,11 +8,11 @@ A small [pi](https://pi.dev) extension that adds a tool guard. **pi 0.84.4 or ne
 - Bash allow/deny rules apply to each parsed sub-command, not to the full bash line as one string.
 - Harmless agent Bash commands are allowed automatically unless a deny rule matches. Git repositories and worktrees do not need separate approval. Explicit Git target denies still apply.
 - Potentially harmful Bash sub-commands require confirmation, with the dialog showing which parts are harmless, already allowed, or still need approval.
-- Agent `powershell` tool calls are also guarded. Until a PowerShell parser is bundled, each complete non-empty PowerShell script is conservatively treated as potentially harmful and requires approval unless a command rule allows it.
-- Direct commands submitted by `pi-delegate-workers` use the same Bash and PowerShell rules. The guard checks them before they are queued, so background processes never open a permission dialog.
+- PowerShell tool calls are not gated by this extension.
+- Direct commands submitted by `pi-delegate-workers` use the same Bash rules. The guard checks them before they are queued, so background processes never open a permission dialog.
 - User-entered `!` / `!!` bash commands are not intercepted by this extension.
 - `/yolo` temporarily toggles all tool-guard checks off. While enabled, the Working indicator shows a dancing Kirby animation beside `Vibing...`.
-- Agent Bash and PowerShell tool calls can be allowed or denied with regex rules at four levels: global config, repo config, directory config, and current session.
+- Agent Bash tool calls can be allowed or denied with regex rules at four levels: global config, repo config, directory config, and current session.
 - Write confirmations default to saving the exact resolved file path for the session. They can also create scoped glob or regex path rules, allow once, or deny.
 - Interactive mode has a keyboard-driven shell rule editor. RPC mode keeps pi's standard dialogs so RPC clients can answer permission requests.
 - Concurrent permission requests are handled one at a time and recheck current rules when their turn begins, so a rule saved for one agent can automatically satisfy another agent's queued request.
@@ -77,7 +77,7 @@ The extension registers exactly two commands: `/guard` and `/yolo`.
 
 The browser shows write-path rules alongside other rules and can remove them individually. It does not create rules, clear scopes, or perform bulk actions. Save allow rules from normal approval dialogs, or edit persistent config files to add allows and denies manually.
 
-Rules match each parsed Bash sub-command, not the whole compound line. For PowerShell, rules match the complete script passed to the tool. Operators such as `&&`, `||`, and `|` are only display context in the Bash dialog; exact and regex rules match the underlying Bash sub-command text itself. Session rules are stored in the current pi session log, so they survive `/reload` and quitting/resuming that session, but they do not become project-wide or global defaults.
+Rules match each parsed Bash sub-command, not the whole compound line. Operators such as `&&`, `||`, and `|` are only display context in the Bash dialog; exact and regex rules match the underlying Bash sub-command text itself. Session rules are stored in the current pi session log, so they survive `/reload` and quitting/resuming that session, but they do not become project-wide or global defaults.
 
 ### Git command rules and target denies
 
@@ -99,7 +99,7 @@ Static `[include]` config paths are resolved recursively, including relative pat
 
 Git environment checks use an explicit list of known overrides, not a blanket `GIT_*` match. `GIT_DIR` and `GIT_WORK_TREE` are resolved as target paths. Known unsupported overrides for repository discovery, storage, config, attributes, executables, tracing, and standard streams make the target unresolved; this includes numbered `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` entries and variables set to empty strings. Unrelated names such as `GIT_INSTALL_ROOT` and `GIT_AUTHOR_NAME` do not prevent target resolution. The explicit list must be maintained as Git adds relevant variables.
 
-If a target cannot be resolved, the guard treats the command as potentially harmful and checks the original text. Examples include unresolved shell expansions, remote SSH Git commands, unsupported Git environment overrides or options, `-c`, unresolved config includes, `core.worktree`, aliases, `init` / `clone`, and ambiguous shell context. Target matching applies to parsed Bash Git commands, not PowerShell scripts or commands hidden inside wrappers such as `env`.
+If a target cannot be resolved, the guard treats the command as potentially harmful and checks the original text. Examples include unresolved shell expansions, remote SSH Git commands, unsupported Git environment overrides or options, `-c`, unresolved config includes, `core.worktree`, aliases, `init` / `clone`, and ambiguous shell context. Target matching applies to parsed Bash Git commands, not commands hidden inside wrappers such as `env`.
 
 Explicit Git target deny rules block matching resolved targets without an override prompt. Command denies check both the original and normalized text. Add target denies manually to a persistent config file.
 
@@ -127,7 +127,7 @@ Save allow rules at the required scope in an approval dialog, or edit the config
 
 If you are not inside a Git repository, repo scope is unavailable.
 
-The shell confirmation dialog can also save allow rules for each dangerous Bash sub-command or complete PowerShell script at any available scope: session, directory, repo, or global.
+The shell confirmation dialog can also save allow rules for each dangerous Bash sub-command at any available scope: session, directory, repo, or global.
 
 ## Persistent config format
 
@@ -168,7 +168,7 @@ Persistent config files use the same JSON shape. Shell command rules remain unde
 
 `bash.system` is honored only in the global config. Set `enabled` to `false` to disable all System rules, or list individual rule IDs in `disabled`. Remove an ID to restore that rule; set `enabled` to `true` and empty `disabled` to restore all System rules. The browser changes these global overrides only after confirmation. Other fields in the example can be used in directory, repo, or global configs. Add or edit `bash.allow`, `bash.deny`, `git.denyTargets`, `write.allowPaths`, and `write.allowDirectories` manually as needed.
 
-Shell command deny rules win over allow rules. For allows, more-specific scopes are checked before broader scopes: session, directory, repo, global, then System. Matching happens per parsed Bash sub-command or complete PowerShell script. Write-directory allows apply to writes at or under the configured path.
+Shell command deny rules win over allow rules. For allows, more-specific scopes are checked before broader scopes: session, directory, repo, global, then System. Matching happens per parsed Bash sub-command. Write-directory allows apply to writes at or under the configured path.
 
 ## Write confirmation dialog
 
@@ -195,7 +195,11 @@ Run `/guard export` to preview and save a redacted JSON report of manually revie
 
 The report distinguishes manual actions from rule matches and authorization from execution. It includes known executables, subcommands and flags, argument shapes, and redirect types from matching top-level transcript calls, but omits raw arguments and paths. Delegated and nested calls are metadata-only. Export is unavailable without a UI.
 
-Give the file to a reviewer of your choice. Ask it to cite repeated approvals, suggest narrow rules, and give examples each rule must reject. Denied and YOLO calls are not evidence for an allow rule. Export does not send the report to a model or modify rules.
+Give the file to a reviewer of your choice. Ask it to cite repeated approvals, suggest narrow rules, and give examples each rule must reject. Denied and YOLO calls are not evidence for an allow rule. Export does not send the report to a model or modify rules. See the [Bash decision history guide](docs/implemented/bash-decision-history.md).
+
+### Static Bash brace expansion
+
+Declarative Bash rules can match simple literal lists such as `cat {a,b}.txt` without running Bash. The same rule must match with brace expansion enabled or disabled. Unsupported forms still require normal approval unless another rule matches. See [supported forms and limits](docs/implemented/bash-expansion.md).
 
 ### System Bash rules
 
@@ -215,7 +219,7 @@ System rules match each stage of a simple pipeline independently, for example `h
 
 Use `/guard system` to inspect shipped rules and their status. Open a rule's details to view its JSON; press **Enter** there to request confirmation to disable or restore it globally. To customize a shipped rule, copy its JSON into `bash.allow` in a user config. System rules themselves remain read-only. Removing user rules does not restore disabled System rules.
 
-When a potentially harmful agent Bash or PowerShell tool call is requested, interactive and RPC modes begin with the same approval prompt. PowerShell scripts are currently evaluated as one conservative, potentially harmful command; no PowerShell syntax is assumed harmless. The prompt shows analyzed commands and standalone assignments in source order, including any parser error. It shows only separators present in the source (`;`, newlines, `&&`, `||`, or `|`), without adding synthetic separators. Each rule-saving request repeats the current sub-command so it remains visible as one dialog replaces the next. Rule saving happens per dangerous parsed sub-command: if some dangerous parts are already allowed by rules, only the remaining dangerous parts are prompted for. For each prompted sub-command, the dialog offers:
+When a potentially harmful agent Bash tool call is requested, interactive and RPC modes begin with the same approval prompt. The prompt shows analyzed commands and standalone assignments in source order, including any parser error. It shows only separators present in the source (`;`, newlines, `&&`, `||`, or `|`), without adding synthetic separators. Each rule-saving request repeats the current sub-command so it remains visible as one dialog replaces the next. Rule saving happens per dangerous parsed sub-command: if some dangerous parts are already allowed by rules, only the remaining dangerous parts are prompted for. For each prompted sub-command, the dialog offers:
 
 - `Allow for this session` is first. It saves an exact rule for the highlighted command without extra dialogs.
 - `Save allow rule…` opens the rule editor for the highlighted command.
@@ -248,15 +252,15 @@ Standalone quoted variable references such as `"$tmp"` and `"${tmp}"`, and `~` o
 
 `<anypath>` matches a plain relative path, including subdirectories, but not absolute paths, `.` or `..` components, shell syntax, or an argument starting with `-`, `+`, or `@`. Edit it to `docs/<anypath>.md` to require the `docs/` prefix and `.md` suffix. Use a variable rule only when any matching value is acceptable for that command. A path rule matches text, not filesystem permissions or symlink destinations.
 
-For PowerShell and unsupported Bash syntax, such as redirections or command substitutions, the editor offers exact and full-command regex rules. Use `Advanced…` → `Full-command regex…` to edit a regex for the entire command. `Advanced…` also offers `Allow all pending for this session (exact commands)` for compound calls with multiple pending commands. RPC uses the built-in selectors and regex editor without grouping or scope shortcuts.
+For unsupported Bash syntax, such as redirections or command substitutions, the editor offers exact and full-command regex rules. Use `Advanced…` → `Full-command regex…` to edit a regex for the entire command. `Advanced…` also offers `Allow all pending for this session (exact commands)` for compound calls with multiple pending commands. RPC uses the built-in selectors and regex editor without grouping or scope shortcuts.
 
 ## Important caveats
 
 - The policy's CWD is the directory where pi is running. If you start pi in `~/Projects`, then every project under `~/Projects` is considered inside CWD. Start pi inside a specific repo if you want narrower access.
-- Pi does not currently have a separate built-in delete-file tool. Agent deletes usually happen through the `bash` or `powershell` tool, so they are covered by the shell confirmation path rather than path-specific delete analysis. Manually entered `!` / `!!` shell escapes are treated as direct user intent and are not gated by this extension.
+- Pi does not currently have a separate built-in delete-file tool. Agent deletes through the `bash` tool use the shell confirmation path rather than path-specific delete analysis. Deletes through PowerShell are not gated. Manually entered `!` / `!!` shell escapes are treated as direct user intent and are not gated by this extension.
 - `read`, `ls`, `grep`, `rg`, safe `fd`, and safe `find` are allowed anywhere by this extension. If you want read/list restrictions too, extend the policy to gate those tools.
 - Other custom extensions/tools may mutate files internally and bypass this policy. Only run trusted extensions.
-- Shell risk analysis is conservative, not a sandbox or proof of safety. Unknown Bash commands and all non-empty PowerShell scripts are considered potentially harmful, while allow rules can bypass analysis.
+- Shell risk analysis is conservative, not a sandbox or proof of safety. Unknown Bash commands are considered potentially harmful, while allow rules can bypass analysis.
 - Regex allow rules are powerful. For example, saving an exact allow for `ssh oakl.ing` in the approval dialog allows that SSH transport at the chosen scope, while another host is still prompted. Statically reconstructable remote sub-commands are evaluated against their own rules, so the host rule alone does not allow a remote `rm` or other potentially mutating command. A broader regex such as `^ssh\\b` in a JSON `bash.allow` entry trusts every parsed SSH transport.
 - Directory/repo/global persistent rules are normal JSON files. Review them before sharing a project, especially directory rules under `.pi/` and repo rules under the shared Git metadata directory. Session rules live in the pi session file.
 - Deny rules are hard blocks and override matching allow rules at any scope unless YOLO mode is active.

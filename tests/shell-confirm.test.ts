@@ -31,7 +31,7 @@ test("recognized field sets update one session rule only after explicit approval
 		},
 		notify: () => {},
 	} };
-	const run = (args: string, denies: BashRule[] = []) => confirmShell(ctx, "bash", `gh pr view 13310 ${args}`, rules, denies, config, () => { changes++; });
+	const run = (args: string, denies: BashRule[] = []) => confirmShell(ctx, `gh pr view 13310 ${args}`, rules, denies, config, () => { changes++; });
 	assert.equal(await run("--json isDraft,headRefOid,state --jq '{state,isDraft}'"), undefined);
 	assert.equal(rules.length, 1);
 	assert.equal(changes, 1);
@@ -98,7 +98,7 @@ for (const scenario of ["changed option layout", "ambiguous rules", "ambiguous s
 				},
 				notify: () => {},
 			},
-		}, "bash", `gh pr view ${scenario === "ambiguous similar rules" ? "13311" : "13310"} --json state,title${scenario === "changed option layout" ? " --comments" : ""}`, rules, [], config, () => changes++);
+		}, `gh pr view ${scenario === "ambiguous similar rules" ? "13311" : "13310"} --json state,title${scenario === "changed option layout" ? " --comments" : ""}`, rules, [], config, () => changes++);
 		assert.equal(result?.block, true);
 		assert.equal(prompts, 3);
 		assert.equal(changes, 0);
@@ -130,7 +130,7 @@ test("edited set update persists the changed numeric condition through real conf
 			},
 			notify: () => {},
 		},
-	}, "bash", command, rules, [], config, () => changes++);
+	}, command, rules, [], config, () => changes++);
 	assert.equal(result, undefined);
 	assert.deepEqual(responses, []);
 	assert.equal(changes, 1);
@@ -139,7 +139,7 @@ test("edited set update persists the changed numeric condition through real conf
 	const saved = savedArgumentPattern(rules[0]!);
 	assert.deepEqual(saved.arguments[2], { kind: "number" });
 	assert.deepEqual(saved.arguments.slice(5), before.arguments.slice(5));
-	const check = (next: string, denies: BashRule[] = []) => confirmShell({ cwd: process.cwd(), hasUI: false }, "bash", next, rules, denies, config);
+	const check = (next: string, denies: BashRule[] = []) => confirmShell({ cwd: process.cwd(), hasUI: false }, next, rules, denies, config);
 	for (const next of [
 		"gh pr view 999 --json body,title --repo org/other --jq '{state}'",
 		"gh pr view 13310 --json state,body --repo org/repo --jq '{state}'",
@@ -173,13 +173,13 @@ test("similar PR rules require review and an explicit numeric edit before updati
 			return response;
 		},
 		notify: () => {},
-	} }, "bash", "gh pr view 13311 --json state,title --jq '{state,title}'", rules, [], config, () => changes++);
+	} }, "gh pr view 13311 --json state,title --jq '{state,title}'", rules, [], config, () => changes++);
 	assert.equal(result, undefined);
 	assert.equal(changes, 1);
 	assert.deepEqual(responses, []);
 	assert.equal(rules.length, 1);
 	assert.deepEqual(savedArgumentPattern(rules[0]!).arguments[2], { kind: "number" });
-	assert.equal(await confirmShell({ cwd: process.cwd(), hasUI: false }, "bash", "gh pr view 13312 --json title --jq '{state,title}'", rules, [], config), undefined);
+	assert.equal(await confirmShell({ cwd: process.cwd(), hasUI: false }, "gh pr view 13312 --json title --jq '{state,title}'", rules, [], config), undefined);
 });
 
 test("set additions cannot update a rule without approval UI", async () => {
@@ -190,40 +190,10 @@ test("set additions cannot update a rule without approval UI", async () => {
 	}];
 	const before = JSON.stringify(rules);
 	let changes = 0;
-	const result = await confirmShell({ cwd: process.cwd(), hasUI: false }, "bash", "gh pr view 13310 --json state,title", rules, [], config, () => changes++);
+	const result = await confirmShell({ cwd: process.cwd(), hasUI: false }, "gh pr view 13310 --json state,title", rules, [], config, () => changes++);
 	assert.equal(result?.block, true);
 	assert.equal(changes, 0);
 	assert.equal(JSON.stringify(rules), before);
-});
-
-test("PowerShell tool calls are blocked when approval UI is unavailable", async () => {
-	const result = await confirmShell(
-		{ hasUI: false },
-		"powershell",
-		"Get-ChildItem",
-		[],
-		[],
-		config,
-	);
-
-	assert.equal(result?.block, true);
-	assert.match(result?.reason ?? "", /PowerShell command blocked/);
-});
-
-test("PowerShell tool calls honor command allow rules", async () => {
-	const allowRules: BashRule[] = [
-		{ source: "^Get-ChildItem$", regex: /^Get-ChildItem$/, scope: "session", list: "allow" },
-	];
-	const result = await confirmShell(
-		{ hasUI: false },
-		"powershell",
-		"Get-ChildItem",
-		allowRules,
-		[],
-		config,
-	);
-
-	assert.equal(result, undefined);
 });
 
 test("queued permission requests recheck rules saved by an earlier agent", async () => {
@@ -246,7 +216,6 @@ test("queued permission requests recheck rules saved by an earlier agent", async
 
 	const request = () => confirmShell(
 		ctx,
-		"bash",
 		"npm install queued-package",
 		allowRules,
 		[],
@@ -263,41 +232,37 @@ test("queued permission requests recheck rules saved by an earlier agent", async
 	assert.equal(allowRules.length, 1);
 });
 
-for (const shell of ["bash", "powershell"] as const) {
-	test(`${shell} session approval saves exact commands`, async () => {
-		const allowRules: BashRule[] = [];
-		let prompts = 0;
-		let changes = 0;
-		const command = shell === "bash" ? "# comment\nnpm install foo; npm test" : "Get-Item foo; Get-Item bar";
-		const ctx = {
-			cwd: process.cwd(), hasUI: true,
-			ui: {
-				select: async (_title: string, options: string[]) => {
-					prompts++;
-					if (prompts === 1) assert.deepEqual(options, ["Allow for this session", "Save allow rule…", "Allow once", "Deny"]);
-					return shell === "bash"
-						? prompts === 1 ? "Save allow rule…" : "Allow all pending for this session (exact commands)"
-						: options[0];
-				},
-				notify: () => {},
+test("Bash session approval saves exact commands", async () => {
+	const allowRules: BashRule[] = [];
+	let prompts = 0;
+	let changes = 0;
+	const command = "# comment\nnpm install foo; npm test";
+	const ctx = {
+		cwd: process.cwd(), hasUI: true,
+		ui: {
+			select: async (_title: string, options: string[]) => {
+				prompts++;
+				if (prompts === 1) assert.deepEqual(options, ["Allow for this session", "Save allow rule…", "Allow once", "Deny"]);
+				return prompts === 1 ? "Save allow rule…" : "Allow all pending for this session (exact commands)";
 			},
-		};
-		assert.equal(await confirmShell(ctx, shell, command, allowRules, [], config, () => changes++), undefined);
-		assert.equal(prompts, shell === "bash" ? 2 : 1);
-		assert.equal(changes, 1);
-		const expected = shell === "bash" ? ["npm install foo", "npm test"] : [command];
-		assert.equal(allowRules.length, expected.length);
-		for (const [index, rule] of allowRules.entries()) {
-			assert.equal(rule.scope, "session");
-			assert.equal(rule.list, "allow");
-			assert.ok(rule.regex);
-			assert.ok(rule.regex.test(expected[index]!));
-			assert.equal(rule.regex.test(`${expected[index]} extra`), false);
-		}
-		assert.equal(await confirmShell(ctx, shell, command, allowRules, [], config), undefined);
-		assert.equal(prompts, shell === "bash" ? 2 : 1);
-	});
-}
+			notify: () => {},
+		},
+	};
+	assert.equal(await confirmShell(ctx, command, allowRules, [], config, () => changes++), undefined);
+	assert.equal(prompts, 2);
+	assert.equal(changes, 1);
+	const expected = ["npm install foo", "npm test"];
+	assert.equal(allowRules.length, expected.length);
+	for (const [index, rule] of allowRules.entries()) {
+		assert.equal(rule.scope, "session");
+		assert.equal(rule.list, "allow");
+		assert.ok(rule.regex);
+		assert.ok(rule.regex.test(expected[index]!));
+		assert.equal(rule.regex.test(`${expected[index]} extra`), false);
+	}
+	assert.equal(await confirmShell(ctx, command, allowRules, [], config), undefined);
+	assert.equal(prompts, 2);
+});
 
 test("default session approval remembers only the highlighted sub-command", async () => {
 	const rules: BashRule[] = [];
@@ -311,7 +276,7 @@ test("default session approval remembers only the highlighted sub-command", asyn
 			},
 			notify: () => {},
 		},
-	}, "bash", "npm install foo; npm test", rules, [], config);
+	}, "npm install foo; npm test", rules, [], config);
 	assert.equal(result, undefined);
 	assert.equal(prompts, 2);
 	assert.deepEqual(rules.map((rule) => rule.source), ["^npm install foo$"]);
@@ -323,7 +288,7 @@ test("allow once does not remember pending commands", async () => {
 	const result = await confirmShell({
 		cwd: process.cwd(), hasUI: true,
 		ui: { select: async () => "Allow once", notify: () => {} },
-	}, "bash", "npm install foo; npm test", rules, [], config, () => changes++);
+	}, "npm install foo; npm test", rules, [], config, () => changes++);
 	assert.equal(result, undefined);
 	assert.deepEqual(rules, []);
 	assert.equal(changes, 0);
@@ -364,14 +329,14 @@ test("argument editor saves a numeric and a path choice without broadening the r
 			},
 			notify: () => {},
 		},
-	}, "bash", command, rules, [], config, () => changes++);
+	}, command, rules, [], config, () => changes++);
 	assert.equal(result, undefined);
 	assert.equal(selected, script.length);
 	assert.equal(edits, 2);
 	assert.equal(changes, 1);
 	assert.equal(rules.length, 1);
 
-	const check = (next: string, denies: BashRule[] = []) => confirmShell({ cwd, hasUI: false }, "bash", next, rules, denies, config);
+	const check = (next: string, denies: BashRule[] = []) => confirmShell({ cwd, hasUI: false }, next, rules, denies, config);
 	const match = "review-tool --limit 456 -- docs/subdir/topic.md";
 	assert.equal(await check(match), undefined);
 	for (const next of [
@@ -395,7 +360,7 @@ test("cancelling the argument editor returns to approval without saving a rule",
 			assert.ok(options.includes(response));
 			return response;
 		} },
-	}, "bash", "gh run view 123", rules, [], config);
+	}, "gh run view 123", rules, [], config);
 	assert.equal(result?.block, true);
 	assert.deepEqual(responses, []);
 	assert.deepEqual(rules, []);
@@ -428,15 +393,15 @@ test("custom argument regex fixes the executable and surrounding parsed argument
 			},
 			notify: () => {},
 		},
-	}, "bash", command, rules, [], config, () => changes++);
+	}, command, rules, [], config, () => changes++);
 	assert.equal(result, undefined);
 	assert.deepEqual(responses, []);
 	assert.equal(changes, 1);
 	assert.equal(rules.length, 1);
 	assert.ok(rules[0]!.argumentPattern);
 	assert.equal(rules[0]!.regex, undefined);
-	const check = (next: string, shell: "bash" | "powershell" = "bash") =>
-		confirmShell({ cwd: process.cwd(), hasUI: false }, shell, next, rules, [], config);
+	const check = (next: string) =>
+		confirmShell({ cwd: process.cwd(), hasUI: false }, next, rules, [], config);
 	assert.equal(await check('review-tool inspect --run-id=456 "release notes" --json'), undefined);
 	assert.equal(await check(`review-tool inspect '--run-id=789' "release notes" --json`), undefined);
 	for (const next of [
@@ -454,7 +419,6 @@ test("custom argument regex fixes the executable and surrounding parsed argument
 		'review-tool inspect "--run-id=$RUN_ID" "release notes" --json',
 		'review-tool inspect --run-id=$(echo 456) "release notes" --json',
 	]) assert.equal((await check(next))?.block, true, next);
-	assert.equal((await check(command, "powershell"))?.block, true);
 });
 
 for (const expansion of ['"$tmp"', '"${tmp}"']) {
@@ -506,7 +470,7 @@ for (const expansion of ['"$tmp"', '"${tmp}"']) {
 				},
 				notify: () => {},
 			},
-		}, "bash", command, rules, [], config, () => changes++);
+		}, command, rules, [], config, () => changes++);
 		assert.equal(result, undefined);
 		assert.deepEqual(responses, []);
 		assert.equal(edits, 2);
@@ -515,7 +479,7 @@ for (const expansion of ['"$tmp"', '"${tmp}"']) {
 		assert.ok(rules[0]!.argumentPattern);
 		assert.equal(rules[0]!.regex, undefined);
 
-		const check = (next: string) => confirmShell({ cwd: process.cwd(), hasUI: false }, "bash", next, rules, [], config);
+		const check = (next: string) => confirmShell({ cwd: process.cwd(), hasUI: false }, next, rules, [], config);
 		for (const next of [command, `review-tool -n '^beta$' "$other"`, `review-tool -n '^beta$' "\${other}"`]) {
 			assert.equal(await check(next), undefined, next);
 		}
@@ -564,7 +528,7 @@ for (const save of [false, true]) {
 				},
 				notify: () => {},
 			},
-		}, "bash", "review-tool inspect", rules, [], config, () => changes++);
+		}, "review-tool inspect", rules, [], config, () => changes++);
 		assert.equal(edited, true);
 		assert.deepEqual(responses, []);
 		assert.equal(result?.block, save ? undefined : true);
@@ -577,40 +541,14 @@ for (const save of [false, true]) {
 	});
 }
 
-test("PowerShell save menu cannot create structured argument rules", async () => {
-	const rules: BashRule[] = [];
-	const responses = ["Save allow rule…", "Save & allow"];
-	const result = await confirmShell({
-		cwd: process.cwd(), hasUI: true,
-		ui: {
-			select: async (title: string, options: string[]) => {
-				if (title.startsWith("Save PowerShell allow rule")) {
-					assert.deepEqual(options, ["Scope: session", "Save & allow", "Advanced: Full-command regex…", "Cancel"]);
-					assert.match(title, /No editable Bash arguments/);
-				}
-				const response = responses.shift()!;
-				assert.ok(options.includes(response));
-				return response;
-			},
-			notify: () => {},
-		},
-	}, "powershell", "review-tool --run-id=123", rules, [], config);
-	assert.equal(result, undefined);
-	assert.deepEqual(responses, []);
-	assert.equal(rules.length, 1);
-	assert.ok(rules[0]!.regex);
-	assert.equal(rules[0]!.argumentPattern, undefined);
-});
-
 test("a permission request reloads persistent rules before prompting", async () => {
 	const refreshedConfig = {
-		allowRules: [{ source: "^Get-Item$", regex: /^Get-Item$/, scope: "global", list: "allow" }],
+		allowRules: [{ source: "^reload-tool inspect$", regex: /^reload-tool inspect$/, scope: "global", list: "allow" }],
 		denyRules: [],
 	} as unknown as LoadedConfigState;
 	const result = await confirmShell(
-		{ hasUI: true, ui: { select: () => { throw new Error("permission UI should not open"); } } },
-		"powershell",
-		"Get-Item",
+		{ cwd: process.cwd(), hasUI: true, ui: { select: () => { throw new Error("permission UI should not open"); } } },
+		"reload-tool inspect",
 		[],
 		[],
 		config,

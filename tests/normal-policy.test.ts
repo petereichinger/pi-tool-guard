@@ -7,8 +7,8 @@ import type { BashRule, LoadedConfigState } from "../extensions/tool-guard/types
 const config = { allowRules: [], denyRules: [] } as unknown as LoadedConfigState;
 const ctx = { cwd: process.cwd(), hasUI: false };
 
-function check(command: string, allow: BashRule[] = [], deny: BashRule[] = [], shell: "bash" | "powershell" = "bash") {
-	return confirmShell(ctx, shell, command, allow, deny, config);
+function check(command: string, allow: BashRule[] = [], deny: BashRule[] = []) {
+	return confirmShell(ctx, command, allow, deny, config);
 }
 
 test("unmatched Bash commands require approval regardless of executable name", async () => {
@@ -26,5 +26,4 @@ test("normal mode applies explicit allows and gives denies precedence", async ()
 	assert.equal(await check("some-project-tool check", allow), undefined);
 	assert.match((await check("some-project-tool check", allow, deny))?.reason ?? "", /denied by/);
 	assert.match((await check("some-project-tool check; if true; then", [], deny))?.reason ?? "", /denied by/);
-	assert.equal((await check("Get-ChildItem", [], [], "powershell"))?.block, true);
 });

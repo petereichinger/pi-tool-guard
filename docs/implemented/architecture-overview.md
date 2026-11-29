@@ -1,0 +1,82 @@
+# Architecture overview
+
+Tool Guard is a pi extension that authorizes selected agent tool calls before execution. It is a convenience permission gate, not a sandbox. The package entry point is [`extensions/tool-guard.ts`](../../extensions/tool-guard.ts); implementation modules live under [`extensions/tool-guard/`](../../extensions/tool-guard/).
+
+## Request flow
+
+```mermaid
+flowchart TD
+    Tool["Pi tool_call"] --> Route["main.ts: route request"]
+    Delegated["Delegated shell request"] --> Route
+    Route --> Yolo{"YOLO enabled?"}
+    Yolo -->|Yes| Allow["Return permission to caller"]
+    Yolo -->|No| Kind{"Request type"}
+    Kind -->|Bash| Bash["Parse Bash and collect facts"]
+    Kind -->|Write or edit| Path["Canonicalize target path"]
+    Kind -->|Other| Allow
+    Path --> Inside{"Inside working directory?"}
+    Inside -->|Yes| Allow
+    Inside -->|No| Queue["Permission queue"]
+    Bash --> Queue
+    Queue --> Evaluate["Reload rules and evaluate request"]
+    Rules[("Session rules and scoped JSON configs")] --> Evaluate
+    Evaluate -->|Denied| Block["Block request"]
+    Evaluate -->|Allowed| Allow
+    Evaluate -->|Pending, no UI| Block
+    Evaluate -->|Pending, UI available| Prompt["Ask for approval"]
+    Prompt -->|Deny or cancel| Block
+    Prompt -->|Allow once| Allow
+    Prompt -->|Save or update rule| Save["Persist rule"]
+    Save --> Rules
+    Save --> Evaluate
+
+    Allow -.->|Bash only| History[("Session decision history")]
+    Block -.->|Bash only| History
+    History --> Export["/guard export: preview redacted report"]
+    Export -->|User confirms| Report["Save JSON report"]
+```
+
+Other tool calls pass through unchanged. PowerShell tool calls, reads, lists, and searches are not gated. User `!` and `!!` shell escapes are outside this agent-tool flow.
+
+[`main.ts`](../../extensions/tool-guard/main.ts) registers session loading, the policy text added before agent startup, tool-call handling, and delegated authorization. It returns a block reason or lets pi continue; it does not execute the requested command. [`permission-queue.ts`](../../extensions/tool-guard/permission-queue.ts) serializes permission requests. After waiting, a request reloads persistent rules and checks current session rules so an earlier approval can satisfy a queued request. Git analysis is refreshed after waiting when Git items are present.
+
+## Bash: facts, policy, and prompts
+
+These are separate responsibilities:
+
+1. **Parse and describe.** [`tree-sitter.ts`](../../extensions/tool-guard/tree-sitter.ts) lazily loads `tree-sitter` and `tree-sitter-bash`. [`bash-analysis.ts`](../../extensions/tool-guard/bash-analysis.ts) produces source-ordered command items, diagnostic reasons, and facts for supported syntax. Facts include a static executable and arguments, redirect classification, supported assignment state, and selected directory and Git context. [`bash-context.ts`](../../extensions/tool-guard/bash-context.ts) tracks supported shell context; [`git-analysis.ts`](../../extensions/tool-guard/git-analysis.ts) resolves Git targets and normalizes command text. Simple pipeline stages are separate items. Redirects on commands and enclosing pipelines are accounted for; unsupported constructs remain explicit review items. Analysis does not grant permission.
+2. **Evaluate rules.** [`bash-evaluation.ts`](../../extensions/tool-guard/bash-evaluation.ts) checks command denies before allows. Denies match both original and normalized Git command text. The first matching allow wins in session, trusted directory, trusted repo, global, then System order. No match means pending approval, not automatic permission. [`rule-utils.ts`](../../extensions/tool-guard/rule-utils.ts) dispatches regex, structured argument, and declarative matching. [`bash-cli-rule.ts`](../../extensions/tool-guard/bash-cli-rule.ts) supplies the shared declarative compiler and matcher for both shipped and user rules. System rules come from [`system-policy.json`](../../extensions/tool-guard/system-policy.json), loaded by [`system-policy.ts`](../../extensions/tool-guard/system-policy.ts).
+3. **Authorize the complete request.** [`bash-confirm.ts`](../../extensions/tool-guard/bash-confirm.ts) evaluates all items and checks explicit Git target denies. Any matching deny blocks the whole call, even if another item is allowed. Resolved repositories and worktrees do not require separate approval. If every item is allowed, the call proceeds. Otherwise [`ui.ts`](../../extensions/tool-guard/ui.ts) presents pending commands and rule editors. Without a UI, pending requests are blocked.
+
+The normal session action saves an exact rule for the highlighted item. The rule editor can save broader supported rules or approve all pending commands for the session. Saved or updated rules are checked again before authorization. **Allow once** approves the pending request without saving a rule; denies have already been checked.
+
+System rules cover specific command forms, not all invocations of a command name. They do not allow file-writing redirects. A rule can explicitly permit a recognized discard to `/dev/null`; unknown redirects are not treated as safe. Shell redirects use Bash policy, not the `write`/`edit` path gate.
+
+## Writes
+
+Only `write` and `edit` receive path checks. [`path-policy.ts`](../../extensions/tool-guard/path-policy.ts) resolves the target relative to pi's current working directory, strips an optional `@` prefix, and canonicalizes through existing parents. This accounts for symlinks even when the final file does not exist. A target inside the canonical working directory is allowed.
+
+An outside target passes through the permission queue and is compared with session and persistent folder/path allows. [`write-path-rules.ts`](../../extensions/tool-guard/write-path-rules.ts) matches exact, glob, or regex rules against the full resolved path. Folder rules retain descendant semantics. If no rule matches, the dialog defaults to **Allow for session**, saving the exact resolved file path. Other actions are **Create allow rule**, **Allow once**, and **Deny**. A required prompt without a UI blocks the write.
+
+## Delegated authorization
+
+Other extensions can emit `tool-guard:authorize-shell:v1` with `{ ctx, shell, command, respond }`, where `shell` is `bash`. The handler validates the request shape and calls the same shell authorization function as direct tool calls. `respond` receives a promise resolving to `null` for permission or a string block reason. The caller remains responsible for waiting for and enforcing that result before execution.
+
+Delegated calls share the guard's session rules, persistent rules, queue, prompts, and YOLO state. Each delegated Bash request receives a local request ID for decision history. This event is an integration contract, not an execution service or a security boundary against other extensions.
+
+## Persistence, browser, and export
+
+- [`session-rules.ts`](../../extensions/tool-guard/session-rules.ts) restores the latest saved session-rule snapshot. Changes append a `tool-guard-session-rules` custom entry to the pi session file.
+- [`config-store.ts`](../../extensions/tool-guard/config-store.ts) loads and saves directory, repo, and global JSON through the scoped config store. Project trust controls directory/repo rules; writing those scopes is rejected for untrusted projects. Invalid entries produce diagnostics rather than usable rules. See the [main README](../../README.md) for config locations and formats.
+- System policy is shipped and read-only. Only global `bash.system` settings can disable all System rules or individual IDs. Removing user rules does not restore disabled System rules.
+- [`commands.ts`](../../extensions/tool-guard/commands.ts) provides `/guard` for browsing rules and confirmed individual removals or System disable/restore actions. `/yolo`, wired by [`yolo-mode.ts`](../../extensions/tool-guard/yolo-mode.ts), is a runtime bypass of all checks, including denies and outside-CWD writes.
+- [`bash-decision-history.ts`](../../extensions/tool-guard/bash-decision-history.ts) records bounded Bash authorization metadata: source IDs, final outcome, item decisions, rule scope/kind, System IDs, and manual actions. Records do not copy raw commands or user rule patterns. Direct calls need a tool-call ID; delegated calls use their local request ID. Write decisions are not included.
+- [`bash-history-export.ts`](../../extensions/tool-guard/bash-history-export.ts) implements `/guard export [--all] [--id ID] [--limit N] [--offset N]`. It reads the current session branch and defaults to records with manual actions. Matching top-level Bash transcript entries can supply a redacted syntax review; nested and delegated calls remain metadata-only. Export requires a UI preview and confirmation before saving a new JSON file in CWD. It neither changes policy nor exposes history as an agent tool. See [Bash decision history](bash-decision-history.md).
+
+## Limits
+
+- Authorization is not proof of execution, success, or safety. Commands and extensions still run with normal user permissions.
+- Static Bash analysis does not implement a full shell runtime. Unsupported syntax, unresolved expansions, parse errors, or a missing parser require review unless an applicable user rule allows the resulting item. Declarative facts are unavailable when parsing fails.
+- Broad user rules can approve behavior outside System policy's narrow forms. YOLO bypasses analysis and denies entirely.
+- Path canonicalization is a pre-execution check, not filesystem isolation; it cannot prevent filesystem changes between checking and execution.
+- Independent execution paths and other mutating tools are not covered automatically. Delegated integrations must enforce the authorization result themselves.

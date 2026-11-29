@@ -55,7 +55,7 @@ async function fixture(t: any) {
 			notify: () => {},
 		},
 	};
-	const run = (command: string) => confirmShell(ctx, "bash", command, allow, deny, config,
+	const run = (command: string) => confirmShell(ctx, command, allow, deny, config,
 		undefined, undefined, undefined, undefined, sessionDenyTargets);
 	return { root, target, repository, ctx, config, prompts, answers, sessionDenyTargets, allow, deny, run };
 }
@@ -309,7 +309,7 @@ test("queued Git requests resolve targets again before session and persistent de
 		f.ctx.hasUI = false;
 		if (scope === "session") f.sessionDenyTargets.push(redirected);
 		else f.config.gitDenyTargets = [redirected];
-		const result = await confirmShell(f.ctx, "bash", "git -C repo push", f.allow, f.deny, f.config,
+		const result = await confirmShell(f.ctx, "git -C repo push", f.allow, f.deny, f.config,
 			undefined, async (request) => {
 				await rm(f.target.gitDir, { recursive: true });
 				await writeFile(f.target.gitDir, `gitdir: ${other.gitDir}\n`);
@@ -326,7 +326,7 @@ test("queued Git requests reload persistent target denies before operation appro
 	const f = await fixture(t);
 	f.allow.push(rule("git push"));
 	let reloaded = false;
-	const result = await confirmShell(f.ctx, "bash", "git -C repo push", f.allow, f.deny, f.config,
+	const result = await confirmShell(f.ctx, "git -C repo push", f.allow, f.deny, f.config,
 		undefined, undefined, async () => {
 			reloaded = true;
 			return { ...f.config, gitDenyTargets: [f.target] };

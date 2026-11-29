@@ -413,7 +413,6 @@ test("tool-guard bypasses shell and file mutation checks while yolo mode is enab
 	assert.ok(toolCall);
 	for (const event of [
 		{ toolName: "bash", toolCallId: "yolo-call", input: { command: "rm -rf /" } },
-		{ toolName: "powershell", input: { command: "Remove-Item -Recurse C:/outside" } },
 		{ toolName: "edit", input: { path: "C:/outside/file" } },
 		{ toolName: "write", input: { path: "C:/outside/file", content: "test" } },
 	]) {
@@ -432,13 +431,13 @@ test("delegated shell authorization uses the same deny and allow rules as ordina
 	const authorize = (command: string) => {
 		let result: Promise<string | null> | undefined;
 		runtime.events.emit("tool-guard:authorize-shell:v1", {
-			ctx, command, shell: "powershell",
+			ctx, command, shell: "bash",
 			respond: (decision: Promise<string | null>) => { result = decision; },
 		});
 		assert.ok(result);
 		return result;
 	};
-	const command = "Write-Output 'delegated'";
+	const command = "delegated-tool inspect";
 	assert.match((await authorize(command))!, /no UI is available/);
 	const config = join(process.env.PI_CODING_AGENT_DIR, "extensions", "tool-guard.json");
 	mkdirSync(dirname(config), { recursive: true });
@@ -446,7 +445,7 @@ test("delegated shell authorization uses the same deny and allow rules as ordina
 	writeFileSync(config, JSON.stringify({ bash: { allow: [rule] } }));
 	assert.equal(await authorize(command), null);
 	writeFileSync(config, JSON.stringify({ bash: { allow: [rule], deny: [rule] } }));
-	const result = await runtime.handlers.get("tool_call")![0]({ toolName: "powershell", input: { command } }, ctx);
+	const result = await runtime.handlers.get("tool_call")![0]({ toolName: "bash", input: { command } }, ctx);
 	assert.match(result.reason, /denied/);
 	assert.equal(await authorize(command), result.reason);
 });

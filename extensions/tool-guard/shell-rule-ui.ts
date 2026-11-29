@@ -78,7 +78,6 @@ async function editArgument(
 
 export async function editShellAllowRule(
 	ui: ShellRuleUI,
-	shellLabel: string,
 	command: string,
 	parsed: BashArgumentCommand | undefined,
 	scopes: BashRuleScope[],
@@ -93,7 +92,7 @@ export async function editShellAllowRule(
 		while (true) {
 			const action = updateRuleLabel(setUpdate.scope, scope);
 			const scopeRow = `Scope: ${scope}`;
-			const title = [`Save ${shellLabel} allow rule`, "", `Command: ${command}`, "", ...additions,
+			const title = ["Save Bash allow rule", "", `Command: ${command}`, "", ...additions,
 				...(setUpdate.scope === scope ? [] : ["", "Moves the entire rule, including previously approved values."]),
 				...(draft.changed() ? ["Edited conditions apply to all approved values."] : []),
 				...(setUpdate.mismatch && !draft.ready() ? [`PR number: ${setUpdate.mismatch.previous} → ${setUpdate.mismatch.current}. Resolve the mismatch before updating.`] : []),
@@ -107,7 +106,7 @@ export async function editShellAllowRule(
 			const selected = await ui.select(title, [...(draft.ready() ? [action] : []), ...rows.keys(), scopeRow, "Cancel"], permission);
 			if (draft.ready() && selected === action) return draft.decision(scope);
 			if (selected === scopeRow) {
-				const next = await ui.select(`Save ${shellLabel} allow rule scope`, scopes, permission);
+				const next = await ui.select("Save Bash allow rule scope", scopes, permission);
 				scope = scopes.find((candidate) => candidate === next) ?? scope;
 				continue;
 			}
@@ -159,7 +158,7 @@ export async function editShellAllowRule(
 	let scope: BashRuleScope = "session";
 	let commandRegex: string | undefined;
 	let draftRegex = exactRuleSource(command);
-	const heading = `Save ${shellLabel} allow rule\n\nCommand: ${command}`;
+	const heading = `Save Bash allow rule\n\nCommand: ${command}`;
 	const argumentHint = parsed ? `Executable: ${parsed.executable} (fixed)`
 		: "No editable Bash arguments. You can save the exact command or use a full-command regex.";
 
@@ -196,7 +195,7 @@ export async function editShellAllowRule(
 			return { type: "save", scope, mode: "arguments", pattern: createBashArgumentPattern(parsed, choices) };
 		}
 		if (selected === scopeRow) {
-			const next = await ui.select(`Save ${shellLabel} allow rule scope\n\nCommand: ${command}`, scopes, permission);
+			const next = await ui.select(`Save Bash allow rule scope\n\nCommand: ${command}`, scopes, permission);
 			scope = scopes.find((item) => item === next) ?? scope;
 			continue;
 		}
@@ -205,7 +204,7 @@ export async function editShellAllowRule(
 			continue;
 		}
 		if (selected === regexRow) {
-			const source = await editPattern(ui, `${shellLabel} full-command regex\n\nCommand: ${command}`, draftRegex, (input) => {
+			const source = await editPattern(ui, `Bash full-command regex\n\nCommand: ${command}`, draftRegex, (input) => {
 				if (!input.trim()) throw new Error("Enter a regex that matches the current command.");
 				if (!new RegExp(input).test(command)) throw new Error("The regex must match the current command.");
 			});

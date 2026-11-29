@@ -141,7 +141,7 @@ test("saves an argument rule in the chosen directory scope and reloads it", asyn
 			},
 			notify: () => {},
 		},
-	}, "bash", "review-tool docs/example.md", sessionRules, [], await loadConfigs(context));
+	}, "review-tool docs/example.md", sessionRules, [], await loadConfigs(context));
 	assert.equal(result, undefined);
 	assert.deepEqual(answers, []);
 	assert.deepEqual(sessionRules, []);
@@ -154,5 +154,5 @@ test("saves an argument rule in the chosen directory scope and reloads it", asyn
 	assert.equal(structured[0]!.scope, "directory");
 	const saved = JSON.parse(await readFile(join(cwd, ".pi", "tool-guard.json"), "utf8"));
 	assert.ok(saved.bash.allow.some((rule: any) => rule.argumentPattern));
-	assert.equal(await confirmShell({ ...context, hasUI: false }, "bash", variant, [], [], reloaded), undefined);
+	assert.equal(await confirmShell({ ...context, hasUI: false }, variant, [], [], reloaded), undefined);
 });

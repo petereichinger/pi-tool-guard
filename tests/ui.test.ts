@@ -121,7 +121,7 @@ for (const modes of [[], ["Any number"], ["Any number", "Exact"]]) {
 			}
 			select("Save & allow · Session");
 		});
-		const result = await editShellAllowRuleTui(ui, "Bash", graphqlCommand, await parseBashArgumentCommand(graphqlCommand), ["session"], false);
+		const result = await editShellAllowRuleTui(ui, graphqlCommand, await parseBashArgumentCommand(graphqlCommand), ["session"], false);
 		assert.deepEqual(result, {
 			type: "save", scope: "session", mode: "graphql",
 			pattern: { kind: "gh-graphql", host: "github.com", owner: "octocat", repo: "example", query: normalizedGraphqlQuery, number },
@@ -153,7 +153,7 @@ for (const modes of [[], ["Any number"], ["Any number", "Exact"]]) {
 				return choice;
 			},
 			editor: async () => { throw new Error("GraphQL number matching must not open a text editor"); },
-		}, "Bash", graphqlCommand, await parseBashArgumentCommand(graphqlCommand), ["session"], false);
+		}, graphqlCommand, await parseBashArgumentCommand(graphqlCommand), ["session"], false);
 		assert.deepEqual(result, {
 			type: "save", scope: "session", mode: "graphql",
 			pattern: { kind: "gh-graphql", host: "github.com", owner: "octocat", repo: "example", query: normalizedGraphqlQuery, number },
@@ -180,8 +180,8 @@ test("TUI and fallback make one exact flag optional without widening the rest", 
 		},
 		async editor() { assert.fail("Unexpected regex editor"); },
 	};
-	const result = await editShellAllowRuleTui(tui, "Bash", command, parsed, ["session"], false);
-	assert.deepEqual(await editShellAllowRule(fallback, "Bash", command, parsed, ["session"], false), result);
+	const result = await editShellAllowRuleTui(tui, command, parsed, ["session"], false);
+	assert.deepEqual(await editShellAllowRule(fallback, command, parsed, ["session"], false), result);
 	assert.ok(result?.type === "save" && result.mode === "arguments");
 	const compiled = compileBashArgumentPattern(JSON.parse(JSON.stringify(result.pattern)));
 	for (const source of [command, "fd -d 3 . ~/docs"]) {
@@ -206,7 +206,7 @@ test("TUI toggles a repeatable group without changing its match mode", async () 
 			}
 			press(ctrlEnter);
 		});
-		const result = await editShellAllowRuleTui(ui, "Bash", command, parsed, ["session"], false);
+		const result = await editShellAllowRuleTui(ui, command, parsed, ["session"], false);
 		assert.ok(result?.type === "save" && result.mode === "arguments");
 		const compiled = compileBashArgumentPattern(result.pattern);
 		for (const [source, expected] of [["gcc fixed", !required], ["gcc -I other -I third fixed", true], ["gcc -I fixed", false], ["gcc -L other fixed", false]] as const) {
@@ -234,7 +234,7 @@ test("TUI applies the built-in path pattern without opening an editor", async ()
 		assert.ok(screen.render(12).every((line) => visibleWidth(line) <= 12));
 		press(down, enter);
 	});
-	const result = await editShellAllowRuleTui(ui, "Bash", command, parsed, ["session", "directory", "global"], false);
+	const result = await editShellAllowRuleTui(ui, command, parsed, ["session", "directory", "global"], false);
 	assert.ok(result?.type === "save" && result.mode === "arguments");
 	assert.equal(result.scope, "directory");
 	const pattern = compileBashArgumentPattern(result.pattern);
@@ -258,7 +258,7 @@ test("TUI groups operands on the main screen without hiding preceding options", 
 			assert.doesNotMatch(content, /Change argument groups…|Group arguments…|Pathspecs|Arguments \[/);
 			press(esc);
 		});
-		assert.equal(await editShellAllowRuleTui(ui, "Bash", command, await parseBashArgumentCommand(command), ["session"], false), undefined);
+		assert.equal(await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session"], false), undefined);
 	}
 });
 
@@ -279,7 +279,7 @@ test("TUI suggests independent groups for adjacent paths and numbers without --"
 		assert.match(view(), /^  \[Any number\] 1 2$/m);
 		select("Save & allow · Session");
 	});
-	const result = await editShellAllowRuleTui(ui, "Bash", command, await parseBashArgumentCommand(command), ["session"], false);
+	const result = await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session"], false);
 	assert.ok(result?.type === "save" && result.mode === "arguments");
 });
 
@@ -296,7 +296,7 @@ test("TUI Advanced menu orders regex, grouping, fixed prefix, batch, and Back", 
 			assert.deepEqual(rows(), expected);
 			press(esc, esc);
 		});
-		assert.equal(await editShellAllowRuleTui(ui, "Bash", command, await parseBashArgumentCommand(command), ["session"], canSaveBatch), undefined);
+		assert.equal(await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session"], canSaveBatch), undefined);
 	}
 });
 
@@ -318,7 +318,7 @@ test("TUI group menus put matching first and retain individual editing", async (
 			assert.ok(view().split("\n").includes(`> ${expected[0]}`));
 			press(esc, esc);
 		});
-		assert.equal(await editShellAllowRuleTui(ui, "Bash", command, await parseBashArgumentCommand(command), ["session"], false), undefined);
+		assert.equal(await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session"], false), undefined);
 	}
 });
 
@@ -339,7 +339,7 @@ test("TUI ungroup removes the group rule and preselects the first still exact ar
 		assert.doesNotMatch(view(), /\[Any path\]/);
 		select("Save & allow · Session");
 	});
-	const result = await editShellAllowRuleTui(ui, "Bash", command, await parseBashArgumentCommand(command), ["session"], false);
+	const result = await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session"], false);
 	assert.ok(result?.type === "save" && result.mode === "arguments");
 	const compiled = compileBashArgumentPattern(result.pattern);
 	assert.ok(matchesBashArgumentPattern(compiled, (await parseBashArgumentCommand('tool --flag "a b.md" c.md --limit 3'))!));
@@ -356,7 +356,7 @@ test("TUI saves type matching and wildcard groups before a fixed suffix without 
 		assert.match(view(), /^> \[Any number\] "1" 2$/m);
 		press(down, down, down, enter);
 	});
-	const result = await editShellAllowRuleTui(ui, "Bash", command, await parseBashArgumentCommand(command), ["session"], false);
+	const result = await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session"], false);
 	assert.ok(result?.type === "save" && result.mode === "arguments");
 	const compiled = compileBashArgumentPattern(result.pattern);
 	for (const source of [
@@ -381,7 +381,7 @@ test("TUI path group patterns constrain each repeated path to the selected direc
 		assert.match(view(), /^> \[docs\/<anypath>\] "docs\/a b.md" docs\/index.md$/m);
 		press(down, down, down, enter);
 	});
-	const result = await editShellAllowRuleTui(ui, "Bash", command, await parseBashArgumentCommand(command), ["session"], false);
+	const result = await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session"], false);
 	assert.ok(result?.type === "save" && result.mode === "arguments");
 	const compiled = compileBashArgumentPattern(result.pattern);
 	for (const source of [
@@ -411,7 +411,7 @@ test("TUI aligns new approved-set values beside the affected arguments", async (
 		assert.doesNotMatch(view(), /Save & allow|Save exact command|Save as new rule|Advanced…|Allow and update rule/);
 		select("Update rule · Session");
 	});
-	const result = await editShellAllowRuleTui(ui, "Bash", command, parsed, ["session"], false, {
+	const result = await editShellAllowRuleTui(ui, command, parsed, ["session"], false, {
 		pattern: createBashArgumentPattern(parsed, suggestArgumentSets(parsed)),
 		scope: "session", additions: [{ index: 4, argument: "--json", values: ["title"] }, { index: 6, argument: "--jq", values: ["title"] }],
 	});
@@ -441,7 +441,7 @@ test("TUI update starts at the source scope and Ctrl+Enter updates without editi
 		assert.match(view(), /^> \[Exact\] 13310$/m);
 		press(ctrlEnter);
 	});
-	const result = await editShellAllowRuleTui(ui, "Bash", command, parsed, ["session", "directory", "global"], true, {
+	const result = await editShellAllowRuleTui(ui, command, parsed, ["session", "directory", "global"], true, {
 		pattern: createBashArgumentPattern(parsed, suggestArgumentSets(parsed)),
 		scope: "directory", additions: [{ index: 4, argument: "--json", values: ["title"] }],
 	});
@@ -466,7 +466,7 @@ test("TUI update scope cycling labels a whole-rule move and retains inline addit
 		assert.match(view(), /^> Update rule · Session\s+\[Ctrl\+Enter\]$/m);
 		press(tab, ctrlEnter);
 	});
-	const result = await editShellAllowRuleTui(ui, "Bash", command, parsed, ["session", "directory", "global"], false, {
+	const result = await editShellAllowRuleTui(ui, command, parsed, ["session", "directory", "global"], false, {
 		pattern: createBashArgumentPattern(parsed, suggestArgumentSets(parsed)),
 		scope: "session", additions: [{ index: 4, argument: "--json", values: ["title"] }],
 	});
@@ -493,7 +493,7 @@ test("TUI similar rule review highlights the mismatch and disables save until ed
 		assert.match(view(), /^> \[Any number\] 13311$/m);
 		press(ctrlEnter);
 	});
-	const result = await editShellAllowRuleTui(ui, "Bash", command, parsed, ["session"], false, {
+	const result = await editShellAllowRuleTui(ui, command, parsed, ["session"], false, {
 		scope: "session", pattern, additions: [], mismatch: { index: 2, patternIndex: 2, previous: "13310", current: "13311" },
 	});
 	assert.ok(result?.type === "expand-set-rule" && result.pattern);
@@ -527,7 +527,7 @@ test("TUI update edits a number on main and preserves unrelated conditions", asy
 		assert.match(view(), /^> \[Any number\] 13310$/m);
 		select("Move and update rule · Session → Directory");
 	});
-	const result = await editShellAllowRuleTui(ui, "Bash", command, parsed, ["session", "directory"], false, {
+	const result = await editShellAllowRuleTui(ui, command, parsed, ["session", "directory"], false, {
 		scope: "session", pattern, additions: [{ index: 4, argument: "--json", values: ["title"] }],
 	});
 	const expected = structuredClone(before);
@@ -550,7 +550,7 @@ test("TUI updates a bound option group without changing its flag or field set", 
 		assert.match(view(), /Edited conditions apply to all approved values/);
 		select("Update rule · Session");
 	});
-	const result = await editShellAllowRuleTui(ui, "Bash", command, parsed, ["session"], false, {
+	const result = await editShellAllowRuleTui(ui, command, parsed, ["session"], false, {
 		scope: "session", pattern, additions: [{ index: 7, argument: "--json", values: ["title"] }],
 	});
 	assert.ok(result?.type === "expand-set-rule" && result.pattern);
@@ -580,7 +580,7 @@ test("RPC update edits a uniquely bound numeric argument and preserves other con
 			return choice;
 		},
 		editor: async () => { throw new Error("Number matching must not open a text editor"); },
-	}, "Bash", command, parsed, ["session"], false, {
+	}, command, parsed, ["session"], false, {
 		scope: "session", pattern, additions: [{ index: 4, argument: "--json", values: ["title"] }],
 	});
 	const expected = structuredClone(before);
@@ -618,7 +618,7 @@ test("RPC update starts at the source scope and moves only through the scope row
 			return "Move and update rule · Directory → Global";
 		},
 		editor: async () => { throw new Error("Update-only mode must not edit conditions"); },
-	}, "Bash", command, parsed, ["session", "directory", "global"], true, {
+	}, command, parsed, ["session", "directory", "global"], true, {
 		pattern: createBashArgumentPattern(parsed, suggestArgumentSets(parsed)),
 		scope: "directory", additions: [{ index: 4, argument: "--json", values: ["title"] }],
 	});
@@ -637,7 +637,7 @@ test("TUI applies the built-in URL pattern without opening an editor", async () 
 		assert.doesNotMatch(view(), /Regex:/);
 		press(down, down, enter);
 	});
-	const result = await editShellAllowRuleTui(ui, "Bash", command, await parseBashArgumentCommand(command), ["session"], false);
+	const result = await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session"], false);
 	assert.ok(result?.type === "save" && result.mode === "arguments");
 	const compiled = compileBashArgumentPattern(result.pattern);
 	assert.ok(matchesBashArgumentPattern(compiled, (await parseBashArgumentCommand("tool https://c.example/a done"))!));
@@ -655,7 +655,7 @@ test("TUI wildcard keeps attached option names and separate flag–value pairs i
 			select("Wildcard (.*)");
 			select("Save & allow · Session");
 		});
-		const result = await editShellAllowRuleTui(ui, "Bash", original, await parseBashArgumentCommand(original), ["session"], false);
+		const result = await editShellAllowRuleTui(ui, original, await parseBashArgumentCommand(original), ["session"], false);
 		assert.ok(result?.type === "save" && result.mode === "arguments");
 		const compiled = compileBashArgumentPattern(result.pattern);
 		assert.ok(matchesBashArgumentPattern(compiled, (await parseBashArgumentCommand(allowed))!));
@@ -675,7 +675,7 @@ test("TUI typed defaults retain scope wrapping past unavailable Repo", async () 
 		assert.match(view(), /Save & allow · Global/);
 		press(down, enter);
 	});
-	const result = await editShellAllowRuleTui(ui, "Bash", command, await parseBashArgumentCommand(command), ["session", "directory", "global"], false);
+	const result = await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session", "directory", "global"], false);
 	assert.ok(result?.type === "save" && result.mode === "arguments");
 	assert.equal(result.scope, "global");
 });
@@ -692,7 +692,7 @@ test("TUI validates a full-command regex and retains it when changing scope", as
 		assert.match(view(), /Save & allow · Repo/);
 		press(up, enter);
 	});
-	assert.deepEqual(await editShellAllowRuleTui(ui, "Bash", command, await parseBashArgumentCommand(command), ["session", "directory", "repo", "global"], false), {
+	assert.deepEqual(await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session", "directory", "repo", "global"], false), {
 		type: "save", scope: "repo", mode: "regex", source: "^npm install .+$",
 	});
 });
@@ -737,7 +737,7 @@ test("TUI automatically saves typed groups as one or more complete items", async
 			assert.match(view(), /Save & allow.*Ctrl\+Enter/);
 			press(tab, ctrlEnter);
 		});
-		const result = await editShellAllowRuleTui(ui, "Bash", command, await parseBashArgumentCommand(command), ["session", "directory"], false);
+		const result = await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session", "directory"], false);
 		assert.ok(result?.type === "save" && result.mode === "arguments", command);
 		assert.equal(result.scope, "directory");
 		const compiled = compileBashArgumentPattern(result.pattern);
@@ -747,22 +747,16 @@ test("TUI automatically saves typed groups as one or more complete items", async
 });
 
 test("TUI leaves unsupported groups and single arguments exact by default", async () => {
-	for (const [shell, command, parsed] of [
-		...["tool --tag=a --tag=b", "rg -g '*.ts' -g '*.js' needle", "tool -- first 2 a.txt", "tool --flag word a.txt 2 https://example.com '$value'"].map((command) => ["Bash", command, true] as const),
-		["PowerShell", "Get-Item a.txt", false],
+	for (const command of [
+		"tool --tag=a --tag=b", "rg -g '*.ts' -g '*.js' needle", "tool -- first 2 a.txt", "tool --flag word a.txt 2 https://example.com '$value'",
 	] as const) {
 		const ui = customUI((screen, isClosed) => {
-			const { press, view, select } = control(screen);
+			const { press, view } = control(screen);
 			assert.doesNotMatch(view(), /\[(?:Any |Wildcard|-[IL] <path>)/);
 			assert.equal(isClosed(), false);
-			if (parsed) press(ctrlEnter);
-			else {
-				press(ctrlEnter);
-				assert.equal(isClosed(), false);
-				select("Save exact command · Session");
-			}
+			press(ctrlEnter);
 		});
-		assert.deepEqual(await editShellAllowRuleTui(ui, shell, command, parsed ? await parseBashArgumentCommand(command) : undefined, ["session"], false), {
+		assert.deepEqual(await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session"], false), {
 			type: "save", scope: "session", mode: "exact",
 		}, command);
 	}
@@ -779,7 +773,7 @@ test("TUI manually grouping paths keeps an exact list", async () => {
 		assert.match(view(), /^> \[Exact list\] a.txt b.txt$/m);
 		press(ctrlEnter);
 	});
-	assert.deepEqual(await editShellAllowRuleTui(ui, "Bash", command, await parseBashArgumentCommand(command), ["session"], false), {
+	assert.deepEqual(await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session"], false), {
 		type: "save", scope: "session", mode: "exact",
 	});
 });
@@ -811,7 +805,7 @@ test("TUI Ctrl+Enter does not save in submenus, pattern forms, or regex mode", a
 		assert.match(view(), /Full-command regex: /);
 		select("Save & allow · Session");
 	});
-	const result = await editShellAllowRuleTui(ui, "Bash", command, await parseBashArgumentCommand(command), ["session"], false);
+	const result = await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session"], false);
 	assert.ok(result?.type === "save" && result.mode === "regex");
 });
 
@@ -861,7 +855,7 @@ test("TUI aligns mode columns and dims exact modes even on the selected row", as
 		assert.ok(screen.render(12).every((line) => visibleWidth(line) <= 12));
 		press(esc);
 	}, (color, text) => { colors.push({ color, text }); return text; });
-	assert.equal(await editShellAllowRuleTui(ui, "Bash", command, await parseBashArgumentCommand(command), ["session"], false), undefined);
+	assert.equal(await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session"], false), undefined);
 });
 
 test("TUI aligns against off-screen wide modes and preserves values on narrow panes", async () => {
@@ -891,7 +885,7 @@ test("TUI aligns against off-screen wide modes and preserves values on narrow pa
 		assert.ok(narrow.some((line) => /^> \[.*\] +資料\//.test(line)));
 		press(esc);
 	});
-	assert.equal(await editShellAllowRuleTui(ui, "Bash", command, await parseBashArgumentCommand(command), ["session"], false), undefined);
+	assert.equal(await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session"], false), undefined);
 });
 
 test("interactive permissions use Pi's native selector with permission status", async () => {
@@ -1006,39 +1000,3 @@ test("rpc regex editing returns to the unified menu before saving", async () => 
 			"Scope: session", "Save & allow", "Cancel",
 		]);
 });
-
-for (const mode of ["tui", "rpc"] as const) {
-	test(`${mode} PowerShell permissions identify the guarded shell`, async () => {
-		const requests: Array<{ title: string; options: string[] }> = [];
-		const ctx = {
-			mode,
-			ui: {
-				select: async (title: string, options: string[]) => {
-					requests.push({ title, options });
-					return "Deny";
-				},
-			},
-		};
-		const command = "Remove-Item tmp";
-		const evaluatedCommand = {
-			index: 0,
-			command,
-			name: "powershell",
-			reason: "PowerShell scripts require explicit approval",
-			allowedOnce: false,
-		};
-
-		const decision = await selectBashDecision(
-			ctx,
-			{ commands: [evaluatedCommand], pendingDangerous: [evaluatedCommand] },
-			{ parserAvailable: true, commands: [evaluatedCommand] },
-			0,
-			{ repoLocation: undefined } as any,
-			"PowerShell",
-		);
-
-		assert.deepEqual(decision, { type: "block" });
-		assert.match(requests[0]!.title, /^Allow powershell command\?/);
-		assert.deepEqual(requests[0]!.options, ["Allow for this session", "Save allow rule…", "Allow once", "Deny"]);
-	});
-}

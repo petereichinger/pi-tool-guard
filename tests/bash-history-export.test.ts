@@ -130,10 +130,50 @@ test("ambiguous transcript IDs and failed descriptions stay metadata-only", asyn
 	assert.ok(!result.includes("PRIVATE_ERROR"));
 });
 
-test("artifact byte size is bounded", async () => {
+test("the byte budget automatically pages reviews instead of failing the export", async () => {
+	const { ctx } = runtime([transcript("one"), decision("one", true), transcript("two"), decision("two", true)]);
+	const describe = async () => ({ value: "界".repeat(6_000) });
+	const first = await buildBashHistoryExport(ctx, {}, describe);
+	const page = JSON.parse(first);
+	assert.ok(Buffer.byteLength(first) <= 32_768);
+	assert.equal(page.records.length, 1);
+	assert.equal(page.records[0].source.toolCallId, "two");
+	assert.equal(page.records[0].availability, "review");
+	assert.equal(page.nextOffset, 1);
+	const next = JSON.parse(await buildBashHistoryExport(ctx, { offset: page.nextOffset }, describe));
+	assert.equal(next.records[0].source.toolCallId, "one");
+	assert.equal(next.records[0].availability, "review");
+	assert.equal(next.nextOffset, null);
+});
+
+test("a review too large to fit alone retains decision metadata", async () => {
 	const { ctx } = runtime([transcript("large"), decision("large", true)]);
-	await assert.rejects(buildBashHistoryExport(ctx, {}, async () => ({ value: "x".repeat(40_000) })), /too large/);
-	await assert.rejects(buildBashHistoryExport(ctx, {}, async () => ({ value: "界".repeat(12_000) })), /too large/);
+	for (const value of ["x".repeat(40_000), "界".repeat(12_000)]) {
+		const report = await buildBashHistoryExport(ctx, {}, async () => ({ value }));
+		assert.ok(Buffer.byteLength(report) <= 32_768);
+		const [record] = JSON.parse(report).records;
+		assert.equal(record.availability, "metadata_only");
+		assert.equal(record.reviewOmitted, "size_limit");
+		assert.equal(record.review, undefined);
+		assert.deepEqual(record.actions, [{ type: "allow-once", indexes: [0] }]);
+	}
+});
+
+test("oversized decisions still reach preview and save, with omissions marked", async (t) => {
+	const { ctx, previews } = runtime([decision("older", true), decision("large", true, {
+		actions: Array.from({ length: 64 }, () => ({ type: "allow-once", indexes: Array.from({ length: 128 }, (_, i) => i) })),
+	})]);
+	await temporary(t, ctx);
+	await exportBashHistory(ctx, "");
+	const saved = await report(ctx);
+	assert.deepEqual(previews, [saved]);
+	assert.ok(Buffer.byteLength(saved) <= 32_768);
+	const [large, older] = JSON.parse(saved).records;
+	assert.equal(large.source.toolCallId, "large");
+	assert.equal(large.outcome, "allowed");
+	assert.equal(large.truncated, true);
+	assert.equal(large.omittedActions, 64);
+	assert.equal(older.source.toolCallId, "older");
 });
 
 test("command saves exactly the RPC preview and announces only its unique path", async (t) => {

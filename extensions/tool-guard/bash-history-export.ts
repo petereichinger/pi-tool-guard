@@ -133,8 +133,6 @@ export async function buildBashHistoryExport(
 	const offset = bounded(input.offset, 0, Number.MAX_SAFE_INTEGER, 0);
 	const selected: BashDecisionRecord[] = [];
 	let seen = 0;
-	let length = 0;
-	let nextOffset: number | null = null;
 	for (let i = branch.length - 1; i >= 0; i--) {
 		const entry = branch[i]!;
 		if (entry.type !== "custom" || entry.customType !== BASH_HISTORY_ENTRY_TYPE) continue;
@@ -142,18 +140,22 @@ export async function buildBashHistoryExport(
 		if (!safe || (input.id === undefined && !input.all && safe.actions.length === 0)) continue;
 		if (input.id !== undefined && input.id !== ("toolCallId" in safe.source ? safe.source.toolCallId : safe.source.requestId)) continue;
 		if (seen++ < offset) continue;
-		const size = Buffer.byteLength(JSON.stringify(safe), "utf8") + 1;
-		if (selected.length === limit || length + size > MAX_ARTIFACT_LENGTH - 512) {
-			if (!selected.length) throw new Error("Record is too large to export. Use --offset to skip it.");
-			nextOffset = offset + selected.length;
-			break;
-		}
-		length += size;
 		selected.push(safe);
+		if (selected.length > limit) break;
 	}
 	const commands = transcriptCommands(branch);
-	const records = [];
-	for (const metadata of selected) {
+	const records: (BashDecisionRecord & {
+		availability: "metadata_only" | "review";
+		review?: unknown;
+		reviewOmitted?: "size_limit";
+		omittedItems?: number;
+		omittedActions?: number;
+	})[] = [];
+	const encode = () => JSON.stringify({ notice: NOTICE, records, offset, limit,
+		nextOffset: records.length < selected.length ? offset + records.length : null }, null, 2);
+	const fits = (artifact: string) => Buffer.byteLength(artifact, "utf8") <= MAX_ARTIFACT_LENGTH;
+	let artifact = encode();
+	for (const metadata of selected.slice(0, limit)) {
 		let review: unknown;
 		const source = metadata.source;
 		if ("toolCallId" in source && source.parentToolCallId === undefined) {
@@ -162,13 +164,28 @@ export async function buildBashHistoryExport(
 				try { review = await describe(command); } catch { /* Failed descriptions remain metadata-only. */ }
 			}
 		}
-		records.push({ ...metadata, ...(review === undefined ? { availability: "metadata_only" } : { availability: "review", review }) });
-	}
-	let artifact: string;
-	try { artifact = JSON.stringify({ notice: NOTICE, records, offset, limit, nextOffset }, null, 2); }
-	catch { throw new Error("Bash history export is unavailable."); }
-	if (Buffer.byteLength(artifact, "utf8") > MAX_ARTIFACT_LENGTH) {
-		throw new Error("Bash history export is too large. Reduce --limit or filter with --id.");
+		const metadataOnly = { ...metadata, availability: "metadata_only" as const };
+		records.push(review === undefined ? metadataOnly : { ...metadata, availability: "review", review });
+		let candidate: string;
+		try { candidate = encode(); }
+		catch {
+			records[records.length - 1] = metadataOnly;
+			candidate = encode();
+		}
+		if (fits(candidate)) {
+			artifact = candidate;
+			continue;
+		}
+		// Try the record on its own page before dropping any details.
+		if (records.length > 1) break;
+		records[0] = review === undefined ? metadataOnly : { ...metadataOnly, reviewOmitted: "size_limit" };
+		candidate = encode();
+		if (!fits(candidate)) {
+			records[0] = { ...records[0]!, items: [], actions: [], truncated: true,
+				omittedItems: metadata.items.length, omittedActions: metadata.actions.length };
+			candidate = encode();
+		}
+		artifact = candidate;
 	}
 	return artifact;
 }
@@ -208,7 +225,7 @@ export async function exportBashHistory(ctx: ExtensionCommandContext, args: stri
 	let artifact: string;
 	try { artifact = await buildBashHistoryExport(ctx, input); }
 	catch {
-		ctx.ui.notify("Could not build Bash history export. Reduce --limit, filter with --id, or skip a large record with --offset.", "error");
+		ctx.ui.notify("Could not read Bash decision history for this session.", "error");
 		return;
 	}
 	if (ctx.signal?.aborted) return;

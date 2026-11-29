@@ -6,7 +6,7 @@ The guard appends a versioned record with the outcome of the whole request and t
 
 ## Review with another agent
 
-1. Run `/guard export` to select calls with manual actions. Use `--all` for automatic decisions too, `--id ID` for one call or delegated request, and `--limit N` and `--offset N` to page through the results.
+1. Run `/guard export` to select calls with manual actions. Use `--all` for automatic decisions too, `--id ID` for one call or delegated request, and `--limit N` and `--offset N` to page through the results. If the report reaches its size limit, use the reported `nextOffset` to continue. A record too large for a page keeps at least its ID and outcome and marks omitted details.
 2. Inspect and confirm the redacted JSON in Pi. Pi then saves the report as a new file in the working directory. Export adds Bash syntax from the matching top-level transcript entry without copying raw commands, arguments, or paths. Known command and option names are retained; unknown names and values are redacted. Nested and delegated calls are metadata-only. Some syntax is unsupported; the review describes the transcript, not resolved runtime state.
 3. Give the export to the reviewer. Ask for narrow proposals based on repeated approvals, with cited call IDs and examples each rule must reject. Exclude denied and bypassed calls as evidence for allows. If redaction hides a necessary condition, ask the reviewer to flag the gap instead of guessing.
 

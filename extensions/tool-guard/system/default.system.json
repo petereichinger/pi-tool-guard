@@ -80,7 +80,10 @@
             { "names": ["-s", "--size"], "takes": "none" },
             { "names": ["-S"], "takes": "none" },
             { "names": ["-t"], "takes": "none" },
-            { "names": ["--time-style"], "takes": "token", "attached": true, "valuePattern": "long-iso" }
+            { "names": ["--time-style"], "takes": "token", "attached": true, "valuePattern": "long-iso" },
+            { "names": ["-b", "--escape"], "takes": "none" },
+            { "names": ["-v"], "takes": "none" },
+            { "names": ["-X"], "takes": "none" }
           ],
           "shortClusters": true,
           "operands": {
@@ -105,7 +108,8 @@
             { "names": ["-l", "--lines"], "takes": "none" },
             { "names": ["-L", "--max-line-length"], "takes": "none" },
             { "names": ["-m", "--chars"], "takes": "none" },
-            { "names": ["-w", "--words"], "takes": "none" }
+            { "names": ["-w", "--words"], "takes": "none" },
+            { "names": ["--total"], "takes": "token", "attached": true, "valuePattern": "auto|always|only|never" }
           ],
           "shortClusters": true,
           "operands": {
@@ -157,7 +161,8 @@
             { "names": ["-n", "--lines"], "takes": "unsigned-integer", "attached": true },
             { "names": ["-c", "--bytes"], "takes": "unsigned-integer", "attached": true },
             { "names": ["-q", "--quiet", "--silent"], "takes": "none" },
-            { "names": ["-v", "--verbose"], "takes": "none" }
+            { "names": ["-v", "--verbose"], "takes": "none" },
+            { "names": ["-z", "--zero-terminated"], "takes": "none" }
           ],
           "shortClusters": true,
           "operands": {
@@ -195,7 +200,8 @@
             { "names": ["-n", "--lines"], "takes": "unsigned-integer", "attached": true },
             { "names": ["-c", "--bytes"], "takes": "unsigned-integer", "attached": true },
             { "names": ["-q", "--quiet", "--silent"], "takes": "none" },
-            { "names": ["-v", "--verbose"], "takes": "none" }
+            { "names": ["-v", "--verbose"], "takes": "none" },
+            { "names": ["-z", "--zero-terminated"], "takes": "none" }
           ],
           "shortClusters": true,
           "operands": {
@@ -234,7 +240,13 @@
             { "names": ["-H", "--hidden"], "takes": "none" },
             { "names": ["-d", "--max-depth"], "takes": "unsigned-integer" },
             { "names": ["-p", "--full-path"], "takes": "none" },
-            { "names": ["-t", "--type"], "takes": "token", "valuePattern": "f|file|d|dir|directory|l|symlink|s|socket|p|pipe|b|block-device|c|char-device|x|executable|e|empty" }
+            { "names": ["-t", "--type"], "takes": "token", "valuePattern": "f|file|d|dir|directory|l|symlink|s|socket|p|pipe|b|block-device|c|char-device|x|executable|e|empty" },
+            { "names": ["-0", "--print0"], "takes": "none" },
+            { "names": ["-i", "--ignore-case"], "takes": "none" },
+            { "names": ["-s", "--case-sensitive"], "takes": "none" },
+            { "names": ["-F", "--fixed-strings"], "takes": "none" },
+            { "names": ["-g", "--glob"], "takes": "none" },
+            { "names": ["--max-results"], "takes": "unsigned-integer", "attached": true }
           ],
           "operands": {
             "type": "known-value",
@@ -623,7 +635,10 @@
         "redirects": "read-or-discard",
         "arguments": {
           "options": [
-            { "takes": "none", "names": ["-u", "--utc", "--universal"] }
+            { "takes": "none", "names": ["-u", "--utc", "--universal"] },
+            { "takes": "none", "names": ["--rfc-email"] },
+            { "takes": "token", "names": ["--date"], "attached": true },
+            { "takes": "token", "names": ["--reference"], "attached": true }
           ],
           "operands": {
             "type": "known-value",
@@ -691,7 +706,7 @@
         "arguments": {
           "options": [
             { "takes": "none", "names": ["-L", "--dereference"] },
-            { "takes": "none", "names": ["--file-system"] },
+            { "takes": "none", "names": ["-f", "--file-system"] },
             { "takes": "none", "names": ["-t", "--terse"] },
             { "takes": "token", "names": ["-c", "--format"], "attached": true },
             { "takes": "token", "names": ["--printf"], "attached": true }
@@ -719,7 +734,9 @@
             { "takes": "none", "names": ["-i", "--mime"] },
             { "takes": "none", "names": ["--mime-type"] },
             { "takes": "none", "names": ["--mime-encoding"] },
-            { "takes": "none", "names": ["-N", "--no-pad"] }
+            { "takes": "none", "names": ["-N", "--no-pad"] },
+            { "takes": "none", "names": ["-k", "--keep-going"] },
+            { "takes": "token", "names": ["-F", "--separator"], "attached": true }
           ],
           "shortClusters": true,
           "operands": {
@@ -744,7 +761,13 @@
             { "takes": "none", "names": ["-s", "--summarize"] },
             { "takes": "none", "names": ["-c", "--total"] },
             { "takes": "none", "names": ["-x", "--one-file-system"] },
-            { "takes": "unsigned-integer", "names": ["-d", "--max-depth"], "attached": true }
+            { "takes": "unsigned-integer", "names": ["-d", "--max-depth"], "attached": true },
+            { "takes": "none", "names": ["-k"] },
+            { "takes": "none", "names": ["-m"] },
+            { "takes": "none", "names": ["-b", "--bytes"] },
+            { "takes": "none", "names": ["--apparent-size"] },
+            { "takes": "none", "names": ["--inodes"] },
+            { "takes": "none", "names": ["-P", "--no-dereference"] }
           ],
           "shortClusters": true,
           "operands": {
@@ -770,7 +793,12 @@
             { "takes": "none", "names": ["-k"] },
             { "takes": "none", "names": ["-l", "--local"] },
             { "takes": "none", "names": ["-P", "--portability"] },
-            { "takes": "none", "names": ["-T", "--print-type"] }
+            { "takes": "none", "names": ["-T", "--print-type"] },
+            { "takes": "none", "names": ["-H", "--si"] },
+            { "takes": "none", "names": ["--total"] },
+            { "takes": "none", "names": ["--no-sync"] },
+            { "takes": "token", "names": ["-t", "--type"], "attached": true, "valuePattern": "[A-Za-z0-9][A-Za-z0-9._+-]*" },
+            { "takes": "token", "names": ["-x", "--exclude-type"], "attached": true, "valuePattern": "[A-Za-z0-9][A-Za-z0-9._+-]*" }
           ],
           "shortClusters": true,
           "operands": {
@@ -795,7 +823,9 @@
             { "takes": "index-list", "names": ["-f", "--fields"], "attached": true },
             { "takes": "token", "names": ["-d", "--delimiter"], "attached": true },
             { "takes": "none", "names": ["-s", "--only-delimited"] },
-            { "takes": "none", "names": ["--complement"] }
+            { "takes": "none", "names": ["--complement"] },
+            { "takes": "none", "names": ["-z", "--zero-terminated"] },
+            { "takes": "token", "names": ["--output-delimiter"], "attached": true }
           ],
           "operands": {
             "type": "known-value",
@@ -816,7 +846,9 @@
           "options": [
             { "takes": "none", "names": ["-s", "--quiet", "--silent"] },
             { "takes": "none", "names": ["-l", "--verbose"] },
-            { "takes": "unsigned-integer", "names": ["-n", "--bytes"], "attached": true }
+            { "takes": "unsigned-integer", "names": ["-n", "--bytes"], "attached": true },
+            { "takes": "none", "names": ["-b", "--print-bytes"] },
+            { "takes": "token", "names": ["-i", "--ignore-initial"], "attached": true, "valuePattern": "[0-9]+(?::[0-9]+)?" }
           ],
           "operands": {
             "type": "known-value",
@@ -840,7 +872,10 @@
             { "takes": "none", "names": ["-2"] },
             { "takes": "none", "names": ["-3"] },
             { "takes": "none", "names": ["--check-order"] },
-            { "takes": "none", "names": ["--nocheck-order"] }
+            { "takes": "none", "names": ["--nocheck-order"] },
+            { "takes": "none", "names": ["-z", "--zero-terminated"] },
+            { "takes": "none", "names": ["--total"] },
+            { "takes": "token", "names": ["--output-delimiter"], "attached": true }
           ],
           "shortClusters": true,
           "operands": {
@@ -869,7 +904,11 @@
             { "takes": "none", "names": ["-u", "--unique"] },
             { "takes": "none", "names": ["-V", "--version-sort"] },
             { "takes": "token", "names": ["-k", "--key"], "attached": true },
-            { "takes": "token", "names": ["-t", "--field-separator"], "attached": true }
+            { "takes": "token", "names": ["-t", "--field-separator"], "attached": true },
+            { "takes": "none", "names": ["-s", "--stable"] },
+            { "takes": "none", "names": ["-g", "--general-numeric-sort"] },
+            { "takes": "none", "names": ["-M", "--month-sort"] },
+            { "takes": "none", "names": ["-z", "--zero-terminated"] }
           ],
           "shortClusters": true,
           "operands": {
@@ -894,7 +933,9 @@
             { "takes": "none", "names": ["-u", "--unique"] },
             { "takes": "none", "names": ["-i", "--ignore-case"] },
             { "takes": "unsigned-integer", "names": ["-f", "--skip-fields"], "attached": true },
-            { "takes": "unsigned-integer", "names": ["-s", "--skip-chars"], "attached": true }
+            { "takes": "unsigned-integer", "names": ["-s", "--skip-chars"], "attached": true },
+            { "takes": "none", "names": ["-z", "--zero-terminated"] },
+            { "takes": "unsigned-integer", "names": ["-w", "--check-chars"], "attached": true }
           ],
           "shortClusters": true,
           "operands": {
@@ -921,7 +962,11 @@
             { "takes": "none", "names": ["-w", "--ignore-all-space"] },
             { "takes": "none", "names": ["-b", "--ignore-space-change"] },
             { "takes": "none", "names": ["-i", "--ignore-case"] },
-            { "takes": "none", "names": ["-B", "--ignore-blank-lines"] }
+            { "takes": "none", "names": ["-B", "--ignore-blank-lines"] },
+            { "takes": "none", "names": ["-s", "--report-identical-files"] },
+            { "takes": "none", "names": ["--strip-trailing-cr"] },
+            { "takes": "unsigned-integer", "names": ["-U"], "attached": true },
+            { "takes": "unsigned-integer", "names": ["-C"], "attached": true }
           ],
           "shortClusters": true,
           "operands": {
@@ -1035,7 +1080,10 @@
             { "takes": "unsigned-integer", "names": ["-m", "--max-count"], "attached": true },
             { "takes": "unsigned-integer", "names": ["-A", "--after-context"], "attached": true },
             { "takes": "unsigned-integer", "names": ["-B", "--before-context"], "attached": true },
-            { "takes": "unsigned-integer", "names": ["-C", "--context"], "attached": true }
+            { "takes": "unsigned-integer", "names": ["-C", "--context"], "attached": true },
+            { "takes": "none", "names": ["-o", "--only-matching"] },
+            { "takes": "none", "names": ["-L", "--files-without-match"] },
+            { "takes": "none", "names": ["-s", "--no-messages"] }
           ],
           "shortClusters": true,
           "operands": {
@@ -1116,7 +1164,12 @@
             { "takes": "unsigned-integer", "names": ["-m", "--max-count"], "attached": true },
             { "takes": "unsigned-integer", "names": ["-A", "--after-context"], "attached": true },
             { "takes": "unsigned-integer", "names": ["-B", "--before-context"], "attached": true },
-            { "takes": "unsigned-integer", "names": ["-C", "--context"], "attached": true }
+            { "takes": "unsigned-integer", "names": ["-C", "--context"], "attached": true },
+            { "takes": "none", "names": ["-o", "--only-matching"] },
+            { "takes": "none", "names": ["--count-matches"] },
+            { "takes": "none", "names": ["--json"] },
+            { "takes": "none", "names": ["--stats"] },
+            { "takes": "none", "names": ["-0", "--null"] }
           ],
           "shortClusters": true,
           "operands": {
@@ -1160,7 +1213,12 @@
             { "takes": "unsigned-integer", "names": ["-m", "--max-count"], "attached": true },
             { "takes": "unsigned-integer", "names": ["-A", "--after-context"], "attached": true },
             { "takes": "unsigned-integer", "names": ["-B", "--before-context"], "attached": true },
-            { "takes": "unsigned-integer", "names": ["-C", "--context"], "attached": true }
+            { "takes": "unsigned-integer", "names": ["-C", "--context"], "attached": true },
+            { "takes": "none", "names": ["-o", "--only-matching"] },
+            { "takes": "none", "names": ["--count-matches"] },
+            { "takes": "none", "names": ["--json"] },
+            { "takes": "none", "names": ["--stats"] },
+            { "takes": "none", "names": ["-0", "--null"] }
           ],
           "prefix": ["--no-config"],
           "shortClusters": true,

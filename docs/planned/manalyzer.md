@@ -1,1 +1,14 @@
-use man for each of the system guars and find out more variants that are read only
+# Manual review of System Bash rules
+
+**Status:** First pass complete; more existing commands remain to review.
+
+Start with executables already covered by the default System set. Use the installed `man` page to check exact option spellings, values, and operand counts. Add only forms the matcher can represent without granting file writes or external execution. Test allowed forms and nearby forms that must still prompt. Do not change redirect handling or deny precedence.
+
+The first pass added manual-verified forms for `ls`, `wc`, `head`, `tail`, `fd` (and `fdfind`), `date`, `stat`, `file`, `du`, `df`, `cut`, `cmp`, `comm`, `sort`, `uniq`, `diff`, `grep` (and its aliases), and `rg`. See [System Bash rules](../../README.md#system-bash-rules) for examples.
+
+## Open work
+
+- Review the remaining System executables, including shell builtins. Use the Bash manual for builtins rather than the similarly named external utilities.
+- Review `ps` selection syntax across implementations before adding formats or selectors. In procps, Unix `-u` requires a user list; BSD-style `u` selects an output format.
+- Review Git flags per subcommand without changing target or helper checks. For `find`, `sed`, `awk`, and `jq`, keep the expression or script grammar bounded; do not model structured arguments as unrestricted operands.
+- Check platform differences before adding short aliases with different meanings. Keep options that write files, run helpers, or follow indefinitely outside this review.

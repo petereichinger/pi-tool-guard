@@ -238,6 +238,37 @@ test("migrated utilities match supported queries and prompt for unsafe or unsupp
 	for (const source of rejected) assert.equal((await check(source, config))?.block, true, source);
 });
 
+test("manual-reviewed System variants keep option, operand, and redirect limits", async () => {
+	const config = await loadConfigs(ctx);
+	const cases = [
+		[["ls -bvX .", "ls --escape ."], ["ls --escape=always .", "ls --unknown ."]],
+		[["wc -l --total=only a b", "wc --total never a b"], ["wc --total=unknown a b", "wc --files0-from=list"]],
+		[["head -z -n2 input", "head --zero-terminated -- input"], ["head -z -n -2 input", "head -z -n2k input"]],
+		[["tail -z -n2 input", "tail --zero-terminated -- input"], ["tail -zf input", "tail --zero-terminated --follow input"]],
+		[["fd -0 -i -g --max-results=3 '*.ts' .", "fdfind -s -F --max-results 2 needle ."], ["fd -0 -X echo", "fd -F -l needle", "fd --max-results=-1 ."]],
+		[["date -u --date='@0' +%F", "date --reference=README.md", "date --rfc-email"], ["date --set=tomorrow", "date --date", "date --reference=README.md README.md"]],
+		[["stat -f ."], ["stat -f", "stat -f --file-system ."]],
+		[["file -k --separator=': ' README.md"], ["file -k --compile README.md", "file -k --preserve-date README.md", "file -k -z README.md"]],
+		[["du -kb .", "du -mP .", "du --apparent-size --inodes ."], ["du --inodes --files0-from=list", "du -kL ."]],
+		[["df -H --total --no-sync", "df -t ext4 --exclude-type=tmpfs"], ["df --total --sync", "df --type", "df --exclude-type=-tmpfs"]],
+		[["cut -z -d : -f1-3 --output-delimiter=, input"], ["cut -f1 --output-delimiter", "cut -z --zero-terminated input"]],
+		[["cmp -b -i16 a b", "cmp --ignore-initial=1:2 a b"], ["cmp -i 1: a b", "cmp -i1k a b", "cmp -b a b 2"]],
+		[["comm -z --total --output-delimiter=, a b"], ["comm --total a b c", "comm -z a"]],
+		[["sort -sz input", "sort -g input", "sort --month-sort input"], ["sort -z -o result input", "sort --stable --compress-program=gzip input"]],
+		[["uniq -z -w12 input", "uniq --check-chars=12 input"], ["uniq --check-chars=-1 input", "uniq -z input result"]],
+		[["diff -U0 a b", "diff -C 2 a b", "diff -s --strip-trailing-cr a b"], ["diff -U -1 a b", "diff -C2 a b c", "diff -s --strip-trailing-cr --unknown a b"]],
+		[["grep -os needle input", "grep --files-without-match needle input"], ["grep --only-matching=yes needle input", "grep -o --only-matching needle input"]],
+	];
+	for (const [accepted, rejected] of cases) {
+		for (const source of accepted) assert.equal(await check(source, config), undefined, source);
+		for (const source of [...rejected, `${accepted[0]} > output`]) {
+			assert.equal((await check(source, config))?.block, true, source);
+		}
+	}
+	const deny = compileStoredBashRule("^df -H", "session", "deny");
+	assert.match((await confirmShell(ctx, "df -H --total", [], [deny], config))!.reason, /denied by session deny rule/);
+});
+
 test("disabling System leaves no automatic command approvals in strict mode", async () => {
 	await writeFile(globalPath, JSON.stringify({ bash: { system: { enabled: false } } }));
 	invalidateConfigCache();
@@ -293,10 +324,17 @@ test("rg configured through the environment needs explicit --no-config or approv
 	try {
 		const config = await loadConfigs(ctx);
 		delete process.env.RIPGREP_CONFIG_PATH;
-		assert.equal(await check("rg -n needle input", config), undefined);
+		const variants = ["rg -n needle input", "rg --json needle input", "rg -o0 needle input", "rg --count-matches --stats needle input"];
+		for (const source of variants) assert.equal(await check(source, config), undefined, source);
 		process.env.RIPGREP_CONFIG_PATH = join(root, "rg-options");
-		assert.equal((await check("rg -n needle input", config))?.block, true);
-		assert.equal(await check("rg --no-config -n needle input", config), undefined);
+		for (const source of variants) {
+			assert.equal((await check(source, config))?.block, true, source);
+			assert.equal(await check(source.replace(/^rg /, "rg --no-config "), config), undefined, source);
+		}
+		for (const source of [
+			"rg --no-config --json --pre tool needle input", "rg --no-config --json -z needle input",
+			"rg --no-config --json=true needle input", "rg --no-config --json needle input > output",
+		]) assert.equal((await check(source, config))?.block, true, source);
 	} finally {
 		if (previous === undefined) delete process.env.RIPGREP_CONFIG_PATH;
 		else process.env.RIPGREP_CONFIG_PATH = previous;

@@ -359,6 +359,24 @@ test("rg allows only simple absolute path globs after a known search pattern", a
 	}
 });
 
+test("ls allows long ISO timestamps and relative globs that cannot expand to options", async () => {
+	const config = await loadConfigs(ctx);
+	const command = "ls -lt --time-style=long-iso bash-history-*.json";
+	for (const source of [command, `${command} | head -n 1`,
+		"ls -lt --time-style long-iso ./reports/?.json", "ls {reports,docs} bash-history-*.json"]) {
+		assert.equal(await check(source, config), undefined, source);
+	}
+	for (const source of [
+		"ls *.json", "ls ?report.json", "ls --*", "ls -*.json", "ls [ab]*.json", "ls reports/**/*.json",
+		"ls --time-style=+%s bash-history-*.json", "ls --time-style long-iso*", "ls --time-style=long-iso*",
+		"ls --time-style=long-iso --time-style long-iso", "ls --unknown bash-history-*.json",
+		`${command} > output`, `${command} | head -n 1 > output`,
+		"cat bash-history-*.json", "jq '.records[]' bash-history-*.json",
+	]) assert.equal((await check(source, config))?.block, true, source);
+	const deny = compileStoredBashRule("^ls -lt", "session", "deny");
+	assert.match((await confirmShell(ctx, command, [], [deny], config))!.reason, /denied by session deny rule/);
+});
+
 test("absolute globs remain nonmatching outside opted-in rg rules", async () => {
 	const config = await loadConfigs(ctx);
 	for (const source of [

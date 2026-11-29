@@ -88,11 +88,12 @@ test("CLI facts do not guess unknown contexts or compound wrapper semantics", as
 	assert.equal(analysis.commands.filter((risk) => risk.cliFacts).length, 3);
 });
 
-test("simple path globs and literal braces preserve context without resolving relative globs", async () => {
+test("simple path globs and literal braces preserve context and mark relative globs as unresolved", async () => {
 	const next = "rg -n needle README.md";
 	for (const separator of [";", " &&", " ||"]) {
 		const glob = await analyzeBash(`jq '.records[]' bash-history-*.json${separator} ${next}`);
-		assert.equal(glob.commands[0].cliFacts, undefined);
+		assert.deepEqual(glob.commands[0].cliFacts?.argv, [".records[]", "bash-history-*.json"]);
+		assert.deepEqual(glob.commands[0].cliFacts?.relativePathGlobIndexes, new Set([1]));
 		assert.deepEqual(glob.commands[1].cliFacts?.argv, ["-n", "needle", "README.md"]);
 
 		const brace = await analyzeBash(`rg -n needle docs/{implemented,planned}/index.md${separator} ${next}`);

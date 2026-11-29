@@ -45,26 +45,38 @@ function bracketArguments(node: any, env: NodeJS.ProcessEnv): (string | undefine
 	return [operator.text, staticShellWord(operand.text, env), "]"];
 }
 
-type CliArguments = Pick<CliCommandFacts, "argv" | "absolutePathGlobIndexes" | "withoutBraceExpansion">;
+type CliArguments = Pick<CliCommandFacts, "argv" | "absolutePathGlobIndexes" | "relativePathGlobIndexes" | "withoutBraceExpansion">;
 
 function cliArguments(node: any, executable: string, env: BashCommandContext["env"]): CliArguments | undefined {
 	const argv: string[] = [];
 	const literalArgv: string[] = [];
-	const globIndexes = new Set<number>();
-	const literalGlobIndexes = new Set<number>();
+	const absoluteGlobs = new Set<number>();
+	const literalAbsoluteGlobs = new Set<number>();
+	const relativeGlobs = new Set<number>();
+	const literalRelativeGlobs = new Set<number>();
+	const supportsExpansion = !["git", "cd", "ssh"].includes(executable);
 	let remaining = MAX_BRACE_WORDS;
 	for (const { text } of commandArgumentNodes(node)) {
 		const known = staticShellWord(text, env);
-		if (known !== undefined || (text.startsWith("/") && isSimplePathGlob(text))) {
-			if (known === undefined) {
-				globIndexes.add(argv.length);
-				literalGlobIndexes.add(literalArgv.length);
-			}
-			argv.push(known ?? text);
-			literalArgv.push(known ?? text);
+		if (known !== undefined) {
+			argv.push(known);
+			literalArgv.push(known);
 			continue;
 		}
-		if (["git", "cd", "ssh"].includes(executable)) return undefined;
+		if (isSimplePathGlob(text)) {
+			if (text.startsWith("/")) {
+				absoluteGlobs.add(argv.length);
+				literalAbsoluteGlobs.add(literalArgv.length);
+			} else if (supportsExpansion && !/^[-*?]/.test(text)) {
+				// A fixed, non-dash prefix prevents any match from becoming an option.
+				relativeGlobs.add(argv.length);
+				literalRelativeGlobs.add(literalArgv.length);
+			} else return undefined;
+			argv.push(text);
+			literalArgv.push(text);
+			continue;
+		}
+		if (!supportsExpansion) return undefined;
 		const expanded = expandLiteralBraceArgument(text, remaining);
 		if (!expanded) return undefined;
 		remaining -= expanded.length;
@@ -73,9 +85,12 @@ function cliArguments(node: any, executable: string, env: BashCommandContext["en
 	}
 	return {
 		argv,
-		...(globIndexes.size ? { absolutePathGlobIndexes: globIndexes } : {}),
+		...(absoluteGlobs.size ? { absolutePathGlobIndexes: absoluteGlobs } : {}),
+		...(relativeGlobs.size ? { relativePathGlobIndexes: relativeGlobs } : {}),
 		...(remaining < MAX_BRACE_WORDS ? { withoutBraceExpansion: {
-			argv: literalArgv, ...(literalGlobIndexes.size ? { absolutePathGlobIndexes: literalGlobIndexes } : {}),
+			argv: literalArgv,
+			...(literalAbsoluteGlobs.size ? { absolutePathGlobIndexes: literalAbsoluteGlobs } : {}),
+			...(literalRelativeGlobs.size ? { relativePathGlobIndexes: literalRelativeGlobs } : {}),
 		} } : {}),
 	};
 }

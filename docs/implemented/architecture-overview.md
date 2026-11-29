@@ -61,7 +61,7 @@ The normal session action saves an exact rule for the highlighted item. The rule
 
 The `git-workflow` set permits bounded staging (`git add`, including `-A`) and commits (`git commit`, including messages and `--amend`), not push. It does not extend to other repositories, linked worktrees, bare repositories, or unresolved targets. Git hooks may run; command and Git target denies still take priority. See [System Bash rules](../../README.md#system-bash-rules) for supported options.
 
-System rules cover specific command forms, not all invocations of a command name. They do not allow file-writing redirects. A rule can explicitly permit a recognized discard to `/dev/null`; unknown redirects are not treated as safe. Shell redirects use Bash policy, not the `write`/`edit` path gate.
+System rules cover specific command forms, not all invocations of a command name. A CLI rule can opt in to path glob operands that cannot expand to options. The matcher does not use globs as option values or count them as known operands. System rules do not allow file-writing redirects. A rule can explicitly permit a recognized discard to `/dev/null`; unknown redirects are not treated as safe. Shell redirects use Bash policy, not the `write`/`edit` path gate.
 
 ## Writes
 

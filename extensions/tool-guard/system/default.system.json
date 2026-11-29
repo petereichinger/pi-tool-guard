@@ -79,12 +79,14 @@
             { "names": ["-R", "--recursive"], "takes": "none" },
             { "names": ["-s", "--size"], "takes": "none" },
             { "names": ["-S"], "takes": "none" },
-            { "names": ["-t"], "takes": "none" }
+            { "names": ["-t"], "takes": "none" },
+            { "names": ["--time-style"], "takes": "token", "attached": true, "valuePattern": "long-iso" }
           ],
           "shortClusters": true,
           "operands": {
             "type": "known-value",
-            "min": 0
+            "min": 0,
+            "relativePathGlobs": true
           },
           "terminator": "--",
           "unknownOptions": "no-match"

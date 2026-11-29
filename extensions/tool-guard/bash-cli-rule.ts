@@ -7,7 +7,8 @@ export type CliCommandFacts = {
 	executable: string;
 	argv: string[];
 	absolutePathGlobIndexes?: ReadonlySet<number>;
-	withoutBraceExpansion?: { argv: string[]; absolutePathGlobIndexes?: ReadonlySet<number> };
+	relativePathGlobIndexes?: ReadonlySet<number>;
+	withoutBraceExpansion?: Pick<CliCommandFacts, "argv" | "absolutePathGlobIndexes" | "relativePathGlobIndexes">;
 	gitTargetResolved?: true;
 	gitExternalHelpersAbsent?: true;
 	gitOnlyStandardHelpers?: true;
@@ -34,7 +35,7 @@ export type CliRuleSpec = {
 			allowOptionLikeOperands?: true;
 			options: ({ names: string[]; maxOccurrences?: number } & ({ takes: "none" } | { takes: OptionValue; attached?: true; numericShorthand?: true; valuePattern?: string }))[];
 			shortClusters?: true;
-			operands: { type: "known-value"; min: number; max?: number; valuePattern?: string; absolutePathGlobs?: true };
+			operands: { type: "known-value"; min: number; max?: number; valuePattern?: string; absolutePathGlobs?: true; relativePathGlobs?: true };
 			terminator: "--";
 			unknownOptions: "no-match";
 		};
@@ -175,9 +176,9 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 	}
 	if (hasNumericShorthand && [...names].some((name) => /^-[0-9]$/.test(name))) return invalid();
 	const operands = args.operands;
-	if (!record(operands) || !keys(operands, ["type", "min"], ["max", "valuePattern", "absolutePathGlobs"]) ||
-		(Object.hasOwn(operands, "absolutePathGlobs") && (operands.absolutePathGlobs !== true ||
-			Object.hasOwn(operands, "max") || Object.hasOwn(operands, "valuePattern") || args.allowOptionLikeOperands === true)) ||
+	if (!record(operands) || !keys(operands, ["type", "min"], ["max", "valuePattern", "absolutePathGlobs", "relativePathGlobs"]) ||
+		["absolutePathGlobs", "relativePathGlobs"].some((key) => Object.hasOwn(operands, key) &&
+			(operands[key] !== true || Object.hasOwn(operands, "max") || Object.hasOwn(operands, "valuePattern") || args.allowOptionLikeOperands === true)) ||
 		(Object.hasOwn(operands, "valuePattern") && !validPattern(operands.valuePattern)) || operands.type !== "known-value" || !bound(operands.min) ||
 		(Object.hasOwn(operands, "max") && (!bound(operands.max) || operands.max < operands.min))) return invalid();
 	return {
@@ -199,7 +200,8 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 				...(args.shortClusters === true ? { shortClusters: true } : {}),
 				operands: { type: "known-value", min: operands.min, ...(typeof operands.max === "number" ? { max: operands.max } : {}),
 					...(typeof operands.valuePattern === "string" ? { valuePattern: operands.valuePattern } : {}),
-					...(operands.absolutePathGlobs === true ? { absolutePathGlobs: true } : {}) },
+					...(operands.absolutePathGlobs === true ? { absolutePathGlobs: true } : {}),
+					...(operands.relativePathGlobs === true ? { relativePathGlobs: true } : {}) },
 				terminator: "--",
 				unknownOptions: "no-match",
 			},
@@ -210,7 +212,7 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 export function matchesCliRule(rule: CliRuleSpec, facts: CliCommandFacts): boolean {
 	// Bash can disable brace expansion; the same rule must cover either argument vector.
 	return matchesCliInvocation(rule, facts) && (!facts.withoutBraceExpansion ||
-		matchesCliInvocation(rule, { ...facts, absolutePathGlobIndexes: undefined, ...facts.withoutBraceExpansion }));
+		matchesCliInvocation(rule, { ...facts, absolutePathGlobIndexes: undefined, relativePathGlobIndexes: undefined, ...facts.withoutBraceExpansion }));
 }
 
 function matchesCliInvocation(rule: CliRuleSpec, facts: CliCommandFacts): boolean {
@@ -223,7 +225,8 @@ function matchesCliInvocation(rule: CliRuleSpec, facts: CliCommandFacts): boolea
 		(rule.bashCommand.cwdDestination && facts.cwdDestination !== rule.bashCommand.cwdDestination) ||
 		(rule.bashCommand.envAbsent && (!facts.envKeys || rule.bashCommand.envAbsent.some((name) => facts.envKeys!.has(name))))) return false;
 	const { options, operands, terminator, shortClusters, prefix = [], leadingOptionPattern, leadingOperands = [], allowOptionLikeOperands } = rule.bashCommand.arguments;
-	const literal = (index: number) => facts.absolutePathGlobIndexes?.has(index) ? undefined : facts.argv[index];
+	const literal = (index: number) => facts.absolutePathGlobIndexes?.has(index) || facts.relativePathGlobIndexes?.has(index)
+		? undefined : facts.argv[index];
 	let start = 0;
 	if (leadingOptionPattern !== undefined) {
 		const first = literal(start++);
@@ -249,8 +252,9 @@ function matchesCliInvocation(rule: CliRuleSpec, facts: CliCommandFacts): boolea
 	for (let index = start; index < facts.argv.length; index += 1) {
 		const value = literal(index);
 		if (value === undefined) {
-			// An absolute glob cannot add options, but it may expand to zero or many paths.
-			if (!operands.absolutePathGlobs || count === 0) return false;
+			// Globs may expand to zero or many paths, so they do not count as known operands.
+			if (facts.absolutePathGlobIndexes?.has(index) ? !operands.absolutePathGlobs || count === 0
+				: !operands.relativePathGlobs || !facts.relativePathGlobIndexes?.has(index)) return false;
 			continue;
 		}
 		if (!allowOptionLikeOperands && !terminated && value === terminator) {

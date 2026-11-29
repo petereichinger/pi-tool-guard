@@ -23,11 +23,12 @@ function start(t: { after(fn: () => void): void }) {
 	const commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
 	const choices: string[] = [];
 	const previews: string[] = [];
+	const notices: string[] = [];
 	const ctx = {
 		cwd: root, mode: "rpc", hasUI: true, isProjectTrusted: () => false,
 		get sessionManager() { return manager; },
 		ui: {
-			select: async () => choices.shift(), notify() {},
+			select: async () => choices.shift(), notify: (message: string) => notices.push(message),
 			confirm: async (_title: string, preview: string) => { previews.push(preview); return true; },
 		},
 	};
@@ -37,7 +38,7 @@ function start(t: { after(fn: () => void): void }) {
 		appendEntry: (kind: string, data: unknown) => manager.appendCustomEntry(kind, data),
 	} as unknown as ExtensionAPI);
 	return {
-		choices, previews, ctx, events,
+		choices, previews, notices, ctx, events,
 		get manager() { return manager; },
 		reopen() { manager = SessionManager.open(manager.getSessionFile()!); },
 		async call(id: string, command: string, name = "bash") {
@@ -58,6 +59,21 @@ function start(t: { after(fn: () => void): void }) {
 		},
 	};
 }
+
+test("automatic Bash approval shows one summary and exports per-command rules", async (t) => {
+	const r = start(t);
+	const command = "cat PRIVATE_INPUT | wc -l";
+	assert.equal(await r.call("automatic", command), undefined);
+	assert.deepEqual(r.notices, ["Bash call allowed."]);
+
+	const { records } = await r.exportReport("--all");
+	assert.equal(records[0].outcome, "allowed");
+	assert.equal(records[0].command, command);
+	assert.deepEqual(records[0].items, [
+		{ index: 0, command: "cat PRIVATE_INPUT", decision: "allowed-rule", rule: { scope: "system", kind: "declarative", id: "cat.read" } },
+		{ index: 1, command: "wc -l", decision: "allowed-rule", rule: { scope: "system", kind: "declarative", id: "wc.count" } },
+	]);
+});
 
 test("reopened session exports the exact pipeline and maps a one-time approval to its stages", async (t) => {
 	const r = start(t);

@@ -200,6 +200,8 @@ Windows supports relative paths, native drive and share paths, and MSYS drive pa
 
 ### Bash decision history
 
+When a declarative rule helps authorize a Bash call, the UI shows one notice: “Bash call allowed.”
+
 Run `/guard export` to preview and save a JSON report of all Bash decision records with manual actions from the current Pi branch, newest first. Use `--all` to include automatic decisions or `--id ID` for an exact tool-call or delegated request ID match. `--limit N` and `--offset N` apply pagination only when supplied; there is no default page limit or artifact size cap.
 
 Version 2 history records retain the exact requested Bash command for all call types, including nested and delegated calls. Each analyzed item retains its original command text (before Git normalization when available), so manual action indexes map to commands. New records have no item or action size caps. Legacy version 1 records keep their recorded metadata, including any truncated flag. Their exact full command can be recovered only from an unambiguous matching top-level Bash transcript entry; otherwise they remain metadata-only. The report distinguishes manual actions from rule matches and authorization from execution.

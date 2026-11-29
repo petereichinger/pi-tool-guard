@@ -34,10 +34,6 @@ test("shipped policy approves only supported fd search layouts", async () => {
 	for (const source of ["fd -x echo", "fd -X echo", "fd --exec echo", "fd -l", "fd -Hx echo", "fd -d", "fd -d -- .", "fd -d -1", "fd -H --hidden .", "fd --unknown .", "fd -d3 .", "fd . > output", "fd . > output 2>/dev/null", "fd . 1>&2", "fd . <<< 'input'", "fd . ~/\u002a", "fd . ~other/docs", "fd . | wc -l > output", "(fd .) > output", "HOME=/tmp fd . ~/docs", "ssh fixture 'fd .'", "fd .; if true; then"]) {
 		assert.equal((await check(source, config))?.block, true, source);
 	}
-	const notices: string[] = [];
-	const ui = { ...ctx, hasUI: true, ui: { notify: (message: string) => notices.push(message) } };
-	assert.equal(await confirmShell(ui, fd, [], [], config), undefined);
-	assert.match(notices.join("\n"), /system rule fd\.search/);
 });
 
 test("System rules check both expanded and literal brace operands without changing redirect or deny precedence", async () => {

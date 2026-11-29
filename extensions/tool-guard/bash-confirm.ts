@@ -8,7 +8,6 @@ import type { BashDecisionCapture, BashDecisionOutcome } from "./bash-decision-h
 import { addExactRule, compileStoredBashRule, exactRuleSource, formatDisplayedBashCommand, matchingBashRule, ruleLabel } from "./rule-utils.ts";
 import type { PermissionRequestRunner } from "./permission-queue.ts";
 import { selectBashDecision } from "./ui.ts";
-import { systemSetForRule } from "./system-policy.ts";
 import type { BashRule, BashSetUpdate, GitTarget, LoadedConfigState } from "./types.ts";
 
 const runImmediately: PermissionRequestRunner = (request) => request();
@@ -87,14 +86,8 @@ export async function confirmShell(
 					if (isBypassed()) return allow("bypassed");
 					if (failure) return block(failure.outcome, failure.reason);
 				}
-				if (ctx.hasUI) {
-					const approvals = evaluation.commands.flatMap(({ command, ruleDecision }) => {
-						const rule = ruleDecision?.rule;
-						if (!rule?.cliRule) return [];
-						const set = systemSetForRule(rule);
-						return [`${rule.scope} rule ${rule.cliRule.id}${set ? ` (${set})` : ""}: ${command}`];
-					});
-					if (approvals.length) ctx.ui.notify(`Allowed by Bash policy:\n${approvals.join("\n")}`, "info");
+				if (ctx.hasUI && evaluation.commands.some(({ ruleDecision }) => ruleDecision?.rule.cliRule)) {
+					ctx.ui.notify("Bash call allowed.", "info");
 				}
 				return allow("allowed");
 			}

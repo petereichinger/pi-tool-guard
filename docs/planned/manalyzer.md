@@ -10,5 +10,7 @@ The first pass added manual-verified forms for `ls`, `wc`, `head`, `tail`, `fd` 
 
 - Review the remaining System executables, including shell builtins. Use the Bash manual for builtins rather than the similarly named external utilities.
 - Review `ps` selection syntax across implementations before adding formats or selectors. In procps, Unix `-u` requires a user list; BSD-style `u` selects an output format.
-- Review Git flags per subcommand without changing target or helper checks. For `find`, `sed`, `awk`, and `jq`, keep the expression or script grammar bounded; do not model structured arguments as unrestricted operands.
+- Continue the Git review per subcommand without changing target or helper checks. `status`, `diff`, `log`, `show`, and `ls-tree` now have additional documented forms. Defer syntax that requires optional attached values, such as `--porcelain=v2` and `--unified=0`, until the matcher can enforce it exactly.
+- For `find`, `sed`, `awk`, and `jq`, keep the expression or script grammar bounded; do not model structured arguments as unrestricted operands.
+- Review additional executable candidates separately. Path and text rules now cover `realpath`, `readlink`, `basename`, `dirname`, `tr`, `paste`, and `nl`. Candidates for a later pass include `sha256sum`, `cksum`, `od`, `man`, `tree`, and `xxd`.
 - Check platform differences before adding short aliases with different meanings. Keep options that write files, run helpers, or follow indefinitely outside this review.

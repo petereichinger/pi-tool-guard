@@ -29,6 +29,10 @@ const inspections = [
 	["git show --stat --oneline HEAD", "git.show"],
 	["git branch --show-current", "git.branch-list"],
 	["git log --decorate", "git.log"],
+	["git status --ignored --no-renames", "git.status"],
+	["git log --graph --oneline -4", "git.log"],
+	["git show --name-status HEAD", "git.show"],
+	["git ls-tree -l --full-name HEAD", "git.ls-tree"],
 ] as const;
 
 test("named Git inspections match existing bounded System rules", async () => {
@@ -45,9 +49,25 @@ test("named Git inspections match existing bounded System rules", async () => {
 		const disabled = { ...config, allowRules: config.allowRules.filter((entry) => entry !== rule) };
 		assert.equal((await confirmShell(ctx, source, [], [], disabled))?.block, true, id);
 	}
-	for (const source of ["git show --oneline --stat HEAD", "git log --decorate --oneline -4 HEAD"]) {
-		assert.equal(await run(source), undefined, source);
-	}
+	for (const source of [
+		"git show --oneline --stat HEAD", "git log --decorate --oneline -4 HEAD",
+		"git log --reverse --name-only -4", "git log --no-patch HEAD", "git show --patch HEAD",
+		"git show --numstat HEAD", "git ls-tree -d HEAD dir",
+	]) assert.equal(await run(source), undefined, source);
+});
+
+test("diff patch flags retain the existing target and helper checks", async () => {
+	const { ctx, config, gitDir, run } = await fixture("diff-flags");
+	const source = "git diff --patch -w --exit-code -- README.md";
+	assert.equal(await run(source), undefined);
+	const deny = compileStoredBashRule("^git diff --patch ", "session", "deny");
+	assert.match((await confirmShell(ctx, source, [], [deny], config))?.reason ?? "", /denied by/);
+	for (const disallowed of [
+		source + " > output", "git diff --patch --output=output", "git diff --patch --ext-diff",
+		"git diff --patch --textconv", "git diff --patch --no-index a b", "git -C missing diff --patch",
+	]) assert.equal((await run(disallowed))?.block, true, disallowed);
+	await writeFile(join(gitDir, "config"), "[diff \"custom\"]\n\tcommand = helper\n");
+	assert.equal((await run(source))?.block, true);
 });
 
 test("Git inspection additions do not approve writes, execution options, or follow-up forms", async () => {
@@ -75,6 +95,9 @@ test("Git inspection additions do not approve writes, execution options, or foll
 		"git -c core.pager=helper log --decorate",
 		"GIT_PAGER=helper git log --decorate",
 		"git log --format='%h %s'",
+		"git status --ignored=unknown", "git status --ignored README.md",
+		"git log --graph --show-signature", "git show --patch --textconv",
+		"git ls-tree -dl HEAD", "git ls-tree --full-name --format='%(objectname)' HEAD",
 		"git for-each-ref", "git check-ignore README.md", "git tag --sort=-version:refname",
 	]) assert.equal((await run(source))?.block, true, source);
 });

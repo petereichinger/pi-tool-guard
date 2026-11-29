@@ -269,6 +269,26 @@ test("manual-reviewed System variants keep option, operand, and redirect limits"
 	assert.match((await confirmShell(ctx, "df -H --total", [], [deny], config))!.reason, /denied by session deny rule/);
 });
 
+test("path and text utilities allow narrow stdout forms", async () => {
+	const config = await loadConfigs(ctx);
+	const cases = [
+		[["realpath -e .", "realpath --zero -- dir -file"], ["realpath -e", "realpath --unknown ."]],
+		[["readlink -f link", "readlink -n -- -link"], ["readlink -n", "readlink --canonicalize=bad link"]],
+		[["basename -- dir/file.txt .txt"], ["basename", "basename a b c", "basename -a a b"]],
+		[["dirname a/b c/d", "dirname -- -a/b"], ["dirname", "dirname --unknown a"]],
+		[["tr '[:lower:]' '[:upper:]'", "tr -ds '[:digit:]' ' '"], ["tr -d", "tr a b c", "tr -x a b"]],
+		[["paste -sz -d, a b", "paste --delimiters=, a b"], ["paste -d", "paste --unknown input"]],
+		[["nl -ba -nrz -w3 input", "nl --number-separator=': ' input"], ["nl -b", "nl -bpfoo input", "nl -w-1 input"]],
+	];
+	for (const [accepted, rejected] of cases) {
+		for (const source of accepted) assert.equal(await check(source, config), undefined, source);
+		for (const source of [...rejected, `${accepted[0]} > output`]) {
+			assert.equal((await check(source, config))?.block, true, source);
+		}
+	}
+	assert.equal(await check("cat input | tr a b | nl", config), undefined);
+});
+
 test("disabling System leaves no automatic command approvals in strict mode", async () => {
 	await writeFile(globalPath, JSON.stringify({ bash: { system: { enabled: false } } }));
 	invalidateConfigCache();

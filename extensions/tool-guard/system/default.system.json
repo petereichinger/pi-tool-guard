@@ -1337,6 +1337,131 @@
       }
     },
     {
+      "id": "realpath.resolve",
+      "description": "Print canonical paths",
+      "bashCommand": {
+        "executable": ["realpath"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "names": ["-e", "--canonicalize-existing"], "takes": "none" },
+            { "names": ["-m", "--canonicalize-missing"], "takes": "none" },
+            { "names": ["-s", "--strip", "--no-symlinks"], "takes": "none" },
+            { "names": ["-z", "--zero"], "takes": "none" }
+          ],
+          "operands": { "type": "known-value", "min": 1 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "readlink.inspect",
+      "description": "Print symbolic link targets or canonical paths",
+      "bashCommand": {
+        "executable": ["readlink"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "names": ["-f", "--canonicalize"], "takes": "none" },
+            { "names": ["-e", "--canonicalize-existing"], "takes": "none" },
+            { "names": ["-m", "--canonicalize-missing"], "takes": "none" },
+            { "names": ["-n", "--no-newline"], "takes": "none" },
+            { "names": ["-z", "--zero"], "takes": "none" }
+          ],
+          "operands": { "type": "known-value", "min": 1 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "basename.print",
+      "description": "Print the last path component, optionally removing a suffix",
+      "bashCommand": {
+        "executable": ["basename"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "operands": { "type": "known-value", "min": 1, "max": 2 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "dirname.print",
+      "description": "Print parent path components",
+      "bashCommand": {
+        "executable": ["dirname"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "operands": { "type": "known-value", "min": 1 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "tr.translate",
+      "description": "Translate or delete characters from standard input",
+      "bashCommand": {
+        "executable": ["tr"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "names": ["-c", "-C", "--complement"], "takes": "none" },
+            { "names": ["-d", "--delete"], "takes": "none" },
+            { "names": ["-s", "--squeeze-repeats"], "takes": "none" },
+            { "names": ["-t", "--truncate-set1"], "takes": "none" }
+          ],
+          "shortClusters": true,
+          "operands": { "type": "known-value", "min": 1, "max": 2 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "paste.merge",
+      "description": "Merge lines of files or standard input",
+      "bashCommand": {
+        "executable": ["paste"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "names": ["-s", "--serial"], "takes": "none" },
+            { "names": ["-z", "--zero-terminated"], "takes": "none" },
+            { "names": ["-d", "--delimiters"], "takes": "token", "attached": true }
+          ],
+          "shortClusters": true,
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "nl.number",
+      "description": "Number lines of files or standard input",
+      "bashCommand": {
+        "executable": ["nl"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "names": ["-b", "--body-numbering"], "takes": "token", "attached": true, "valuePattern": "a|t|n" },
+            { "names": ["-n", "--number-format"], "takes": "token", "attached": true, "valuePattern": "ln|rn|rz" },
+            { "names": ["-w", "--number-width"], "takes": "unsigned-integer", "attached": true },
+            { "names": ["-s", "--number-separator"], "takes": "token", "attached": true }
+          ],
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
       "id": "git.status",
       "description": "git status",
       "bashCommand": {
@@ -1345,6 +1470,8 @@
         "gitTarget": "resolved",
         "arguments": {
           "options": [
+            { "names": ["--ignored"], "takes": "none" },
+            { "names": ["--no-renames"], "takes": "none" },
             { "takes": "none", "names": ["-s", "--short"] },
             { "takes": "none", "names": ["-b", "--branch"] },
             { "takes": "none", "names": ["--porcelain"] },
@@ -1375,6 +1502,9 @@
         "gitTarget": "resolved",
         "arguments": {
           "options": [
+            { "names": ["-p", "--patch"], "takes": "none" },
+            { "names": ["-w", "--ignore-all-space"], "takes": "none" },
+            { "names": ["--exit-code"], "takes": "none" },
             { "takes": "none", "names": ["--stat"] },
             { "takes": "none", "names": ["--check"] },
             { "takes": "none", "names": ["--name-only"] },
@@ -1405,6 +1535,10 @@
         "gitTarget": "resolved",
         "arguments": {
           "options": [
+            { "names": ["--graph"], "takes": "none" },
+            { "names": ["--reverse"], "takes": "none" },
+            { "names": ["--name-only"], "takes": "none" },
+            { "names": ["-s", "--no-patch"], "takes": "none" },
             { "takes": "none", "names": ["--oneline"] },
             { "takes": "none", "names": ["--stat"] },
             { "takes": "none", "names": ["--decorate", "--no-decorate"] },
@@ -1434,6 +1568,9 @@
         "gitTarget": "resolved",
         "arguments": {
           "options": [
+            { "names": ["-p", "--patch"], "takes": "none" },
+            { "names": ["--name-status"], "takes": "none" },
+            { "names": ["--numstat"], "takes": "none" },
             { "takes": "none", "names": ["--stat"] },
             { "takes": "none", "names": ["--name-only"] },
             { "takes": "none", "names": ["--oneline"] },
@@ -1555,6 +1692,9 @@
         "gitTarget": "resolved",
         "arguments": {
           "options": [
+            { "names": ["-d"], "takes": "none" },
+            { "names": ["-l", "--long"], "takes": "none" },
+            { "names": ["--full-name"], "takes": "none" },
             { "takes": "none", "names": ["-r"] },
             { "takes": "none", "names": ["-t"] },
             { "takes": "none", "names": ["-z"] },

@@ -64,6 +64,7 @@ The extension registers exactly two commands: `/guard` and `/yolo`.
 
 ```text
 /guard [all|session|directory|repo|global|system]
+/guard export [--all] [--id ID] [--limit N] [--offset N]
 ```
 
 `/guard` opens the rule browser at **All** by default. An optional scope selects the initial view; for example, `/guard system` opens System rules. Global shows only user-authored global rules; All includes System rules.
@@ -190,11 +191,11 @@ In strict mode, Bash commands require a matching allow rule or approval. The shi
 
 ### Bash decision history
 
-`bash_decision_history` reads Bash authorization decisions from the current Pi branch, newest first. Filter with `id` (tool-call or delegated request ID), `manualOnly`, `limit`, and `offset`. The default output is metadata only: whole-call outcomes, per-item decisions, System rule IDs or user rule scopes and kinds, and manual actions. It does not show whether the command ran or succeeded.
+Run `/guard export` to preview and save a redacted JSON report of manually reviewed Bash calls from the current Pi branch. Use `--all` to include automatic decisions, `--id ID` to select a tool-call or delegated request ID, and `--limit N` and `--offset N` to page through the newest records first. After you confirm the preview, Pi saves a new file in the working directory. There is no agent tool for decision history.
 
-Ask Pi to export the manually reviewed Bash calls (`export: true, manualOnly: true`). Review the JSON in the UI before approving, then pass it to another agent. Export adds syntax from matching top-level transcript calls: known executables, subcommands and flags, argument shapes, and redirect types. It does not include raw arguments or paths; unknown names are redacted. Delegated and nested calls are metadata-only. Export is unavailable without a UI.
+The report distinguishes manual actions from rule matches and authorization from execution. It includes known executables, subcommands and flags, argument shapes, and redirect types from matching top-level transcript calls, but omits raw arguments and paths. Delegated and nested calls are metadata-only. Export is unavailable without a UI.
 
-Ask the reviewer to cite repeated approvals, suggest narrow rules, and give examples each rule must reject. Denied and YOLO calls are not evidence for an allow rule. The tool does not send the export to another agent or modify rules.
+Give the file to a reviewer of your choice. Ask it to cite repeated approvals, suggest narrow rules, and give examples each rule must reject. Denied and YOLO calls are not evidence for an allow rule. Export does not send the report to a model or modify rules.
 
 ### System Bash rules
 

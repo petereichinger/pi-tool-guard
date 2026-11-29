@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { exportBashHistory } from "./bash-history-export.ts";
 import { invalidateConfigCache, loadConfigs, removePersistentRule, setSystemPolicyEnabled, type PersistentRuleKind } from "./config-store.ts";
 import { exactRuleSource, formatBashRule, scopeLabels, storedBashRule } from "./rule-utils.ts";
 import { systemPolicyUrl } from "./system-policy.ts";
@@ -198,12 +199,15 @@ function browse(ctx: ExtensionCommandContext, config: LoadedConfigState, rows: R
 
 export function registerGuardCommands(pi: ExtensionAPI, state: GuardCommandState) {
 	pi.registerCommand("guard", {
-		description: "Review or revoke Tool Guard rules. Usage: /guard [all|session|directory|repo|global|system]",
-		getArgumentCompletions: (prefix) => scopes.filter((scope) => scope.startsWith(prefix)).map((value) => ({ value, label: labels[value] })),
+		description: "Review or revoke Tool Guard rules, or export Bash decision history with /guard export",
+		getArgumentCompletions: (prefix) => [...scopes.map((value) => ({ value, label: labels[value] })), { value: "export", label: "Export Bash decisions" }]
+			.filter(({ value }) => value.startsWith(prefix)),
 		handler: async (args, ctx) => {
-			const scope = args.trim() || "all";
+			const input = args.trim();
+			if (/^export(?:\s|$)/.test(input)) return exportBashHistory(ctx, input.slice("export".length).trim());
+			const scope = input || "all";
 			if (!scopes.some((candidate) => candidate === scope)) {
-				ctx.ui.notify("Usage: /guard [all|session|directory|repo|global|system]", "warning");
+				ctx.ui.notify("Usage: /guard [all|session|directory|repo|global|system] or /guard export [--all] [--id ID] [--limit N] [--offset N]", "warning");
 				return;
 			}
 			if (!ctx.hasUI) {

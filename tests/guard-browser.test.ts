@@ -16,10 +16,15 @@ type Screen = { render(width: number): string[]; handleInput(data: string): void
 const keys = { left: "\x1b[D", right: "\x1b[C", up: "\x1b[A", down: "\x1b[B", enter: "\r", esc: "\x1b" };
 const bindings = { up: "tui.select.up", down: "tui.select.down", enter: "tui.select.confirm", esc: "tui.select.cancel" };
 
-test("Tool Guard registers only /guard and /yolo", () => {
-	const commands: string[] = [];
-	toolGuard({ registerCommand: (name: string) => commands.push(name), registerTool() {}, on() {}, events: new EventEmitter() } as unknown as ExtensionAPI);
-	assert.deepEqual(commands.sort(), ["guard", "yolo"]);
+test("Tool Guard registers only /guard and /yolo and exposes no agent tool", async () => {
+	const commands = new Map<string, Command>();
+	toolGuard({
+		registerCommand: (name: string, command: Command) => commands.set(name, command),
+		registerTool: () => assert.fail("Bash decision history must not be an agent tool"),
+		on() {}, events: new EventEmitter(),
+	} as unknown as ExtensionAPI);
+	assert.deepEqual([...commands.keys()].sort(), ["guard", "yolo"]);
+	assert.equal((await commands.get("guard")?.getArgumentCompletions?.("ex"))?.[0]?.value, "export");
 });
 
 async function fixture(t: TestContext, options: { trusted?: boolean; allow?: string[]; deny?: string[] } = {}) {

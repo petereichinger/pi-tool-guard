@@ -56,7 +56,6 @@ function createRuntime(scope: ReturnType<typeof isolate>, extension = registerYo
 	const entries: unknown[] = [];
 	const pi = {
 		registerCommand: (name: string, command: any) => commands.set(name, command),
-		registerTool: () => {},
 		on(name: string, handler: (event: any, ctx: any) => Promise<any>) {
 			handlers.set(name, [...(handlers.get(name) ?? []), handler]);
 		},

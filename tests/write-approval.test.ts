@@ -51,7 +51,6 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
 				hooks.set(name, handlers);
 			},
 			registerCommand() {},
-			registerTool() {},
 			events: { on() {} },
 			appendEntry(customType: string, data: unknown) {
 				entries.push({ type: "custom", customType, data: structuredClone(data) });

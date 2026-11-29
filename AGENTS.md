@@ -72,7 +72,7 @@ When modifying the extension, preserve these policy expectations unless explicit
 
 Register exactly two commands:
 
-- `/guard [all|session|directory|repo|global|system]` — open the rule browser; defaults to All. Global excludes System rules; All includes them.
+- `/guard [all|session|directory|repo|global|system]` — open the rule browser; defaults to All. Global excludes System rules; All includes them. `/guard export [--all] [--id ID] [--limit N] [--offset N]` previews and saves a redacted Bash decision report after user confirmation. Do not expose this history as an agent tool.
 - `/yolo` — toggle the runtime bypass for all guard checks, including denies and outside-CWD writes.
 
 Browser controls: Left/Right changes scope, Up/Down selects a rule, Enter opens details, and Esc returns or closes. In details, Enter prompts for confirmation to remove an individual user rule or disable/restore a System rule globally. Write-path rules appear and can be removed like other user rules. Do not provide creation, clear, or bulk commands or browser actions.

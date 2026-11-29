@@ -32,7 +32,6 @@ const mode = registerYoloMode({
 let guardToolCall: (event: any, ctx: any) => Promise<any>;
 toolGuard({
 	registerCommand: () => {},
-	registerTool: () => {},
 	on(name: string, handler: any) {
 		if (name === "tool_call") guardToolCall = handler;
 	},

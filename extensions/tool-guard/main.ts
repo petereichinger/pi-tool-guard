@@ -3,7 +3,6 @@ import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { confirmShell } from "./bash-confirm.ts";
 import { BASH_HISTORY_ENTRY_TYPE, captureBashDecision, type BashDecisionSource } from "./bash-decision-history.ts";
-import { registerBashHistoryTool } from "./bash-history-tool.ts";
 import { registerGuardCommands } from "./commands.ts";
 import { WRITING_TOOLS, SESSION_RULES_ENTRY_TYPE } from "./constants.ts";
 import { addPersistentWritePathRule, invalidateConfigCache, loadConfigs } from "./config-store.ts";
@@ -57,7 +56,6 @@ export default function toolGuard(pi: ExtensionAPI) {
 		}
 	};
 
-	registerBashHistoryTool(pi, runPermissionRequest);
 	registerGuardCommands(pi, {
 		bashAllowRules,
 		bashDenyRules,

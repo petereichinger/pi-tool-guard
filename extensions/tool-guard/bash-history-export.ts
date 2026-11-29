@@ -1,24 +1,24 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { Type } from "typebox";
 import {
 	BASH_DECISION_OUTCOMES, BASH_HISTORY_ENTRY_TYPE, BASH_ITEM_DECISIONS, BASH_MANUAL_ACTIONS,
 	BASH_RULE_KINDS, MAX_DECISION_ACTIONS, MAX_DECISION_ITEMS, type BashDecisionRecord,
 } from "./bash-decision-history.ts";
 import { describeBashForReview } from "./bash-review-shape.ts";
-import type { PermissionRequestRunner } from "./permission-queue.ts";
 
 const NOTICE = "Authorization decisions only; these findings do not prove execution, success, or command safety.";
-const MAX_LIMIT = 50;
-const MAX_EXPORT_LIMIT = 10;
+const MAX_LIMIT = 10;
 const MAX_ARTIFACT_LENGTH = 32_768;
 
 type ObjectValue = Record<string, unknown>;
 type Review = (command: string) => Promise<unknown | undefined>;
 const SCOPES = ["session", "directory", "repo", "global"] as const;
 const ALL_SCOPES = [...SCOPES, "system"] as const;
-type HistoryContext = Pick<ExtensionContext, "sessionManager" | "hasUI" | "ui" | "mode">;
-export type BashHistoryInput = { id?: string; manualOnly?: boolean; limit?: number; offset?: number; export?: boolean };
+type HistoryContext = Pick<ExtensionCommandContext, "sessionManager" | "hasUI" | "ui" | "mode">;
+export type BashHistoryExportInput = { id?: string; all?: boolean; limit?: number; offset?: number };
 
 function object(value: unknown): value is ObjectValue {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -90,8 +90,8 @@ function transcriptCommands(branch: readonly unknown[]): Map<string, string | un
 }
 
 function confirmExport(ctx: HistoryContext, artifact: string, signal?: AbortSignal): Promise<boolean> {
-	const title = "Export Bash authorization review to the model?";
-	if (ctx.mode !== "interactive") return ctx.ui.confirm(title, artifact, { signal });
+	const title = "Save Bash authorization review as a JSON file?";
+	if (ctx.mode !== "tui") return ctx.ui.confirm(title, artifact, { signal });
 	return ctx.ui.custom<boolean>((tui, theme, _keys, done) => {
 		let offset = 0;
 		let maxOffset = 0;
@@ -123,15 +123,13 @@ function confirmExport(ctx: HistoryContext, artifact: string, signal?: AbortSign
 	});
 }
 
-export async function queryBashHistory(
-	ctx: HistoryContext,
-	input: BashHistoryInput,
+export async function buildBashHistoryExport(
+	ctx: Pick<ExtensionCommandContext, "sessionManager">,
+	input: BashHistoryExportInput,
 	describe: Review = describeBashForReview,
-	signal?: AbortSignal,
-	runPermissionRequest: PermissionRequestRunner = (request) => request(),
 ): Promise<string> {
 	const branch = ctx.sessionManager.getBranch();
-	const limit = bounded(input.limit, input.export ? 5 : 20, input.export ? MAX_EXPORT_LIMIT : MAX_LIMIT, 1);
+	const limit = bounded(input.limit, 5, MAX_LIMIT, 1);
 	const offset = bounded(input.offset, 0, Number.MAX_SAFE_INTEGER, 0);
 	const selected: BashDecisionRecord[] = [];
 	let seen = 0;
@@ -141,22 +139,18 @@ export async function queryBashHistory(
 		const entry = branch[i]!;
 		if (entry.type !== "custom" || entry.customType !== BASH_HISTORY_ENTRY_TYPE) continue;
 		const safe = record(entry.data);
-		if (!safe || (input.manualOnly && safe.actions.length === 0)) continue;
+		if (!safe || (input.id === undefined && !input.all && safe.actions.length === 0)) continue;
 		if (input.id !== undefined && input.id !== ("toolCallId" in safe.source ? safe.source.toolCallId : safe.source.requestId)) continue;
 		if (seen++ < offset) continue;
-		const size = JSON.stringify(safe).length + 1;
+		const size = Buffer.byteLength(JSON.stringify(safe), "utf8") + 1;
 		if (selected.length === limit || length + size > MAX_ARTIFACT_LENGTH - 512) {
-			if (!selected.length) return JSON.stringify({ notice: NOTICE, history: "record_too_large", nextOffset: offset + 1 });
+			if (!selected.length) throw new Error("Record is too large to export. Use --offset to skip it.");
 			nextOffset = offset + selected.length;
 			break;
 		}
 		length += size;
 		selected.push(safe);
 	}
-	const page = { notice: NOTICE, records: selected, offset, limit, nextOffset };
-	if (!input.export) return JSON.stringify(page);
-	if (!ctx.hasUI) return JSON.stringify({ notice: NOTICE, export: "unavailable_without_ui" });
-	if (signal?.aborted) return JSON.stringify({ notice: NOTICE, export: "cancelled" });
 	const commands = transcriptCommands(branch);
 	const records = [];
 	for (const metadata of selected) {
@@ -171,33 +165,62 @@ export async function queryBashHistory(
 		records.push({ ...metadata, ...(review === undefined ? { availability: "metadata_only" } : { availability: "review", review }) });
 	}
 	let artifact: string;
-	try { artifact = JSON.stringify({ ...page, records }, null, 2); }
-	catch { return JSON.stringify({ notice: NOTICE, export: "unavailable" }); }
-	if (artifact.length > MAX_ARTIFACT_LENGTH) return JSON.stringify({ notice: NOTICE, export: "too_large", hint: "Reduce limit or filter by id." });
-	if (signal?.aborted) return JSON.stringify({ notice: NOTICE, export: "cancelled" });
-	let approved = false;
-	try { approved = await runPermissionRequest(() => signal?.aborted ? Promise.resolve(false) : confirmExport(ctx, artifact, signal)); }
-	catch { /* UI failures never authorize disclosure. */ }
-	if (!approved || signal?.aborted) return JSON.stringify({ notice: NOTICE, export: "declined" });
+	try { artifact = JSON.stringify({ notice: NOTICE, records, offset, limit, nextOffset }, null, 2); }
+	catch { throw new Error("Bash history export is unavailable."); }
+	if (Buffer.byteLength(artifact, "utf8") > MAX_ARTIFACT_LENGTH) {
+		throw new Error("Bash history export is too large. Reduce --limit or filter with --id.");
+	}
 	return artifact;
 }
 
-export function registerBashHistoryTool(pi: ExtensionAPI, runPermissionRequest?: PermissionRequestRunner): void {
-	pi.registerTool({
-		name: "bash_decision_history",
-		label: "Bash decision history",
-		description: "Read current-branch Bash authorization metadata, newest first. id matches exactly a toolCallId or requestId. manualOnly selects records with user actions. Export includes only structured reviews of matching transcript-linked top-level Bash calls, never raw commands, and requires user preview and confirmation. Findings concern authorization only, not execution or safety.",
-		promptSnippet: "Review Bash authorization decisions in the current session branch; export a redacted review only at the user's request.",
-		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-		parameters: Type.Object({
-			id: Type.Optional(Type.String({ maxLength: 512 })),
-			manualOnly: Type.Optional(Type.Boolean()),
-			limit: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_LIMIT, description: "Default 20; export default 5 and capped at 10." })),
-			offset: Type.Optional(Type.Integer({ minimum: 0 })),
-			export: Type.Optional(Type.Boolean()),
-		}),
-		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			return { content: [{ type: "text", text: await queryBashHistory(ctx, params, undefined, signal, runPermissionRequest) }], details: {} };
-		},
-	});
+function parseArgs(args: string): BashHistoryExportInput | undefined {
+	const tokens = args.trim() ? args.trim().split(/\s+/) : [];
+	const input: BashHistoryExportInput = {};
+	const seen = new Set<string>();
+	for (let i = 0; i < tokens.length; i++) {
+		const option = tokens[i]!;
+		if (seen.has(option)) return;
+		seen.add(option);
+		if (option === "--all") { input.all = true; continue; }
+		const value = tokens[++i];
+		if (option === "--id") {
+			if (!identifier(value)) return;
+			input.id = value;
+		} else if (option === "--limit" || option === "--offset") {
+			if (value === undefined || !/^\d+$/.test(value)) return;
+			const number = Number(value);
+			if (!Number.isSafeInteger(number) || number < (option === "--limit" ? 1 : 0)) return;
+			if (option === "--limit") input.limit = number;
+			else input.offset = number;
+		} else return;
+	}
+	return input;
+}
+
+export async function exportBashHistory(ctx: ExtensionCommandContext, args: string): Promise<void> {
+	if (!ctx.hasUI) return;
+	const input = parseArgs(args);
+	if (!input) {
+		ctx.ui.notify("Usage: /guard export [--all] [--id ID] [--limit N] [--offset N]", "warning");
+		return;
+	}
+	if (ctx.signal?.aborted) return;
+	let artifact: string;
+	try { artifact = await buildBashHistoryExport(ctx, input); }
+	catch {
+		ctx.ui.notify("Could not build Bash history export. Reduce --limit, filter with --id, or skip a large record with --offset.", "error");
+		return;
+	}
+	if (ctx.signal?.aborted) return;
+	let approved = false;
+	try { approved = await confirmExport(ctx, artifact, ctx.signal); }
+	catch { /* UI failures never authorize a file write. */ }
+	if (approved !== true || ctx.signal?.aborted) return;
+	const path = join(ctx.cwd, `bash-history-${randomUUID()}.json`);
+	try { await writeFile(path, artifact, { encoding: "utf8", flag: "wx", mode: 0o600 }); }
+	catch {
+		ctx.ui.notify("Could not save Bash history export.", "error");
+		return;
+	}
+	ctx.ui.notify(path, "info");
 }

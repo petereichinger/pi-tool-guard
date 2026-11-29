@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import toolGuard from "../extensions/tool-guard/main.ts";
 import { BASH_HISTORY_ENTRY_TYPE } from "../extensions/tool-guard/bash-decision-history.ts";
 
@@ -20,7 +20,7 @@ function start(t: { after(fn: () => void): void }) {
 	let manager = SessionManager.create(root, root);
 	const hooks = new Map<string, Function>();
 	const events = new EventEmitter();
-	let tool: any;
+	const commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
 	const choices: string[] = [];
 	const previews: string[] = [];
 	const ctx = {
@@ -32,8 +32,8 @@ function start(t: { after(fn: () => void): void }) {
 		},
 	};
 	toolGuard({
-		events, on: (name: string, hook: Function) => hooks.set(name, hook), registerCommand() {},
-		registerTool: (definition: unknown) => { tool = definition; },
+		events, on: (name: string, hook: Function) => hooks.set(name, hook),
+		registerCommand: (name: string, command: Parameters<ExtensionAPI["registerCommand"]>[1]) => commands.set(name, command),
 		appendEntry: (kind: string, data: unknown) => manager.appendCustomEntry(kind, data),
 	} as unknown as ExtensionAPI);
 	return {
@@ -47,8 +47,14 @@ function start(t: { after(fn: () => void): void }) {
 			});
 			return hooks.get("tool_call")!({ toolName: "bash", toolCallId: id, input: { command } }, ctx);
 		},
-		async query(params = {}) {
-			return JSON.parse((await tool.execute("query", params, undefined, undefined, ctx)).content[0].text);
+		async exportReport(args = "") {
+			const before = new Set(readdirSync(root));
+			const leaf = manager.getLeafId();
+			await commands.get("guard")!.handler(`export ${args}`, ctx as unknown as ExtensionCommandContext);
+			assert.equal(manager.getLeafId(), leaf, "export must not enter the transcript");
+			const files = readdirSync(root).filter((name) => !before.has(name) && name.endsWith(".json"));
+			assert.equal(files.length, 1);
+			return JSON.parse(readFileSync(join(root, files[0]!), "utf8"));
 		},
 	};
 }
@@ -58,18 +64,16 @@ test("reopened session distinguishes pipeline System matches from one-time appro
 	r.choices.push("Allow once");
 	assert.equal(await r.call("pipe", "pwd | npm run PRIVATE_SCRIPT | sed 'PRIVATE_EXPRESSION'"), undefined);
 	r.reopen();
-	const history = await r.query({ id: "pipe" });
-	assert.equal(history.records[0].outcome, "allowed");
-	assert.deepEqual(history.records[0].items, [
+	const exported = await r.exportReport("--id pipe");
+	assert.equal(exported.records[0].outcome, "allowed");
+	assert.deepEqual(exported.records[0].items, [
 		{ index: 0, decision: "allowed-rule", rule: { scope: "system", kind: "declarative", id: "pwd.print" } },
 		{ index: 1, decision: "approved-once" }, { index: 2, decision: "approved-once" },
 	]);
-	assert.deepEqual(history.records[0].actions, [{ type: "allow-once", indexes: [1, 2] }]);
-	assert.doesNotMatch(JSON.stringify(history), /PRIVATE_|npm|sed/);
+	assert.deepEqual(exported.records[0].actions, [{ type: "allow-once", indexes: [1, 2] }]);
 	const audit = r.manager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === BASH_HISTORY_ENTRY_TYPE);
 	assert.equal(audit.length, 1);
 	assert.doesNotMatch(JSON.stringify(audit), /PRIVATE_/);
-	const exported = await r.query({ export: true, id: "pipe" });
 	assert.deepEqual(JSON.parse(r.previews[0]!), exported);
 	assert.match(JSON.stringify(exported.records[0].review), /"executable":"npm"/);
 	assert.doesNotMatch(JSON.stringify(exported), /PRIVATE_/);
@@ -79,7 +83,7 @@ test("a saved session rule remains distinct from the user blocking the rest of t
 	const r = start(t);
 	r.choices.push("Allow for this session", "Deny");
 	assert.equal((await r.call("blocked", "pwd | custom-alpha PRIVATE_FIRST | custom-beta PRIVATE_SECOND"))?.block, true);
-	const { records } = await r.query({ manualOnly: true });
+	const { records } = await r.exportReport();
 	assert.equal(records[0].outcome, "denied-user");
 	assert.deepEqual(records[0].actions, [
 		{ type: "save-rule", scope: "session", indexes: [1] }, { type: "deny", indexes: [2] },
@@ -97,12 +101,11 @@ test("delegated Bash calls have generated request IDs and no transcript summary"
 		ctx: r.ctx, shell: "bash", command: "custom-tool PRIVATE_ARGUMENT", respond: resolve,
 	}));
 	assert.match(result!, /no UI/);
-	const { records } = await r.query();
-	const [{ source, outcome }] = records;
+	r.ctx.hasUI = true;
+	const exported = await r.exportReport("--all");
+	const [{ source, outcome }] = exported.records;
 	assert.equal(outcome, "blocked-no-ui");
 	assert.match(source.requestId, /^[a-f0-9-]{36}$/);
-	r.ctx.hasUI = true;
-	const exported = await r.query({ export: true, id: source.requestId });
 	assert.equal(exported.records[0].availability, "metadata_only");
 	assert.doesNotMatch(JSON.stringify(exported), /PRIVATE_/);
 });

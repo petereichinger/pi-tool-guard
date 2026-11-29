@@ -1,7 +1,8 @@
 import { resolve } from "node:path";
 import { standaloneAssignments } from "./bash-assignment.ts";
+import { expandLiteralBraceArgument } from "./bash-brace-expansion.ts";
 import { physicalShellPath, shellDirectory } from "./shell-path.ts";
-import { staticShellWord } from "./shell-word.ts";
+import { isSimplePathGlob, staticShellWord } from "./shell-word.ts";
 import { sameShellNode } from "./shell-node.ts";
 
 export type BashCommandContext = { cwd: string; env: Record<string, string | undefined>; exportedNames: ReadonlySet<string>; pipelineStage?: true };
@@ -10,7 +11,7 @@ type Outcomes = { success?: BashCommandContext; failure?: BashCommandContext };
 const SHELL_CONTEXT_COMMANDS = new Set([
 	".", "source", "eval", "exec", "command", "builtin", "export", "unset", "set", "shopt",
 	"declare", "typeset", "local", "readonly", "read", "readarray", "mapfile", "printf", "let",
-	"getopts", "shift", "pushd", "popd", "alias", "unalias", "enable", "hash", "trap", "fc", "bind",
+	"getopts", "wait", "shift", "pushd", "popd", "alias", "unalias", "enable", "hash", "trap", "fc", "bind",
 ]);
 
 function commandName(node: any): string | undefined {
@@ -157,7 +158,9 @@ export async function bashCommandContexts(root: any, cwd?: string): Promise<Map<
 			const name = commandName(node);
 			if (name === "cd") return { success: await cdDestination(node, current), failure: current };
 			const changesContext = !name || SHELL_CONTEXT_COMMANDS.has(name) || current?.exportedNames.has(`BASH_FUNC_${name}%%`) ||
-				(node.namedChildren ?? []).some((child: any) => child.type === "variable_assignment" || staticShellWord(child.text, current?.env) === undefined);
+				(node.namedChildren ?? []).some((child: any) => child.type === "variable_assignment" ||
+					(staticShellWord(child.text, current?.env) === undefined && !isSimplePathGlob(child.text) &&
+						expandLiteralBraceArgument(child.text) === undefined));
 			const state = changesContext ? undefined : current;
 			return { success: state, failure: state };
 		}

@@ -1,3 +1,7 @@
+export function isSimplePathGlob(source: string): boolean {
+	return /^[A-Za-z0-9._@%+,:=/?*-]+(?![\s\S])/.test(source) && /[*?]/.test(source) && !source.includes("**");
+}
+
 export function staticShellWord(source: string, env?: Record<string, string | undefined>, mode: "argument" | "assignment" = "argument"): string | undefined {
 	const variable = (index: number, quoted: boolean): { value: string; end: number } | undefined => {
 		if (!env) return undefined;

@@ -236,6 +236,37 @@ test("disabling System leaves no automatic command approvals in strict mode", as
 	}
 });
 
+test("jq filters accept common flags, stdin, and known input files", async () => {
+	const config = await loadConfigs(ctx);
+	assert.ok(config.allowRules.some((rule) => rule.scope === "system" && rule.cliRule.id === "jq.filter"));
+	for (const source of [
+		"jq .",
+		"jq -cr '.records[] | select(.outcome == \"allowed\")' one.json 'other report'",
+		"jq --sort-keys --indent 4 '.' data",
+		"jq -nR --unbuffered inputs",
+		"jq -ne -- '-1'",
+		"jq --stream --seq -c . -",
+		"jq --stream-errors . input",
+		"jq --raw-output0 '.name' input",
+		"jq -e . < input",
+		"jq . input >/dev/null",
+		"cat input | jq -r '.name'",
+	]) assert.equal(await check(source, config), undefined, source);
+
+	for (const source of [
+		"jq", "jq -c", "jq -f filter.jq input", "jq --from-file filter.jq input",
+		"jq -nf filter.jq input", "jq -L modules . input", "jq --run-tests suite",
+		"jq -n --arg name value '$name'", "jq -n --argjson name 1 '$name'",
+		"jq -n --rawfile name input '$name'", "jq -n --slurpfile name input '$name'",
+		"jq --unknown . input", "jq --indent", "jq --indent 8 .", "jq --indent=2 .",
+		"jq . *.json", "jq . /absolute/*.json", "jq \"$(pwd)\" input",
+		"jq . input > output", "jq . > \"$TARGET\"", "cat input | jq . >> output",
+	]) assert.equal((await check(source, config))?.block, true, source);
+
+	const deny = compileStoredBashRule("^jq ", "session", "deny");
+	assert.match((await confirmShell(ctx, "jq .", [], [deny], config))?.reason ?? "", /denied by/);
+});
+
 test("rg configured through the environment needs explicit --no-config or approval", async () => {
 	const previous = process.env.RIPGREP_CONFIG_PATH;
 	try {
@@ -297,6 +328,8 @@ test("rg allows only simple absolute path globs after a known search pattern", a
 			"rg -n 'pattern' /absolute/?/extensions.md",
 			"rg -n 'pattern' /absolute/*/extensions.md | head -25",
 			"rg -n 'pattern' /absolute/*/extensions.md 2>/dev/null",
+			"rg -n 'pattern' /absolute/*/extensions.md; rg -n needle README.md",
+			"rg -n 'pattern' docs/{implemented,planned}/index.md && rg -n needle README.md",
 		]) assert.equal(await check(source, config), undefined, source);
 		for (const source of [
 			"rg -n 'pattern' relative/*/extensions.md",

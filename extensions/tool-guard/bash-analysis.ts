@@ -4,7 +4,7 @@ import { expandLiteralBraceArgument, MAX_BRACE_WORDS } from "./bash-brace-expans
 import { analyzeGitInvocation, type GitAnalysisDetails } from "./git-analysis.ts";
 import { bashCommandContexts, type BashCommandContext } from "./bash-context.ts";
 import type { CliCommandFacts } from "./bash-cli-rule.ts";
-import { staticShellWord } from "./shell-word.ts";
+import { isSimplePathGlob, staticShellWord } from "./shell-word.ts";
 import { isInside } from "./path-policy.ts";
 import { physicalShellPath, shellDirectory } from "./shell-path.ts";
 import { getBashParser } from "./tree-sitter.ts";
@@ -45,10 +45,6 @@ function bracketArguments(node: any, env: NodeJS.ProcessEnv): (string | undefine
 	return [operator.text, staticShellWord(operand.text, env), "]"];
 }
 
-function simpleAbsolutePathGlob(source: string): boolean {
-	return /^\/[A-Za-z0-9._@%+,:=/?*-]+(?![\s\S])/.test(source) && /[*?]/.test(source) && !source.includes("**");
-}
-
 type CliArguments = Pick<CliCommandFacts, "argv" | "absolutePathGlobIndexes" | "withoutBraceExpansion">;
 
 function cliArguments(node: any, executable: string, env: BashCommandContext["env"]): CliArguments | undefined {
@@ -59,7 +55,7 @@ function cliArguments(node: any, executable: string, env: BashCommandContext["en
 	let remaining = MAX_BRACE_WORDS;
 	for (const { text } of commandArgumentNodes(node)) {
 		const known = staticShellWord(text, env);
-		if (known !== undefined || simpleAbsolutePathGlob(text)) {
+		if (known !== undefined || (text.startsWith("/") && isSimplePathGlob(text))) {
 			if (known === undefined) {
 				globIndexes.add(argv.length);
 				literalGlobIndexes.add(literalArgv.length);

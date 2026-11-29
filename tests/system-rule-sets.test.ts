@@ -76,21 +76,21 @@ async function assertBlocked(result: Awaited<ReturnType<typeof confirmShell>>, c
 	assert.match(result?.reason ?? "", /no UI/, command);
 }
 
-test("default System set preserves the original shipped rule IDs", async () => {
-	const originalIds = [
+test("default System set preserves stable shipped rule IDs", async () => {
+	const defaultIds = [
 		"pwd.print", "true.exit", "false.exit", "ls.list", "wc.count", "cat.read", "head.read", "head.legacy-lines",
 		"tail.read", "tail.legacy-lines", "fd.search", "colon.noop", "echo.print", "printf.print", "test.empty", "test.n", "test.z",
 		"bracket.empty", "bracket.n", "bracket.z", "command.short-lookup", "command.verbose-lookup", "cd.inside", "whoami.print",
 		"id.print", "uname.print", "which.lookup", "whereis.lookup", "type.lookup", "date.print", "ps.print", "ps.aux", "stat.inspect",
 		"file.inspect", "du.measure", "df.measure", "cut.select", "cmp.compare", "comm.compare", "sort.print", "uniq.print", "diff.compare",
-		"less.help", "less.version", "more.help", "more.version", "grep.search", "rg.search", "rg.search-no-config", "ag.search",
+		"less.help", "less.version", "more.help", "more.version", "grep.search", "jq.filter", "rg.search", "rg.search-no-config", "ag.search",
 		"find.paths", "find.print", "sed.select-lines", "awk.print", "git.status", "git.diff", "git.log", "git.show", "git.rev-parse",
 		"git.rev-list", "git.ls-files", "git.ls-tree", "git.grep", "git.blame", "git.branch-list", "git.tag-list", "git.remote-list", "shell.assign-local",
 	];
-	assert.deepEqual((await bundledRules(defaultUrl)).map(({ id }) => id).sort(), originalIds.sort());
+	assert.deepEqual((await bundledRules(defaultUrl)).map(({ id }) => id).sort(), defaultIds.sort());
 	const workflow = await bundledRules(workflowUrl);
 	assert.ok(workflow.length > 0);
-	const ids = [...originalIds, ...workflow.map(({ id }) => id)];
+	const ids = [...defaultIds, ...workflow.map(({ id }) => id)];
 	assert.equal(new Set(ids).size, ids.length, "Bundled rule IDs must remain unique across sets");
 });
 

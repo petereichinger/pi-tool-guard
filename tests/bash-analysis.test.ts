@@ -88,6 +88,27 @@ test("CLI facts do not guess unknown contexts or compound wrapper semantics", as
 	assert.equal(analysis.commands.filter((risk) => risk.cliFacts).length, 3);
 });
 
+test("simple path globs and literal braces preserve context without resolving relative globs", async () => {
+	const next = "rg -n needle README.md";
+	for (const separator of [";", " &&", " ||"]) {
+		const glob = await analyzeBash(`jq '.records[]' bash-history-*.json${separator} ${next}`);
+		assert.equal(glob.commands[0].cliFacts, undefined);
+		assert.deepEqual(glob.commands[1].cliFacts?.argv, ["-n", "needle", "README.md"]);
+
+		const brace = await analyzeBash(`rg -n needle docs/{implemented,planned}/index.md${separator} ${next}`);
+		assert.ok(brace.commands[0].cliFacts?.withoutBraceExpansion);
+		assert.deepEqual(brace.commands[1].cliFacts?.argv, ["-n", "needle", "README.md"]);
+	}
+	for (const before of [
+		"rg -n needle $(pwd)", "rg -n needle <(pwd)", "rg -n needle ${RIPGREP_CONFIG_PATH:=config}",
+		"rg -n needle $((value=1))", "wait -p out*", "MODE=value rg -n needle *.md",
+		"cd docs/*", "rg -n needle *.md | head -n 1",
+	]) {
+		const analysis = await analyzeBash(`${before}; ${next}`);
+		assert.equal(analysis.commands.at(-1)?.cliFacts, undefined, before);
+	}
+});
+
 test("simple pipeline stages keep separate CLI facts and enclosing writes stay visible", async (t) => {
 	const { cwd } = await fixture(t);
 	const analysis = await analyzeBash("fd -H . ~/docs < input | wc -l > output", cwd);

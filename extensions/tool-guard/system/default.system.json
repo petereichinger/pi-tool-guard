@@ -1046,6 +1046,43 @@
       }
     },
     {
+      "id": "jq.filter",
+      "description": "Process JSON with an inline jq filter",
+      "bashCommand": {
+        "executable": ["jq"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-n", "--null-input"] },
+            { "takes": "none", "names": ["-R", "--raw-input"] },
+            { "takes": "none", "names": ["-s", "--slurp"] },
+            { "takes": "none", "names": ["-c", "--compact-output"] },
+            { "takes": "none", "names": ["-r", "--raw-output"] },
+            { "takes": "none", "names": ["--raw-output0"] },
+            { "takes": "none", "names": ["-j", "--join-output"] },
+            { "takes": "none", "names": ["-a", "--ascii-output"] },
+            { "takes": "none", "names": ["-S", "--sort-keys"] },
+            { "takes": "none", "names": ["-C", "--color-output"] },
+            { "takes": "none", "names": ["-M", "--monochrome-output"] },
+            { "takes": "none", "names": ["-e", "--exit-status"] },
+            { "takes": "none", "names": ["--tab"] },
+            { "takes": "unsigned-integer", "names": ["--indent"], "valuePattern": "[0-7]" },
+            { "takes": "none", "names": ["--unbuffered"] },
+            { "takes": "none", "names": ["--stream"] },
+            { "takes": "none", "names": ["--stream-errors"] },
+            { "takes": "none", "names": ["--seq"] }
+          ],
+          "shortClusters": true,
+          "operands": {
+            "type": "known-value",
+            "min": 1
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
       "id": "rg.search",
       "description": "rg search",
       "bashCommand": {

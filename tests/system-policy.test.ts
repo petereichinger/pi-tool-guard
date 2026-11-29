@@ -145,6 +145,26 @@ test("listing and file readers use narrow System rules in normal mode", async ()
 	}
 });
 
+test("git log accepts a standalone numeric count under the existing System rule", async () => {
+	const gitCtx = { ...ctx, cwd: join(root, "git-repo") };
+	const gitDir = join(gitCtx.cwd, ".git");
+	await mkdir(join(gitDir, "objects"), { recursive: true });
+	await mkdir(join(gitDir, "refs"));
+	await writeFile(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+	const config = await loadConfigs(gitCtx);
+	const run = (source: string, denies: BashRule[] = []) => confirmShell(gitCtx, "bash", source, [], denies, config);
+	for (const source of ["git log -4", "git log -25 --oneline", "git log --oneline -0", "git log HEAD -4 -- README.md", "git log -n4", "git log --max-count=4"]) {
+		assert.equal(await run(source), undefined, source);
+	}
+	for (const source of ["git log -4x", "git log -4 -5", "git log -4 -n 5", "git log -4 --unknown", "git log -4 > output", "git -C .. log -4"]) {
+		assert.equal((await run(source))?.block, true, source);
+	}
+	const deny = compileStoredBashRule("^git log -4$", "session", "deny");
+	assert.match((await run("git log -4", [deny]))!.reason, /denied by session deny rule/);
+	await writeFile(join(gitDir, "config"), "[log]\n\tshowSignature = true\n");
+	assert.equal((await run("git log -4"))?.block, true);
+});
+
 test("simple pipelines match per stage while preserving redirect, deny, and context checks", async () => {
 	const config = await loadConfigs(ctx);
 	for (const source of [
@@ -236,7 +256,7 @@ test("fd type and full-path aliases compose with legacy head pipelines", async (
 test("legacy head line counts require a strict first option and preserve safety checks", async () => {
 	const config = await loadConfigs(ctx);
 	assert.ok(config.allowRules.some((rule) => rule.scope === "system" && rule.cliRule.id === "head.legacy-lines"));
-	for (const source of ["head -25", "head -25 README.md", "head -12 README.md", "head -25 < README.md", "head -25 README.md | wc -l"]) {
+	for (const source of ["head -0", "head -4", "head -25", "head -25 README.md", "head -12 README.md", "head -25 < README.md", "head -25 README.md | wc -l"]) {
 		assert.equal(await check(source, config), undefined, source);
 	}
 	for (const source of [

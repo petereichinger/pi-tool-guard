@@ -29,7 +29,7 @@ export type CliRuleSpec = {
 			leadingOptionPattern?: string;
 			leadingOperands?: string[];
 			allowOptionLikeOperands?: true;
-			options: ({ names: string[]; takes: "none" } | { names: string[]; takes: OptionValue; attached?: true; valuePattern?: string })[];
+			options: ({ names: string[]; takes: "none" } | { names: string[]; takes: OptionValue; attached?: true; numericShorthand?: true; valuePattern?: string })[];
 			shortClusters?: true;
 			operands: { type: "known-value"; min: number; max?: number; valuePattern?: string; absolutePathGlobs?: true };
 			terminator: "--";
@@ -148,12 +148,15 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 		(Object.hasOwn(args, "shortClusters") && args.shortClusters !== true) ||
 		!Array.isArray(args.options) || args.terminator !== "--" || args.unknownOptions !== "no-match") return invalid();
 	const names = new Set<string>();
+	let hasNumericShorthand = false;
 	const options: CliRuleSpec["bashCommand"]["arguments"]["options"] = [];
 	for (const option of args.options) {
-		if (!record(option) || !keys(option, ["names", "takes"], ["attached", "valuePattern"]) || !Array.isArray(option.names) || option.names.length === 0 ||
+		if (!record(option) || !keys(option, ["names", "takes"], ["attached", "numericShorthand", "valuePattern"]) || !Array.isArray(option.names) || option.names.length === 0 ||
 			(option.takes !== "none" && !valueTypes.includes(option.takes as OptionValue)) ||
 			(Object.hasOwn(option, "attached") && (option.attached !== true || option.takes === "none")) ||
+			(Object.hasOwn(option, "numericShorthand") && (option.numericShorthand !== true || option.takes !== "unsigned-integer" || hasNumericShorthand)) ||
 			(Object.hasOwn(option, "valuePattern") && (option.takes === "none" || !validPattern(option.valuePattern)))) return invalid();
+		hasNumericShorthand ||= option.numericShorthand === true;
 		for (const name of option.names) {
 			if (typeof name !== "string" || !/^(?:-[A-Za-z0-9]|--[A-Za-z0-9][A-Za-z0-9-]*)(?![\s\S])/.test(name) || names.has(name)) return invalid();
 			names.add(name);
@@ -161,8 +164,10 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 		options.push(option.takes === "none"
 			? { names: [...option.names], takes: "none" }
 			: { names: [...option.names], takes: option.takes as OptionValue, ...(option.attached === true ? { attached: true } : {}),
+				...(option.numericShorthand === true ? { numericShorthand: true } : {}),
 				...(typeof option.valuePattern === "string" ? { valuePattern: option.valuePattern } : {}) });
 	}
+	if (hasNumericShorthand && [...names].some((name) => /^-[0-9]$/.test(name))) return invalid();
 	const operands = args.operands;
 	if (!record(operands) || !keys(operands, ["type", "min"], ["max", "valuePattern", "absolutePathGlobs"]) ||
 		(Object.hasOwn(operands, "absolutePathGlobs") && (operands.absolutePathGlobs !== true ||
@@ -243,14 +248,18 @@ export function matchesCliRule(rule: CliRuleSpec, facts: CliCommandFacts): boole
 				}
 				continue;
 			}
-			const attachedIndex = options.findIndex((option) => option.takes !== "none" && option.attached === true &&
-				option.names.some((name) => {
-					const prefix = name.startsWith("--") ? `${name}=` : name;
-					return value.length > prefix.length && value.startsWith(prefix) && matchesValue(option.takes as OptionValue, value.slice(prefix.length), option.valuePattern);
-				}));
-			if (attachedIndex >= 0) {
-				if (seen.has(attachedIndex)) return false;
-				seen.add(attachedIndex);
+			const inlineIndex = options.findIndex((option) => {
+				if (option.takes === "none") return false;
+				const { takes, valuePattern } = option;
+				return (option.numericShorthand === true && matchesValue("unsigned-integer", value.slice(1), valuePattern)) ||
+					(option.attached === true && option.names.some((name) => {
+						const prefix = name.startsWith("--") ? `${name}=` : name;
+						return value.length > prefix.length && value.startsWith(prefix) && matchesValue(takes, value.slice(prefix.length), valuePattern);
+					}));
+			});
+			if (inlineIndex >= 0) {
+				if (seen.has(inlineIndex)) return false;
+				seen.add(inlineIndex);
 				continue;
 			}
 			if (!shortClusters || !/^-[A-Za-z0-9]{2,}(?![\s\S])/.test(value)) return false;

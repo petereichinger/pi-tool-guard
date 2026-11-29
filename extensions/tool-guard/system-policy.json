@@ -1296,7 +1296,7 @@
             { "takes": "none", "names": ["--no-merges"] },
             { "takes": "none", "names": ["--no-ext-diff"] },
             { "takes": "none", "names": ["--no-textconv"] },
-            { "takes": "unsigned-integer", "names": ["-n", "--max-count"], "attached": true }
+            { "takes": "unsigned-integer", "names": ["-n", "--max-count"], "attached": true, "numericShorthand": true }
           ],
           "prefix": ["log"],
           "operands": {

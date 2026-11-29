@@ -71,6 +71,26 @@ test("attached numeric values use each declared alias's exact syntax", () => {
 	]);
 });
 
+test("numeric shorthand is opt-in, shares its option's value pattern and counts as an alias", () => {
+	check(compileCliRule(spec()), false, [["-4"]]);
+	const input = enabled();
+	input.bashCommand.arguments.options[2] = {
+		names: ["-n", "--lines"], takes: "unsigned-integer", attached: true, numericShorthand: true, valuePattern: "[0-9]{1,2}",
+	};
+	const rule = compileCliRule(input);
+	assert.deepEqual(rule, input);
+	check(rule, true, [["-0"], ["-25", "-ab"], ["file", "-4"], ["-4", "--", "-100"]]);
+	check(rule, false, [["-100"], ["-4x"], ["-4\n"], ["--4"], ["-4", "-5"], ["-4", "-n5"], ["--lines=4", "-5"]]);
+	for (const option of [
+		{ names: ["-4"], takes: "none" } as const,
+		{ names: ["--other"], takes: "unsigned-integer", numericShorthand: true } as const,
+	]) {
+		const ambiguous = structuredClone(rule);
+		ambiguous.bashCommand.arguments.options.push({ ...option, names: [...option.names] });
+		assert.throws(() => compileCliRule(ambiguous), /Invalid Bash CLI rule/);
+	}
+});
+
 test("attached parsing does not invent aliases or enable other numeric options", () => {
 	const input = spec();
 	input.bashCommand.arguments.options = [
@@ -111,9 +131,11 @@ test("new fields enforce literal true, strict keys, and numeric-only attached va
 		const numeric = spec();
 		Object.assign(numeric.bashCommand.arguments.options[2], { attached: value });
 		assert.throws(() => compileCliRule(numeric), /Invalid Bash CLI rule/);
+		Object.assign(numeric.bashCommand.arguments.options[2], { attached: true, numericShorthand: value });
+		assert.throws(() => compileCliRule(numeric), /Invalid Bash CLI rule/);
 	}
 	for (const change of [
-		{ attached: true }, { attached: false }, { extra: true }, { shortClusters: true },
+		{ attached: true }, { attached: false }, { numericShorthand: true }, { extra: true }, { shortClusters: true },
 	]) {
 		const input = spec();
 		Object.assign(input.bashCommand.arguments.options[0], change);

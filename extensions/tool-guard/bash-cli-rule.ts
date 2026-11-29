@@ -35,7 +35,7 @@ export type CliRuleSpec = {
 			allowOptionLikeOperands?: true;
 			options: ({ names: string[]; maxOccurrences?: number } & ({ takes: "none" } | { takes: OptionValue; attached?: true; numericShorthand?: true; valuePattern?: string }))[];
 			shortClusters?: true;
-			operands: { type: "known-value"; min: number; max?: number; valuePattern?: string; absolutePathGlobs?: true; relativePathGlobs?: true };
+			operands: { type: "known-value"; min: number; max?: number; valuePattern?: string; absolutePathGlobs?: true; relativePathGlobs?: true | "after-operand" };
 			terminator: "--";
 			unknownOptions: "no-match";
 		};
@@ -178,7 +178,8 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 	const operands = args.operands;
 	if (!record(operands) || !keys(operands, ["type", "min"], ["max", "valuePattern", "absolutePathGlobs", "relativePathGlobs"]) ||
 		["absolutePathGlobs", "relativePathGlobs"].some((key) => Object.hasOwn(operands, key) &&
-			(operands[key] !== true || Object.hasOwn(operands, "max") || Object.hasOwn(operands, "valuePattern") || args.allowOptionLikeOperands === true)) ||
+			((operands[key] !== true && !(key === "relativePathGlobs" && operands[key] === "after-operand")) ||
+				Object.hasOwn(operands, "max") || Object.hasOwn(operands, "valuePattern") || args.allowOptionLikeOperands === true)) ||
 		(Object.hasOwn(operands, "valuePattern") && !validPattern(operands.valuePattern)) || operands.type !== "known-value" || !bound(operands.min) ||
 		(Object.hasOwn(operands, "max") && (!bound(operands.max) || operands.max < operands.min))) return invalid();
 	return {
@@ -201,7 +202,8 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 				operands: { type: "known-value", min: operands.min, ...(typeof operands.max === "number" ? { max: operands.max } : {}),
 					...(typeof operands.valuePattern === "string" ? { valuePattern: operands.valuePattern } : {}),
 					...(operands.absolutePathGlobs === true ? { absolutePathGlobs: true } : {}),
-					...(operands.relativePathGlobs === true ? { relativePathGlobs: true } : {}) },
+					...(operands.relativePathGlobs === true || operands.relativePathGlobs === "after-operand"
+						? { relativePathGlobs: operands.relativePathGlobs } : {}) },
 				terminator: "--",
 				unknownOptions: "no-match",
 			},
@@ -254,7 +256,8 @@ function matchesCliInvocation(rule: CliRuleSpec, facts: CliCommandFacts): boolea
 		if (value === undefined) {
 			// Globs may expand to zero or many paths, so they do not count as known operands.
 			if (facts.absolutePathGlobIndexes?.has(index) ? !operands.absolutePathGlobs || count === 0
-				: !operands.relativePathGlobs || !facts.relativePathGlobIndexes?.has(index)) return false;
+				: !operands.relativePathGlobs || !facts.relativePathGlobIndexes?.has(index) ||
+					(operands.relativePathGlobs === "after-operand" && count === 0)) return false;
 			continue;
 		}
 		if (!allowOptionLikeOperands && !terminated && value === terminator) {

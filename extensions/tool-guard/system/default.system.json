@@ -1077,7 +1077,8 @@
           "shortClusters": true,
           "operands": {
             "type": "known-value",
-            "min": 1
+            "min": 1,
+            "relativePathGlobs": "after-operand"
           },
           "terminator": "--",
           "unknownOptions": "no-match"
@@ -1121,7 +1122,8 @@
           "operands": {
             "type": "known-value",
             "min": 0,
-            "absolutePathGlobs": true
+            "absolutePathGlobs": true,
+            "relativePathGlobs": "after-operand"
           },
           "terminator": "--",
           "unknownOptions": "no-match"
@@ -1165,7 +1167,8 @@
           "operands": {
             "type": "known-value",
             "min": 0,
-            "absolutePathGlobs": true
+            "absolutePathGlobs": true,
+            "relativePathGlobs": "after-operand"
           },
           "terminator": "--",
           "unknownOptions": "no-match"
@@ -1346,7 +1349,7 @@
           "options": [
             { "takes": "none", "names": ["--oneline"] },
             { "takes": "none", "names": ["--stat"] },
-            { "takes": "none", "names": ["--no-decorate"] },
+            { "takes": "none", "names": ["--decorate", "--no-decorate"] },
             { "takes": "none", "names": ["--all"] },
             { "takes": "none", "names": ["--no-merges"] },
             { "takes": "none", "names": ["--no-ext-diff"] },
@@ -1375,6 +1378,7 @@
           "options": [
             { "takes": "none", "names": ["--stat"] },
             { "takes": "none", "names": ["--name-only"] },
+            { "takes": "none", "names": ["--oneline"] },
             { "takes": "none", "names": ["--no-patch", "-s"] },
             { "takes": "none", "names": ["--no-ext-diff"] },
             { "takes": "none", "names": ["--no-textconv"] }
@@ -1575,6 +1579,7 @@
         "arguments": {
           "options": [
             { "takes": "none", "names": ["-l", "--list"] },
+            { "takes": "none", "names": ["--show-current"] },
             { "takes": "none", "names": ["-a", "--all"] },
             { "takes": "none", "names": ["-r", "--remotes"] },
             { "takes": "none", "names": ["-v", "--verbose"] }

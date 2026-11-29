@@ -3,3 +3,4 @@ npm-debug.log*
 .DS_Store
 .env
 /.pi
+bash-history-*.json

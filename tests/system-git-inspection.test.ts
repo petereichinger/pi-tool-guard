@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+const root = await mkdtemp(join(tmpdir(), "guard-git-inspection-"));
+process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+process.env.HOME = root;
+process.env.XDG_CONFIG_HOME = join(root, ".config");
+const { confirmShell } = await import("../extensions/tool-guard/bash-confirm.ts");
+const { loadConfigs } = await import("../extensions/tool-guard/config-store.ts");
+const { compileStoredBashRule } = await import("../extensions/tool-guard/rule-utils.ts");
+
+test.after(() => rm(root, { recursive: true, force: true }));
+
+async function fixture(name: string) {
+	const cwd = join(root, name);
+	const gitDir = join(cwd, ".git");
+	await mkdir(join(gitDir, "objects"), { recursive: true });
+	await mkdir(join(gitDir, "refs"));
+	await writeFile(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+	const ctx = { cwd, hasUI: false, isProjectTrusted: () => true };
+	const config = await loadConfigs(ctx);
+	return { ctx, config, gitDir, run: (source: string) => confirmShell(ctx, source, [], [], config) };
+}
+
+const inspections = [
+	["git show --stat --oneline HEAD", "git.show"],
+	["git branch --show-current", "git.branch-list"],
+	["git log --decorate", "git.log"],
+] as const;
+
+test("named Git inspections match existing bounded System rules", async () => {
+	const { ctx, config, run } = await fixture("supported");
+	for (const [source, id] of inspections) {
+		const rule = config.allowRules.find((entry) => entry.scope === "system" && entry.cliRule?.id === id);
+		assert.ok(rule, id);
+		assert.equal(rule.cliRule.bashCommand.gitExternalHelpers, "absent", id);
+		assert.equal(await run(source), undefined, source);
+		assert.equal(await run(`${source} 2>/dev/null`), undefined, source);
+		assert.equal(await run(`${source} | wc -l`), undefined, source);
+		const deny = compileStoredBashRule(`^${source}$`, "session", "deny");
+		assert.match((await confirmShell(ctx, source, [], [deny], config))?.reason ?? "", /denied by/);
+		const disabled = { ...config, allowRules: config.allowRules.filter((entry) => entry !== rule) };
+		assert.equal((await confirmShell(ctx, source, [], [], disabled))?.block, true, id);
+	}
+	for (const source of ["git show --oneline --stat HEAD", "git log --decorate --oneline -4 HEAD"]) {
+		assert.equal(await run(source), undefined, source);
+	}
+});
+
+test("Git inspection additions do not approve writes, execution options, or follow-up forms", async () => {
+	const { run } = await fixture("unsupported");
+	for (const [source] of inspections) {
+		for (const suffix of [" > output", " | wc -l > output", " --unknown"]) {
+			assert.equal((await run(source + suffix))?.block, true, source + suffix);
+		}
+	}
+	for (const source of [
+		"git show --stat --oneline HEAD --output=output",
+		"git show --stat --oneline HEAD --ext-diff",
+		"git show --stat --oneline HEAD --textconv",
+		"git show --oneline --oneline HEAD",
+		"git branch --show-current new-branch",
+		"git branch --show-current --delete main",
+		"git branch --show-current --move main other",
+		"git branch --show-current --show-current",
+		"git log --decorate --output=output",
+		"git log --decorate --show-signature",
+		"git log --decorate --ext-diff",
+		"git log --decorate --decorate",
+		"git log --decorate=full",
+		"git --no-pager log --decorate",
+		"git -c core.pager=helper log --decorate",
+		"GIT_PAGER=helper git log --decorate",
+		"git log --format='%h %s'",
+		"git for-each-ref", "git check-ignore README.md", "git tag --sort=-version:refname",
+	]) assert.equal((await run(source))?.block, true, source);
+});
+
+test("Git inspections retain configured external-helper restrictions", async () => {
+	const { gitDir, run } = await fixture("helpers");
+	for (const config of [
+		"[core]\n\tpager = helper\n",
+		"[core]\n\tfsmonitor = helper\n",
+		"[diff \"custom\"]\n\tcommand = helper\n",
+		"[diff \"custom\"]\n\ttextconv = helper\n",
+		"[log]\n\tshowSignature = true\n",
+		"[remote \"origin\"]\n\tpromisor = true\n",
+	]) {
+		await writeFile(join(gitDir, "config"), config);
+		for (const [source] of inspections) {
+			assert.equal((await run(source))?.block, true, `${source}: ${config}`);
+		}
+	}
+	await rm(join(gitDir, "config"));
+	for (const [source] of inspections) assert.equal(await run(source), undefined, source);
+});

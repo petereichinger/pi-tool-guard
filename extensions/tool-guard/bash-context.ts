@@ -19,6 +19,14 @@ function commandName(node: any): string | undefined {
 	return name ? staticShellWord(name.text) : undefined;
 }
 
+function enablesOnlyPipefail(node: any, context: BashCommandContext | undefined): boolean {
+	const name = node.childForFieldName("name");
+	const args = node.namedChildren.filter((child: any) => !sameShellNode(child, name) && child.type !== "comment");
+	// Pipeline exit status is already unknown, but a known SHELLOPTS value would become stale.
+	return context?.env.SHELLOPTS === undefined && args.length === 2 &&
+		staticShellWord(args[0].text) === "-o" && staticShellWord(args[1].text) === "pipefail";
+}
+
 function merge(a: BashCommandContext | undefined, b: BashCommandContext | undefined): BashCommandContext | undefined {
 	if (a === b) return a;
 	if (!a || !b || a.cwd !== b.cwd) return undefined;
@@ -157,7 +165,8 @@ export async function bashCommandContexts(root: any, cwd?: string): Promise<Map<
 			contexts.set(node.startIndex, current);
 			const name = commandName(node);
 			if (name === "cd") return { success: await cdDestination(node, current), failure: current };
-			const changesContext = !name || SHELL_CONTEXT_COMMANDS.has(name) || current?.exportedNames.has(`BASH_FUNC_${name}%%`) ||
+			const changesContext = !name || (SHELL_CONTEXT_COMMANDS.has(name) && !(name === "set" && enablesOnlyPipefail(node, current))) ||
+				current?.exportedNames.has(`BASH_FUNC_${name}%%`) ||
 				(node.namedChildren ?? []).some((child: any) => child.type === "variable_assignment" ||
 					(staticShellWord(child.text, current?.env) === undefined && !isSimplePathGlob(child.text) &&
 						expandLiteralBraceArgument(child.text) === undefined));

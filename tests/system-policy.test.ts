@@ -201,6 +201,24 @@ test("simple pipelines match per stage while preserving redirect, deny, and cont
 	}
 });
 
+test("set -o pipefail preserves context without granting approval for set itself", async () => {
+	const config = await loadConfigs(ctx);
+	const session = ["^set -o pipefail$", "^npm test$"].map((source) => compileStoredBashRule(source, "session", "allow"));
+	const source = "set -o pipefail; npm test | tail -n 12";
+	assert.equal(await check(source, config, session), undefined);
+	assert.equal(await check("set -o pipefail && npm test | tail -n 12", config, session), undefined);
+	const result = await check(source, config, session.slice(1));
+	assert.equal(result?.block, true);
+	assert.match(result!.reason, /⚠️ set -o pipefail/);
+	assert.match(result!.reason, /✅ \| tail -n 12/);
+	const allowSet = compileStoredBashRule("^set ", "session", "allow");
+	for (const set of ["set -o allexport", "set -a -o pipefail", "set -o pipefail -- other", "set -o $OPTION"]) {
+		const blocked = await check(`${set}; npm test | tail -n 12`, config, [allowSet, session[1]!]);
+		assert.equal(blocked?.block, true, set);
+		assert.match(blocked!.reason, /⚠️ \| tail -n 12/, set);
+	}
+});
+
 test("migrated utilities match supported queries and prompt for unsafe or unsupported forms", async () => {
 	const config = await loadConfigs(ctx);
 	const accepted = [
@@ -236,7 +254,7 @@ test("disabling System leaves no automatic command approvals in strict mode", as
 	}
 });
 
-test("jq filters accept common flags, stdin, and known input files", async () => {
+test("jq filters accept common flags, stdin, known input files, and bounded relative globs", async () => {
 	const config = await loadConfigs(ctx);
 	assert.ok(config.allowRules.some((rule) => rule.scope === "system" && rule.cliRule.id === "jq.filter"));
 	for (const source of [
@@ -249,6 +267,8 @@ test("jq filters accept common flags, stdin, and known input files", async () =>
 		"jq --stream-errors . input",
 		"jq --raw-output0 '.name' input",
 		"jq -e . < input",
+		"jq -c '.records[]' bash-history-*.json",
+		"jq -- . ./reports/?.json",
 		"jq . input >/dev/null",
 		"cat input | jq -r '.name'",
 	]) assert.equal(await check(source, config), undefined, source);
@@ -259,7 +279,8 @@ test("jq filters accept common flags, stdin, and known input files", async () =>
 		"jq -n --arg name value '$name'", "jq -n --argjson name 1 '$name'",
 		"jq -n --rawfile name input '$name'", "jq -n --slurpfile name input '$name'",
 		"jq --unknown . input", "jq --indent", "jq --indent 8 .", "jq --indent=2 .",
-		"jq . *.json", "jq . /absolute/*.json", "jq \"$(pwd)\" input",
+		"jq . *.json", "jq . -history-*.json", "jq . /absolute/*.json", "jq \"$(pwd)\" input",
+		"jq bash-history-*.json .", "jq --indent count* .", "jq . reports/**/*.json", "jq . bash-history-*.json > output",
 		"jq . input > output", "jq . > \"$TARGET\"", "cat input | jq . >> output",
 	]) assert.equal((await check(source, config))?.block, true, source);
 
@@ -318,7 +339,7 @@ test("legacy head and tail counts require a strict first option and preserve saf
 	}
 });
 
-test("rg allows only simple absolute path globs after a known search pattern", async () => {
+test("rg allows bounded path globs after a known search pattern", async () => {
 	const previous = process.env.RIPGREP_CONFIG_PATH;
 	try {
 		delete process.env.RIPGREP_CONFIG_PATH;
@@ -326,14 +347,19 @@ test("rg allows only simple absolute path globs after a known search pattern", a
 		for (const source of [
 			"rg -n 'pattern' /absolute/*/extensions.md",
 			"rg -n 'pattern' /absolute/?/extensions.md",
+			"rg -n 'pattern' relative/*/extensions.md",
+			"rg -n 'pattern' ./absolute/*/extensions.md",
+			"rg -n 'pattern' bash-history-370*.json -m 35",
 			"rg -n 'pattern' /absolute/*/extensions.md | head -25",
 			"rg -n 'pattern' /absolute/*/extensions.md 2>/dev/null",
 			"rg -n 'pattern' /absolute/*/extensions.md; rg -n needle README.md",
 			"rg -n 'pattern' docs/{implemented,planned}/index.md && rg -n needle README.md",
 		]) assert.equal(await check(source, config), undefined, source);
 		for (const source of [
-			"rg -n 'pattern' relative/*/extensions.md",
-			"rg -n 'pattern' ./absolute/*/extensions.md",
+			"rg -n relative/*/extensions.md 'pattern'",
+			"rg -n 'pattern' *.json",
+			"rg -n 'pattern' -history-*.json",
+			"rg -g relative/*/extensions.md 'pattern'",
 			"rg -n 'pattern' /absolute/[ab]/extensions.md",
 			"rg -n 'pattern' /absolute/**/extensions.md",
 			"rg -n /absolute/*/extensions.md 'pattern'",
@@ -353,6 +379,8 @@ test("rg allows only simple absolute path globs after a known search pattern", a
 		process.env.RIPGREP_CONFIG_PATH = join(root, "rg-options");
 		assert.equal((await check("rg -n 'pattern' /absolute/*/extensions.md", config))?.block, true);
 		assert.equal(await check("rg --no-config -n 'pattern' /absolute/*/extensions.md", config), undefined);
+		assert.equal((await check("rg -n 'pattern' bash-history-*.json", config))?.block, true);
+		assert.equal(await check("rg --no-config -n 'pattern' bash-history-*.json", config), undefined);
 	} finally {
 		if (previous === undefined) delete process.env.RIPGREP_CONFIG_PATH;
 		else process.env.RIPGREP_CONFIG_PATH = previous;
@@ -363,7 +391,7 @@ test("ls allows long ISO timestamps and relative globs that cannot expand to opt
 	const config = await loadConfigs(ctx);
 	const command = "ls -lt --time-style=long-iso bash-history-*.json";
 	for (const source of [command, `${command} | head -n 1`,
-		"ls -lt --time-style long-iso ./reports/?.json", "ls {reports,docs} bash-history-*.json"]) {
+		"ls -lt bash-history-*.json", "ls -lt --time-style long-iso ./reports/?.json", "ls {reports,docs} bash-history-*.json"]) {
 		assert.equal(await check(source, config), undefined, source);
 	}
 	for (const source of [
@@ -371,7 +399,7 @@ test("ls allows long ISO timestamps and relative globs that cannot expand to opt
 		"ls --time-style=+%s bash-history-*.json", "ls --time-style long-iso*", "ls --time-style=long-iso*",
 		"ls --time-style=long-iso --time-style long-iso", "ls --unknown bash-history-*.json",
 		`${command} > output`, `${command} | head -n 1 > output`,
-		"cat bash-history-*.json", "jq '.records[]' bash-history-*.json",
+		"cat bash-history-*.json",
 	]) assert.equal((await check(source, config))?.block, true, source);
 	const deny = compileStoredBashRule("^ls -lt", "session", "deny");
 	assert.match((await confirmShell(ctx, command, [], [deny], config))!.reason, /denied by session deny rule/);

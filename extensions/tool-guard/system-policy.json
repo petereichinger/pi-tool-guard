@@ -206,13 +206,29 @@
       }
     },
     {
+      "id": "tail.legacy-lines",
+      "description": "Print the last lines using a leading legacy count such as -25",
+      "bashCommand": {
+        "executable": ["tail"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "leadingOptionPattern": "-[0-9]+",
+          "options": [],
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
       "id": "fd.search",
-      "description": "Search by pattern with optional path, type, hidden entry, and depth filters",
+      "description": "Search by pattern with optional filters and absolute path output",
       "bashCommand": {
         "executable": ["fd", "fdfind"],
         "redirects": "read-or-discard",
         "arguments": {
           "options": [
+            { "names": ["-a", "--absolute-path"], "takes": "none" },
             { "names": ["-H", "--hidden"], "takes": "none" },
             { "names": ["-d", "--max-depth"], "takes": "unsigned-integer" },
             { "names": ["-p", "--full-path"], "takes": "none" },

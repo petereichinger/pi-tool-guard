@@ -18,7 +18,7 @@ const bindings = { up: "tui.select.up", down: "tui.select.down", enter: "tui.sel
 
 test("Tool Guard registers only /guard and /yolo", () => {
 	const commands: string[] = [];
-	toolGuard({ registerCommand: (name: string) => commands.push(name), on() {}, events: new EventEmitter() } as unknown as ExtensionAPI);
+	toolGuard({ registerCommand: (name: string) => commands.push(name), registerTool() {}, on() {}, events: new EventEmitter() } as unknown as ExtensionAPI);
 	assert.deepEqual(commands.sort(), ["guard", "yolo"]);
 });
 

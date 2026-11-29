@@ -239,31 +239,40 @@ test("rg configured through the environment needs explicit --no-config or approv
 	}
 });
 
-test("fd type and full-path aliases compose with legacy head pipelines", async () => {
+test("fd path aliases and type filters compose with legacy line-count pipelines", async () => {
 	const config = await loadConfigs(ctx);
 	for (const source of [
 		"fd -t f", "fd --type f", "fd -p pattern", "fd --full-path pattern",
 		"fdfind --type f --full-path pattern /absolute",
+		"fd -a '^(tsc|typescript)$' node_modules --hidden",
+		"fdfind --absolute-path . | tail -25",
 		"fd -t f 'pattern' /absolute -p | head -25",
 		"fd --type f 'pattern' /absolute --full-path | head -25",
 	]) assert.equal(await check(source, config), undefined, source);
 	for (const source of [
 		"fd -t", "fd -t -- pattern", "fd -p --unknown pattern", "fd -t f pattern /absolute -p > output",
 		"fd -t f pattern /absolute -p | head -25 > output",
+		"fd -a . --exec echo", "fd --absolute-path . > output",
 	]) assert.equal((await check(source, config))?.block, true, source);
 });
 
-test("legacy head line counts require a strict first option and preserve safety checks", async () => {
+test("legacy head and tail counts require a strict first option and preserve safety checks", async () => {
 	const config = await loadConfigs(ctx);
-	assert.ok(config.allowRules.some((rule) => rule.scope === "system" && rule.cliRule.id === "head.legacy-lines"));
-	for (const source of ["head -0", "head -4", "head -25", "head -25 README.md", "head -12 README.md", "head -25 < README.md", "head -25 README.md | wc -l"]) {
-		assert.equal(await check(source, config), undefined, source);
+	for (const executable of ["head", "tail"]) {
+		assert.ok(config.allowRules.some((rule) => rule.scope === "system" && rule.cliRule.id === `${executable}.legacy-lines`));
+		for (const args of ["-0", "-4", "-25", "-25 README.md", "-12 README.md", "-25 < README.md", "-25 README.md | wc -l"]) {
+			const source = `${executable} ${args}`;
+			assert.equal(await check(source, config), undefined, source);
+		}
+		for (const args of [
+			"-25c README.md", "-25q README.md", "-25k README.md", "-25f README.md", "-25 --follow README.md",
+			"-q -25 README.md", "README.md -25", "-25 -12 README.md",
+			"-25 --unknown README.md", "-25 > output", "-25 README.md >> output",
+		]) {
+			const source = `${executable} ${args}`;
+			assert.equal((await check(source, config))?.block, true, source);
+		}
 	}
-	for (const source of [
-		"head -25c README.md", "head -25q README.md", "head -25k README.md",
-		"head -q -25 README.md", "head README.md -25", "head -25 -12 README.md",
-		"head -25 --unknown README.md", "head -25 > output", "head -25 README.md >> output",
-	]) assert.equal((await check(source, config))?.block, true, source);
 });
 
 test("rg allows only simple absolute path globs after a known search pattern", async () => {

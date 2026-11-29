@@ -56,6 +56,7 @@ function createRuntime(scope: ReturnType<typeof isolate>, extension = registerYo
 	const entries: unknown[] = [];
 	const pi = {
 		registerCommand: (name: string, command: any) => commands.set(name, command),
+		registerTool: () => {},
 		on(name: string, handler: (event: any, ctx: any) => Promise<any>) {
 			handlers.set(name, [...(handlers.get(name) ?? []), handler]);
 		},
@@ -412,14 +413,16 @@ test("tool-guard bypasses shell and file mutation checks while yolo mode is enab
 	const toolCall = runtime.handlers.get("tool_call")?.[0];
 	assert.ok(toolCall);
 	for (const event of [
-		{ toolName: "bash", input: { command: "rm -rf /" } },
+		{ toolName: "bash", toolCallId: "yolo-call", input: { command: "rm -rf /" } },
 		{ toolName: "powershell", input: { command: "Remove-Item -Recurse C:/outside" } },
 		{ toolName: "edit", input: { path: "C:/outside/file" } },
 		{ toolName: "write", input: { path: "C:/outside/file", content: "test" } },
 	]) {
 		assert.equal(await toolCall(event, runtime.ctx), undefined);
 	}
-	assert.deepEqual(runtime.entries, []);
+	assert.deepEqual(runtime.entries, [["tool-guard:bash-decision", {
+		version: 1, source: { toolCallId: "yolo-call" }, outcome: "bypassed", items: [], actions: [],
+	}]]);
 });
 
 test("delegated shell authorization uses the same deny and allow rules as ordinary calls", async (t) => {

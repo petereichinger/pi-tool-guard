@@ -3,6 +3,7 @@ import { analyzeBash, formatPendingBashCommands } from "./bash-analysis.ts";
 import { compileBashArgumentPattern, expandBashArgumentSets, matchesBashArgumentPattern, parseBashArgumentCommand, type BashArgumentCommand } from "./bash-argument-rules.ts";
 import { suggestSimilarBashRule } from "./bash-rule-similarity.ts";
 import { evaluateBashAnalysis } from "./bash-evaluation.ts";
+import type { BashDecisionCapture, BashDecisionOutcome } from "./bash-decision-history.ts";
 import { analyzePowerShell } from "./powershell-analysis.ts";
 import { addExactRule, compileStoredBashRule, exactRuleSource, formatDisplayedBashCommand, matchingBashRule, ruleLabel } from "./rule-utils.ts";
 import type { PermissionRequestRunner } from "./permission-queue.ts";
@@ -23,14 +24,23 @@ export async function confirmShell(
 	reloadConfig?: () => Promise<LoadedConfigState>,
 	isBypassed: () => boolean = () => false,
 	sessionGitDenyTargets: readonly GitTarget[] = [],
+	history?: BashDecisionCapture,
 ) {
+	const allow = (outcome: "allowed" | "bypassed") => {
+		history?.finish(outcome);
+		return undefined;
+	};
+	const block = (outcome: Exclude<BashDecisionOutcome, "allowed" | "bypassed" | "error">, reason: string) => {
+		history?.finish(outcome);
+		return { block: true, reason } as const;
+	};
 	let activeConfig = config;
 	const shellLabel = shell === "powershell" ? "PowerShell" : "Bash";
 	let analysis = shell === "powershell" ? analyzePowerShell(command) : await analyzeBash(command, ctx.cwd);
-	if (isBypassed()) return undefined;
+	if (isBypassed()) return allow("bypassed");
 
 	return runPermissionRequest(async () => {
-		if (isBypassed()) return undefined;
+		if (isBypassed()) return allow("bypassed");
 		// This request may have waited behind another agent's prompt. Reload
 		// persistent rules before evaluating it so newly saved rules take effect.
 		if (reloadConfig) activeConfig = await reloadConfig();
@@ -44,29 +54,33 @@ export async function confirmShell(
 			return argumentCommands.get(candidate);
 		};
 		while (true) {
-			if (isBypassed()) return undefined;
+			if (isBypassed()) return allow("bypassed");
 			if (shell === "bash" && [...bashAllowRules, ...activeConfig.allowRules].some((rule) => rule.argumentPattern !== undefined)) {
 				for (const item of analysis.commands) {
 					await getArgumentCommand(item.command);
 				}
-				if (isBypassed()) return undefined;
+				if (isBypassed()) return allow("bypassed");
 			}
 			const evaluation = evaluateBashAnalysis(
 				analysis, allowedOnceIndexes, bashAllowRules, bashDenyRules, activeConfig, argumentCommands,
 			);
+			history?.evaluate(evaluation);
 			if (evaluation.denied) {
-				return {
-					block: true,
-					reason: `${shellLabel} command denied by ${ruleLabel(evaluation.denied.ruleDecision!.rule)}: ${formatDisplayedBashCommand(evaluation.denied)}`,
-				} as const;
+				return block("denied-rule", `${shellLabel} command denied by ${ruleLabel(evaluation.denied.ruleDecision!.rule)}: ${formatDisplayedBashCommand(evaluation.denied)}`);
 			}
 			const gitDenyTargets = [...sessionGitDenyTargets, ...(activeConfig.gitDenyTargets ?? [])];
-			const deniedGit = evaluation.commands.find(({ git }) => {
-				const target = git?.target;
-				return target && gitDenyTargets.some(({ gitDir, workTree }) => target.gitDir === gitDir && target.workTree === workTree);
-			});
-			if (deniedGit) {
-				return { block: true, reason: `Git target denied: ${deniedGit.git!.target!.gitDir}; command: ${deniedGit.originalCommand ?? deniedGit.command}` } as const;
+			for (const item of evaluation.commands) {
+				const target = item.git?.target;
+				if (!target) continue;
+				const deniedTarget = gitDenyTargets.find(({ gitDir, workTree }) => target.gitDir === gitDir && target.workTree === workTree);
+				if (!deniedTarget) continue;
+				if (history) {
+					const scope = sessionGitDenyTargets.includes(deniedTarget) ? "session"
+						: ([activeConfig.directory, activeConfig.repo, activeConfig.global] as const)
+							.find((file) => file?.gitDenyTargets?.includes(deniedTarget))?.scope;
+					history.denyGitTarget(item.index, scope);
+				}
+				return block("denied-git-target", `Git target denied: ${target.gitDir}; command: ${item.originalCommand ?? item.command}`);
 			}
 			if (evaluation.pendingDangerous.length === 0) {
 				if (ctx.hasUI) {
@@ -77,14 +91,11 @@ export async function confirmShell(
 					});
 					if (approvals.length) ctx.ui.notify(`Allowed by Bash policy:\n${approvals.join("\n")}`, "info");
 				}
-				return undefined;
+				return allow("allowed");
 			}
 
 			if (!ctx.hasUI) {
-				return {
-					block: true,
-					reason: `${shellLabel} command blocked because no UI is available to approve potentially harmful commands.\n${formatPendingBashCommands(evaluation, analysis)}`,
-				} as const;
+				return block("blocked-no-ui", `${shellLabel} command blocked because no UI is available to approve potentially harmful commands.\n${formatPendingBashCommands(evaluation, analysis)}`);
 			}
 
 			const target = evaluation.pendingDangerous[0]!;
@@ -112,19 +123,26 @@ export async function confirmShell(
 				shellLabel,
 				review,
 			);
-			if (!decision || decision.type === "block") return { block: true, reason: "Blocked by user" } as const;
-			if (decision.type === "allow-once") return undefined;
+			if (!decision || decision.type === "block") {
+				history?.act("deny", [target.index]);
+				return block("denied-user", "Blocked by user");
+			}
+			if (decision.type === "allow-once") {
+				history?.act("allow-once", evaluation.pendingDangerous.map(({ index }) => index));
+				return allow("allowed");
+			}
 			if (decision.type === "allow-session") {
 				for (const pending of evaluation.pendingDangerous) {
 					addExactRule(pending.command, bashAllowRules, "session", "allow");
 				}
 				onSessionRulesChanged();
+				history?.act("save-rule", evaluation.pendingDangerous.map(({ index }) => index), "session");
 				ctx.ui.notify(`Added exact ${shellLabel} session allow rules for all pending commands.`, "info");
 				continue;
 			}
 
 			if (decision.type === "expand-set-rule") {
-				if (!candidate) return { block: true, reason: "No unambiguous matching rule to update" } as const;
+				if (!candidate) return block("blocked-rule-error", "No unambiguous matching rule to update");
 				const { rule, update } = candidate;
 				try {
 					const pattern = decision.pattern ?? update.pattern;
@@ -132,11 +150,12 @@ export async function confirmShell(
 						throw new Error("The edited rule does not match this sub-command.");
 					}
 					await updateBashAllowRule(ctx, rule, pattern, decision.scope, bashAllowRules, onSessionRulesChanged);
+					history?.act("update-rule", [target.index], decision.scope);
 					if (rule.scope !== "session" || decision.scope !== "session") activeConfig = await loadConfigs(ctx);
 				} catch (error) {
 					const reason = `Could not update ${rule.scope} rule: ${error instanceof Error ? error.message : String(error)}`;
 					ctx.ui.notify(reason, "error");
-					return { block: true, reason } as const;
+					return block("blocked-rule-error", reason);
 				}
 				ctx.ui.notify(rule.scope === decision.scope ? `Updated ${rule.scope} Bash allow rule.` :
 					`Moved Bash allow rule from ${rule.scope} to ${decision.scope} and updated it.`, "info");
@@ -155,18 +174,19 @@ export async function confirmShell(
 						: { ...metadata, argumentPattern: compileBashArgumentPattern(entry) };
 				const argumentCommand = typeof entry === "string" ? undefined : await getArgumentCommand(target.command);
 				if (!matchingBashRule(target.command, [rule], argumentCommand)) {
-					return { block: true, reason: `The allow rule does not match this sub-command: ${target.command}` } as const;
+					return block("blocked-rule-error", `The allow rule does not match this sub-command: ${target.command}`);
 				}
 				if (decision.scope === "session") {
 					bashAllowRules.push(rule);
 					onSessionRulesChanged();
 				} else {
 					await addPersistentRule(ctx, decision.scope, "allow", entry);
-					activeConfig = await loadConfigs(ctx);
 				}
+				history?.act("save-rule", [target.index], decision.scope);
+				if (decision.scope !== "session") activeConfig = await loadConfigs(ctx);
 			} catch (error: any) {
 				ctx.ui.notify(`Could not save ${decision.scope} rule: ${error.message}`, "error");
-				return { block: true, reason: `Could not save ${decision.scope} rule: ${error.message}` } as const;
+				return block("blocked-rule-error", `Could not save ${decision.scope} rule: ${error.message}`);
 			}
 
 			const ruleKind = decision.mode === "arguments" ? "argument" : decision.mode;

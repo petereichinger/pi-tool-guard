@@ -1,6 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { confirmShell } from "./bash-confirm.ts";
+import { BASH_HISTORY_ENTRY_TYPE, captureBashDecision, type BashDecisionSource } from "./bash-decision-history.ts";
+import { registerBashHistoryTool } from "./bash-history-tool.ts";
 import { registerGuardCommands } from "./commands.ts";
 import { WRITING_TOOLS, SESSION_RULES_ENTRY_TYPE } from "./constants.ts";
 import { addPersistentWritePathRule, invalidateConfigCache, loadConfigs } from "./config-store.ts";
@@ -54,6 +57,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 		}
 	};
 
+	registerBashHistoryTool(pi, runPermissionRequest);
 	registerGuardCommands(pi, {
 		bashAllowRules,
 		bashDenyRules,
@@ -84,22 +88,39 @@ export default function toolGuard(pi: ExtensionAPI) {
 			(isYoloEnabled() ? YOLO_PROMPT : STRICT_PROMPT),
 	}));
 
-	const authorizeShell = async (ctx: ExtensionContext, shell: "bash" | "powershell", command: string) => {
-		if (isYoloEnabled()) return undefined;
-		const config = await reloadConfigs(ctx);
-		return confirmShell(
-			ctx,
-			shell,
-			command,
-			bashAllowRules,
-			bashDenyRules,
-			config,
-			saveSessionRules,
-			runPermissionRequest,
-			() => reloadConfigs(ctx),
-			isYoloEnabled,
-			gitDenyTargets,
-		);
+	const authorizeShell = async (ctx: ExtensionContext, shell: "bash" | "powershell", command: string, source?: BashDecisionSource) => {
+		const history = shell === "bash" && source ? captureBashDecision(source) : undefined;
+		const session = history ? ctx.sessionManager : undefined;
+		try {
+			if (isYoloEnabled()) {
+				history?.finish("bypassed");
+				return undefined;
+			}
+			const config = await reloadConfigs(ctx);
+			return await confirmShell(
+				ctx,
+				shell,
+				command,
+				bashAllowRules,
+				bashDenyRules,
+				config,
+				saveSessionRules,
+				runPermissionRequest,
+				() => reloadConfigs(ctx),
+				isYoloEnabled,
+				gitDenyTargets,
+				history,
+			);
+		} finally {
+			if (history) {
+				try {
+					if (ctx.sessionManager === session) pi.appendEntry(BASH_HISTORY_ENTRY_TYPE, history.record);
+				} catch {
+					try { if (ctx.hasUI) ctx.ui.notify("Could not record Bash authorization history.", "warning"); }
+					catch { /* The originating session may have closed. */ }
+				}
+			}
+		}
 	};
 
 	type AuthorizationRequest = {
@@ -112,13 +133,16 @@ export default function toolGuard(pi: ExtensionAPI) {
 		const request = data as Partial<AuthorizationRequest> | undefined;
 		if (!request?.ctx || (request.shell !== "bash" && request.shell !== "powershell") ||
 			typeof request.command !== "string" || typeof request.respond !== "function") return;
-		request.respond(authorizeShell(request.ctx, request.shell, request.command)
+		const source = request.shell === "bash" ? { requestId: randomUUID() } : undefined;
+		request.respond(authorizeShell(request.ctx, request.shell, request.command, source)
 			.then((decision) => decision?.block ? decision.reason : null));
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName === "bash" || event.toolName === "powershell") {
-			return authorizeShell(ctx, event.toolName, String((event.input as any).command ?? ""));
+			const { toolCallId, parentToolCallId } = event;
+			const source = toolCallId ? { toolCallId, ...(parentToolCallId ? { parentToolCallId } : {}) } : undefined;
+			return authorizeShell(ctx, event.toolName, String((event.input as any).command ?? ""), source);
 		}
 		if (isYoloEnabled()) return undefined;
 

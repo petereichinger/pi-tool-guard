@@ -39,7 +39,7 @@ Add conditions for redirects, resolved target facts, and operand counts as neede
 
 ### First vertical slice: `fd` and `fdfind`
 
-The pilot ships the rule below in `extensions/tool-guard/system-policy.json`. It deliberately covers a small subset of the `fd` CLI:
+The pilot ships the rule below in [`extensions/tool-guard/system/default.system.json`](../../extensions/tool-guard/system/default.system.json). It deliberately covers a small subset of the `fd` CLI:
 
 ```json
 {
@@ -79,7 +79,7 @@ Exercise aliases, `--`, attached values, and short clusters only according to th
 Ship a versioned JSON resource with stable rule IDs. Load it as a separate read-only System scope. Keep user rules and System disable overrides in the ordinary global config. Do not copy all defaults into each user's config on startup: that makes upgrades and local edits indistinguishable. Verify the resource can be found from a checkout, an installed package, and the Pi runtime without relying on the process CWD.
 
 - Report the first matching allow in this order: session, trusted directory, trusted repo, global, System. Explicit command and Git-target denies retain precedence regardless of scope.
-- `/guard system` shows System rule IDs and enabled state. Enter shows the full rule JSON. `/guard global` only shows the user-owned Global scope. The browser does not edit rule conditions.
+- `/guard` opens All; select scopes through tabs only. System shows set controls followed by rule IDs and enabled state. Enter shows details; set details offer Manage set for session pause/resume or confirmed global enable/disable. Global shows only the user-owned scope. The browser does not edit rule conditions. See [System Bash rules](../../README.md#system-bash-rules) for the current set behavior.
 - Support disabling one default by ID and disabling the entire default set. Editing a default means disabling it and saving a local replacement; removing that replacement must not silently re-enable the default. Provide an explicit restore operation. Directory/repo/session files must not modify global enablement.
 - The browser removes individual user rules after confirmation. Shipped rules are identified by ID and can only be disabled or restored. The global config can disable the entire System scope.
 - Validate packaged data in CI and on load. A missing or malformed shipped policy must not fall back to unconditional approvals. If global overrides cannot be read, do not silently re-enable possibly disabled defaults. Report errors visibly; keep the restrictive path available. Invalidate the effective-policy cache when config, trust, or packaged policy changes.

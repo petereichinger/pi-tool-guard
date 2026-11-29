@@ -1293,7 +1293,7 @@
           "terminator": "--",
           "unknownOptions": "no-match"
         },
-        "gitExternalHelpers": "absent"
+        "gitExternalHelpers": "absent-or-trusted-defaults"
       }
     },
     {
@@ -1408,7 +1408,7 @@
     },
     {
       "id": "git.ls-files",
-      "description": "git ls files",
+      "description": "List indexed and working-tree paths with supported display and selection options",
       "bashCommand": {
         "executable": ["git"],
         "redirects": "read-or-discard",
@@ -1416,14 +1416,25 @@
         "arguments": {
           "options": [
             { "takes": "none", "names": ["-z"] },
-            { "takes": "none", "names": ["--cached"] },
-            { "takes": "none", "names": ["--modified"] },
-            { "takes": "none", "names": ["--deleted"] },
-            { "takes": "none", "names": ["--others"] },
+            { "takes": "none", "names": ["-c", "--cached"] },
+            { "takes": "none", "names": ["-m", "--modified"] },
+            { "takes": "none", "names": ["-d", "--deleted"] },
+            { "takes": "none", "names": ["-o", "--others"] },
+            { "takes": "none", "names": ["-i", "--ignored"] },
+            { "takes": "none", "names": ["-s", "--stage"] },
+            { "takes": "none", "names": ["-u", "--unmerged"] },
+            { "takes": "none", "names": ["-t"] },
+            { "takes": "none", "names": ["-v"] },
+            { "takes": "none", "names": ["-k", "--killed"] },
             { "takes": "none", "names": ["--exclude-standard"] },
-            { "takes": "none", "names": ["--stage"] }
+            { "takes": "none", "names": ["--full-name"] },
+            { "takes": "none", "names": ["--deduplicate"] },
+            { "takes": "none", "names": ["--directory"] },
+            { "takes": "none", "names": ["--no-empty-directory"] },
+            { "takes": "none", "names": ["--eol"] }
           ],
           "prefix": ["ls-files"],
+          "shortClusters": true,
           "operands": {
             "type": "known-value",
             "min": 0
@@ -1431,7 +1442,7 @@
           "terminator": "--",
           "unknownOptions": "no-match"
         },
-        "gitExternalHelpers": "absent"
+        "gitExternalHelpers": "absent-or-trusted-defaults"
       }
     },
     {

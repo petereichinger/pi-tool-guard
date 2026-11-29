@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "git.add",
+      "description": "Stage paths or all changes in the current trusted repository",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "gitExternalHelpers": "absent-or-trusted-defaults",
+        "arguments": {
+          "prefix": ["add"],
+          "options": [
+            { "names": ["-A", "--all"], "takes": "none" },
+            { "names": ["-u", "--update"], "takes": "none" },
+            { "names": ["-v", "--verbose"], "takes": "none" },
+            { "names": ["-n", "--dry-run"], "takes": "none" }
+          ],
+          "shortClusters": true,
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "git.commit",
+      "description": "Create or amend a commit in the current trusted repository",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "gitExternalHelpers": "absent-or-trusted-defaults",
+        "arguments": {
+          "prefix": ["commit"],
+          "options": [
+            { "names": ["-m", "--message"], "takes": "token", "attached": true, "maxOccurrences": 8 },
+            { "names": ["--amend"], "takes": "none" },
+            { "names": ["--no-edit"], "takes": "none" },
+            { "names": ["-a", "--all"], "takes": "none" },
+            { "names": ["--dry-run"], "takes": "none" }
+          ],
+          "operands": { "type": "known-value", "min": 0, "max": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    }
+  ]
+}

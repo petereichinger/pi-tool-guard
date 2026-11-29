@@ -42,19 +42,24 @@ async function fixture(t: TestContext, options: { trusted?: boolean; allow?: str
 	const allow = (options.allow ?? []).map((rule) => compileStoredBashRule(rule, "session", "allow"));
 	const deny = (options.deny ?? []).map((rule) => compileStoredBashRule(rule, "session", "deny"));
 	let saves = 0;
+	const pausedSystemSets = new Set<string>();
 	let command!: Command;
 	registerGuardCommands({ registerCommand: (_name: string, value: Command) => { command = value; } } as ExtensionAPI, {
 		bashAllowRules: allow, bashDenyRules: deny, writeAllowDirectories: [], writeAllowPaths: [], gitDenyTargets: [],
 		saveSessionRules: () => { saves++; }, getSessionRuleErrors: () => [],
+		pausedSystemSets,
+		setSystemSetPaused: (id, paused) => { if (paused) pausedSystemSets.add(id); else pausedSystemSets.delete(id); },
 	});
 	const screens: ((press: (key: keyof typeof keys) => string, render: () => string) => void)[] = [];
 	const confirmations: ((title: string, message: string) => boolean | Promise<boolean>)[] = [];
+	const selections: ((title: string, choices: string[]) => string | undefined)[] = [];
 	const notices: string[] = [];
 	const context = {
 		cwd, hasUI: true, isProjectTrusted: () => options.trusted ?? true,
 		ui: {
 			notify: (message: string) => notices.push(message),
 			confirm: (title: string, message: string) => { assert.ok(confirmations.length); return confirmations.shift()!(title, message); },
+			select: (title: string, choices: string[]) => { assert.ok(selections.length); return selections.shift()!(title, choices); },
 			custom: (factory: (...args: any[]) => Screen) => new Promise((resolve, reject) => {
 				try {
 					const screen = factory({ terminal: { rows: 24 }, requestRender() {} }, { fg: (_: string, text: string) => text }, {
@@ -71,8 +76,9 @@ async function fixture(t: TestContext, options: { trusted?: boolean; allow?: str
 		await command.handler(args, context as unknown as Parameters<Command["handler"]>[1]);
 		assert.equal(screens.length, 0);
 		assert.equal(confirmations.length, 0);
+		assert.equal(selections.length, 0);
 	};
-	return { allow, deny, cwd, context, globalPath, screens, confirmations, notices, run, saves: () => saves };
+	return { allow, deny, cwd, context, globalPath, screens, confirmations, selections, pausedSystemSets, notices, run, saves: () => saves };
 }
 
 test("browse scopes and inspect details without saving", async (t) => {
@@ -97,14 +103,14 @@ test("browse scopes and inspect details without saving", async (t) => {
 
 test("removing a session deny needs confirmation and warns about matching allows", async (t) => {
 	const f = await fixture(t, { deny: ["^sudo\\b"] });
-	f.screens.push((press) => { press("enter"); press("enter"); },
+	f.screens.push((press) => { press("right"); press("enter"); press("enter"); },
 		(press) => { press("enter"); press("enter"); },
 		(press, render) => { assert.match(render(), /No session rules/); press("esc"); });
 	f.confirmations.push(
 		(title, message) => { assert.equal(title, "Remove rule?"); assert.match(message, /matching allow/); return false; },
 		() => { assert.equal(f.deny.length, 1); assert.equal(f.saves(), 0); return true; },
 	);
-	await f.run("session");
+	await f.run();
 	assert.deepEqual(f.deny, []);
 	assert.equal(f.saves(), 1);
 });
@@ -113,10 +119,10 @@ test("remove the selected persistent entry without changing unrelated settings",
 	const f = await fixture(t);
 	const config = { bash: { allow: ["^first$", "^second$"] }, metadata: { keep: true } };
 	await writeFile(f.globalPath, JSON.stringify(config));
-	f.screens.push((press) => { press("down"); press("enter"); press("enter"); },
+	f.screens.push((press) => { press("left"); press("left"); press("down"); press("enter"); press("enter"); },
 		(press, render) => { assert.match(render(), /first/); assert.doesNotMatch(render(), /second/); press("esc"); });
 	f.confirmations.push((title, message) => { assert.equal(title, "Remove rule?"); assert.ok(message.includes(f.globalPath)); return true; });
-	await f.run("global");
+	await f.run();
 	const saved = JSON.parse(await readFile(f.globalPath, "utf8"));
 	assert.deepEqual(saved.bash.allow, ["^first$"]);
 	assert.deepEqual(saved.metadata, config.metadata);
@@ -127,48 +133,125 @@ test("browse and remove a write path rule without removing a legacy folder rule"
 	const write = { allowDirectories: ["/legacy"], allowPaths: [{ kind: "glob", pattern: "/notes/*.md" }] };
 	await writeFile(f.globalPath, JSON.stringify({ write }));
 	f.screens.push((press, render) => {
-		assert.match(render(), /Write directory/);
+		assert.match(render(), /\[All\]/);
+		press("left");
+		assert.match(press("left"), /Write directory/);
 		assert.match(press("down"), /Write glob · \/notes\/\*\.md/);
 		assert.match(press("enter"), /"kind": "glob"/);
 		press("enter");
 	}, (press) => { press("esc"); });
 	f.confirmations.push(() => true);
-	assert.equal(await f.run("global"), undefined);
+	assert.equal(await f.run(), undefined);
 	assert.deepEqual(JSON.parse(await readFile(f.globalPath, "utf8")).write, { allowDirectories: ["/legacy"], allowPaths: [] });
 });
 
 test("do not remove a stale row after the config changes", async (t) => {
 	const f = await fixture(t);
 	await writeFile(f.globalPath, JSON.stringify({ bash: { deny: ["^first$"] } }));
-	f.screens.push((press) => { press("enter"); press("enter"); }, (press) => { press("esc"); });
+	f.screens.push((press) => { press("left"); press("left"); press("enter"); press("enter"); }, (press) => { press("esc"); });
 	f.confirmations.push(async () => {
 		await writeFile(f.globalPath, JSON.stringify({ bash: { deny: ["^different$"] } }));
 		return true;
 	});
-	await f.run("global");
+	await f.run();
 	assert.deepEqual(JSON.parse(await readFile(f.globalPath, "utf8")).bash.deny, ["^different$"]);
 	assert.match(f.notices.join("\n"), /rules changed/);
 });
 
 test("disable and restore System rules individually after confirmation", async (t) => {
 	const f = await fixture(t);
-	f.screens.push((press, render) => { assert.match(render(), /On · pwd\.print/); assert.match(press("enter"), /Bundled policy/); press("enter"); },
+	f.screens.push((press) => {
+		assert.match(press("left"), /\[System\]/);
+		press("down");
+		press("down");
+		assert.match(press("enter"), /Bundled policy/);
+		press("enter");
+	},
 		(press, render) => { assert.match(render(), /Off · pwd\.print/); press("enter"); press("enter"); },
 		(press, render) => { assert.match(render(), /On · pwd\.print/); press("esc"); });
 	f.confirmations.push(
 		(title, message) => { assert.equal(title, "Disable rule?"); assert.match(message, /all projects/); return true; },
 		(title) => { assert.equal(title, "Restore rule?"); return true; },
 	);
-	await f.run("system");
+	await f.run();
 	assert.deepEqual(JSON.parse(await readFile(f.globalPath, "utf8")).bash.system.disabled, []);
+});
+
+test("pause and resume a System set for the session without confirmation", async (t) => {
+	const f = await fixture(t);
+	f.screens.push((press) => {
+		const list = press("left");
+		assert.match(list, /\[System\]/);
+		assert.match(list, /> Set · default · On\n\s+Set · git-workflow · On/);
+		assert.match(press("enter"), /Enter Manage set/);
+		press("enter");
+	}, (press, render) => {
+		assert.match(render(), /> Set · default · Paused for this session/);
+		assert.match(render(), /Paused · pwd\.print/);
+		assert.deepEqual([...f.pausedSystemSets], ["default"]);
+		press("enter");
+		press("enter");
+	}, (press, render) => {
+		assert.match(render(), /> Set · default · On/);
+		assert.match(render(), /On · pwd\.print/);
+		assert.equal(f.pausedSystemSets.size, 0);
+		press("esc");
+	});
+	f.selections.push((title, choices) => {
+		assert.match(title, /Set · default · On/);
+		assert.deepEqual(choices, ["Pause for this session", "Disable globally"]);
+		return "Pause for this session";
+	}, (title, choices) => {
+		assert.match(title, /Paused for this session/);
+		assert.deepEqual(choices, ["Resume for this session", "Disable globally"]);
+		return "Resume for this session";
+	});
+	await f.run();
+	assert.equal(f.saves(), 0);
+	await assert.rejects(readFile(f.globalPath, "utf8"), { code: "ENOENT" });
+});
+
+test("disable a System set globally only after confirmation", async (t) => {
+	const f = await fixture(t);
+	f.screens.push((press) => {
+		press("left");
+		press("down");
+		assert.match(press("enter"), /System · Set · git-workflow/);
+		press("enter");
+	}, (press, render) => {
+		assert.match(render(), /> Set · git-workflow · On/);
+		press("enter");
+		press("enter");
+	}, (press, render) => {
+		assert.match(render(), /> Set · git-workflow · Disabled globally/);
+		assert.match(render(), /Set · default · On/);
+		press("esc");
+	});
+	f.selections.push((_title, choices) => {
+		assert.deepEqual(choices, ["Pause for this session", "Disable globally"]);
+		return "Disable globally";
+	}, () => "Disable globally");
+	f.confirmations.push((title, message) => {
+		assert.equal(title, "Disable globally?");
+		assert.match(message, /git-workflow/);
+		assert.match(message, /all projects/);
+		return false;
+	}, async () => {
+		await assert.rejects(readFile(f.globalPath, "utf8"), { code: "ENOENT" });
+		return true;
+	});
+	await f.run();
+	assert.deepEqual(JSON.parse(await readFile(f.globalPath, "utf8")).bash.system.disabledSets, ["git-workflow"]);
+	assert.equal(f.pausedSystemSets.size, 0);
+	assert.equal(f.saves(), 0);
 });
 
 test("restoring one System rule from an entirely disabled scope does not restore the others", async (t) => {
 	const f = await fixture(t);
 	await writeFile(f.globalPath, JSON.stringify({ bash: { system: { enabled: false } } }));
-	f.screens.push((press) => { press("enter"); press("enter"); }, (press) => { press("esc"); });
+	f.screens.push((press) => { press("left"); press("down"); press("down"); press("enter"); press("enter"); }, (press) => { press("esc"); });
 	f.confirmations.push(() => true);
-	await f.run("system");
+	await f.run();
 	const config = await loadConfigs(f.context);
 	assert.deepEqual(config.allowRules.flatMap((rule) => rule.scope === "system" ? [rule.cliRule.id] : []), ["pwd.print"]);
 });

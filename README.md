@@ -63,25 +63,27 @@ The parent session controls the shared mode. Run `/yolo` there, not in a child. 
 The extension registers exactly two commands: `/guard` and `/yolo`.
 
 ```text
-/guard [all|session|directory|repo|global|system]
+/guard
 /guard export [--all] [--id ID] [--limit N] [--offset N]
 ```
 
-`/guard` opens the rule browser at **All** by default. An optional scope selects the initial view; for example, `/guard system` opens System rules. Global shows only user-authored global rules; All includes System rules.
+`/guard` opens the rule browser at **All**. Select **All**, **Session**, **Directory**, **Repo**, **Global**, or **System** through the browser tabs only; scope arguments are not accepted. Global shows only user-authored global rules; All includes System rules.
 
-- **Left/Right** changes scope.
-- **Up/Down** selects a rule.
-- **Enter** opens the selected rule's details.
+- **Left/Right** changes scope tabs.
+- **Up/Down** selects a row.
+- **Enter** opens the selected row's details.
 - **Esc** returns from details or closes the browser.
 - In details, **Enter** asks for confirmation to remove a user rule or disable/restore a System rule globally.
 
-The browser shows write-path rules alongside other rules and can remove them individually. It does not create rules, clear scopes, or perform bulk actions. Save allow rules from normal approval dialogs, or edit persistent config files to add allows and denies manually.
+The **System** tab shows set controls first, then individual rules. Select a set, press **Enter** for details, then **Enter** for **Manage set**. Choose **Pause for this session** or **Resume for this session** without confirmation, or **Disable globally** or **Enable globally** with confirmation. Session pauses survive `/reload` and quitting/resuming the same session; they do not change global config. Resuming a set does not override global disables. Pausing a set removes only its System approvals: user allows still apply, and denies still win.
+
+The browser shows write-path rules alongside other rules and can remove them individually. It does not create rules, clear scopes, or bulk-remove rules. Save allow rules from normal approval dialogs, or edit persistent config files to add allows and denies manually.
 
 Rules match each parsed Bash sub-command, not the whole compound line. Operators such as `&&`, `||`, and `|` are only display context in the Bash dialog; exact and regex rules match the underlying Bash sub-command text itself. Session rules are stored in the current pi session log, so they survive `/reload` and quitting/resuming that session, but they do not become project-wide or global defaults.
 
 ### Git command rules and target denies
 
-Git commands follow the normal shell rules, with no separate repository or worktree approval. Read-only operations do not prompt when the target resolves and no deny rule matches. Mutating operations still need command approval unless a command rule allows them.
+Git commands follow the normal shell rules, with no separate repository or worktree approval. Read-only operations do not prompt when the target resolves and no deny rule matches. The enabled-by-default `git-workflow` System set allows bounded staging and commit forms in the current trusted, resolved worktree. Other mutating operations still need command approval unless another command rule allows them. See [System Bash rules](#system-bash-rules) for limits.
 
 For example, this rule matches the normalized operation in `git -C /projects/app push origin main`:
 
@@ -145,6 +147,7 @@ Persistent config files use the same JSON shape. Shell command rules remain unde
     ],
     "system": {
       "enabled": true,
+      "disabledSets": [],
       "disabled": ["fd.search"]
     }
   },
@@ -166,7 +169,7 @@ Persistent config files use the same JSON shape. Shell command rules remain unde
 }
 ```
 
-`bash.system` is honored only in the global config. Set `enabled` to `false` to disable all System rules, or list individual rule IDs in `disabled`. Remove an ID to restore that rule; set `enabled` to `true` and empty `disabled` to restore all System rules. The browser changes these global overrides only after confirmation. Other fields in the example can be used in directory, repo, or global configs. Add or edit `bash.allow`, `bash.deny`, `git.denyTargets`, `write.allowPaths`, and `write.allowDirectories` manually as needed.
+`bash.system` is honored only in the global config. Set `enabled` to `false` to disable all System rules, list set IDs in `disabledSets` (for example, `["git-workflow"]`), or list individual rule IDs in `disabled`. Both sets are enabled by default. Remove an ID to restore that set or rule. Set `enabled` to `true` and empty both lists to restore all global System approvals; session pauses still apply. The browser changes these global overrides only after confirmation. Other fields in the example can be used in directory, repo, or global configs. Add or edit `bash.allow`, `bash.deny`, `git.denyTargets`, `write.allowPaths`, and `write.allowDirectories` manually as needed.
 
 Shell command deny rules win over allow rules. For allows, more-specific scopes are checked before broader scopes: session, directory, repo, global, then System. Matching happens per parsed Bash sub-command. Write-directory allows apply to writes at or under the configured path.
 
@@ -203,21 +206,28 @@ Declarative Bash rules can match simple literal lists such as `cat {a,b}.txt` wi
 
 ### System Bash rules
 
-The configurable System rule `shell.assign-local` allows ordinary standalone variable assignments whose values are literals or the previous exit status, such as `result=ready` or `result=$?`. It does not run code to evaluate values. It does not match assignments to inherited exported environment variables or Bash control variables, redirects, inline assignments attached to a command, or assignments in unknown shell state. Command substitutions and other code-running value forms still require normal approval unless another rule allows them. Explicit denies still win. Disable this rule through `/guard system` or by adding `shell.assign-local` to the global `bash.system.disabled` list; restore it by removing that ID.
+System rules are shipped as two read-only sets, both enabled by default:
+
+- [`default`](extensions/tool-guard/system/default.system.json): bounded read-only commands and supported shell forms.
+- [`git-workflow`](extensions/tool-guard/system/git-workflow.system.json): bounded `git add` and `git commit` forms, **not `git push`**.
+
+The Git workflow set applies only when the command's resolved target exactly matches the current trusted worktree's metadata directory **and** worktree path. Another linked worktree, another repository, a bare repository, or an unresolved target does not qualify. `git add` accepts known path operands and `-A`/`--all`, `-u`/`--update`, `-v`/`--verbose`, and `-n`/`--dry-run`. `git commit` accepts up to eight `-m`/`--message` options, plus `--amend`, `--no-edit`, `-a`/`--all`, and `--dry-run`, without path operands. Unknown options and file-writing or unresolved redirects do not match. These commands can change the index and history, and **Git hooks may run**. Configured pagers, hooks, and standard Git LFS filters are allowed for these forms in the current trusted worktree; other detected external helpers still require approval. Command and Git target denies still block them; user allows remain effective when the set is paused or disabled.
+
+The configurable System rule `shell.assign-local` allows ordinary standalone variable assignments whose values are literals or the previous exit status, such as `result=ready` or `result=$?`. It does not run code to evaluate values. It does not match assignments to inherited exported environment variables or Bash control variables, redirects, inline assignments attached to a command, or assignments in unknown shell state. Command substitutions and other code-running value forms still require normal approval unless another rule allows them. Explicit denies still win. Disable this rule through `/guard` → **System** or by adding `shell.assign-local` to the global `bash.system.disabled` list; restore it by removing that ID.
 
 `fd` and `fdfind` use the System rule `fd.search` instead of a built-in approval. It accepts known operands, optional standalone `-a`/`--absolute-path`, `-H`/`--hidden`, `-p`/`--full-path`, and `-d`/`--max-depth` with a separate unsigned integer, plus `-t`/`--type` with a separate value from `f`/`file`, `d`/`dir`/`directory`, `l`/`symlink`, `x`/`executable`, `e`/`empty`, `s`/`socket`, `p`/`pipe`, `b`/`block-device`, or `c`/`char-device`. An optional `--` terminator is supported. For example, `fd -H -d 3 . ~/docs`, `fd -p -t f . /tmp`, and `fd -d 3 . ~/docs` match. Unknown options, short flag clusters, attached values, write or unresolved redirects, and unsupported shell contexts do not match. These forms require normal approval, unless another rule allows them. Explicit denies still win.
 
-`pwd` (with no option or one of `-L` and `-P`), `true`, and `false` use individual System rules that accept no operands. `ls`, `wc`, `cat`, `head`, and `tail` use System rules for common read-only forms, including declared short flag clusters such as `ls -lah` and unsigned counts such as `head -n 20`, `head -n20`, or `tail --lines=20`. `head.legacy-lines` and `tail.legacy-lines` accept standalone leading counts such as `head -25 README.md` and `tail -20 README.md`; these forms take no additional options. `tail` follow mode and signed or suffixed values for `-n` and `-c` still prompt. `--` remains supported. A short cluster cannot include a flag that takes a value.
+`pwd` (with no option or one of `-L` and `-P`), `true`, and `false` use individual System rules that accept no operands. `ls`, `wc`, `cat`, `head`, and `tail` use System rules for common read-only forms, including declared short flag clusters such as `ls -lah` and unsigned counts such as `head -n 20`, `head -n20`, or `tail --lines=20`. `head.legacy-lines` and `tail.legacy-lines` accept standalone leading counts such as `head -25 README.md` and `tail -42 README.md`; these forms take no additional options. `tail` follow mode and signed or suffixed values for `-n` and `-c` still prompt. `--` remains supported. A short cluster cannot include a flag that takes a value.
 
-The policy file also defines bounded forms of shell builtins, file comparisons, search and text tools, and system queries. Examples: `cut -d : -f1-3 input`, `sort -nu input | uniq -c`, `find . -maxdepth 2 -type f -print`, `sed -n '1,20p' input`, and `awk '{ print $1 }' input`. A second `uniq` operand is an output file and does not match. Interactive `less` and `more`, arbitrary `awk`/`sed` programs, `find` exec actions, and shell- or file-writing options still require approval. The shipped `rg` rules also accept simple unquoted absolute path globs containing only `*` or `?` (not `**` or bracket expressions), after at least one known operand. Relative globs, shell substitutions, and globs used as option values do not match. These globs use the same guards as other `rg` forms. If `RIPGREP_CONFIG_PATH` is set, the shipped `rg` rule requires an explicit leading `--no-config`.
+The default set also defines bounded forms of shell builtins, file comparisons, search and text tools, and system queries. Examples: `cut -d : -f1-3 input`, `sort -nu input | uniq -c`, `find . -maxdepth 2 -type f -print`, `sed -n '1,20p' input`, and `awk '{ print $1 }' input`. A second `uniq` operand is an output file and does not match. Interactive `less` and `more`, arbitrary `awk`/`sed` programs, `find` exec actions, and shell- or file-writing options still require approval. The shipped `rg` rules accept searches such as `rg 'any text'` and `rg -- '-text starting with a dash'`. They also accept simple unquoted absolute path globs containing only `*` or `?` (not `**` or bracket expressions), after at least one known operand. Relative globs, shell substitutions, and globs used as option values do not match. These globs use the same guards as other `rg` forms. If `RIPGREP_CONFIG_PATH` is set, the shipped `rg` rule requires an explicit leading `--no-config`.
 
-`cd` matches only when its destination resolves inside the current working directory. `command -v` and `command -V` match lookups, not execution. Read-only Git rules require a resolved repository, a supported subcommand and option layout, and no detected external helper configuration. The `git.log` rule accepts unsigned commit limits such as `git log -4`, `git log -n 4`, and `git log --max-count=4`. Git target denies still apply even when no System rule matches.
+`cd` matches only when its destination resolves inside the current working directory. `command -v` and `command -V` match lookups, not execution. Read-only Git rules require a resolved repository and a supported command form. Examples include `git diff -- path1 path2` and `git ls-files -c -o`. These two rules tolerate configured pagers, hooks, and standard Git LFS filters in the current trusted worktree; other detected external helpers still require approval. The `git.log` rule accepts unsigned commit limits such as `git log -4`, `git log -n 4`, and `git log --max-count=4`. Git target denies still apply even when no System rule matches.
 
 System rules match each stage of a simple pipeline independently, for example `head -n20 README.md | wc -l`. A write redirect on any stage or on the pipeline still needs approval. Explicit denies still block the whole call. Pipelines containing compound stages, or commands whose shell context is unknown, remain conservative.
 
 `node --test` runs project code, so it has no System allow rule. Use a directory- or repo-scoped allow rule for test commands in a project you trust.
 
-Use `/guard system` to inspect shipped rules and their status. Open a rule's details to view its JSON; press **Enter** there to request confirmation to disable or restore it globally. To customize a shipped rule, copy its JSON into `bash.allow` in a user config. System rules themselves remain read-only. Removing user rules does not restore disabled System rules.
+Use `/guard` and select the **System** tab to inspect sets, shipped rules, and their status. Open a rule's details to view its JSON; press **Enter** there to request confirmation to disable or restore it globally. To customize a shipped rule, copy its JSON into `bash.allow` in a user config. System rules themselves remain read-only. Removing user rules does not restore disabled System rules.
 
 When a potentially harmful agent Bash tool call is requested, interactive and RPC modes begin with the same approval prompt. The prompt shows analyzed commands and standalone assignments in source order, including any parser error. It shows only separators present in the source (`;`, newlines, `&&`, `||`, or `|`), without adding synthetic separators. Each rule-saving request repeats the current sub-command so it remains visible as one dialog replaces the next. Rule saving happens per dangerous parsed sub-command: if some dangerous parts are already allowed by rules, only the remaining dangerous parts are prompted for. For each prompted sub-command, the dialog offers:
 

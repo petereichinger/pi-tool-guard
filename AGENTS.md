@@ -10,7 +10,7 @@ Guidance for coding agents working in this repository.
 - `write` and `edit` outside the current working directory require confirmation unless a scoped write-path or write-directory rule allows the path.
 - `bash` tool calls are parsed with `tree-sitter-bash` and evaluated per subcommand. User `!` / `!!` shell escapes are not gated.
 - PowerShell tool calls are not gated by this extension.
-- In strict mode, the first matching allow rule wins in this order: session, trusted directory, trusted repo, global, System. System rules are shipped, read-only Bash rules for specific command forms. A command without a matching allow needs confirmation. A matching deny blocks the call.
+- In strict mode, the first matching allow rule wins in this order: session, trusted directory, trusted repo, global, System. System rules are shipped, read-only Bash rules grouped into `default` and `git-workflow` sets, both enabled by default. A command without a matching allow needs confirmation. A matching deny blocks the call.
 
 This is **not** a sandbox. It is a pi extension that runs with normal user permissions.
 
@@ -26,8 +26,9 @@ This is **not** a sandbox. It is a pi extension that runs with normal user permi
 - `extensions/tool-guard/bash-cli-rule.ts` — shared compiler and matcher for declarative Bash command rules.
 - `extensions/tool-guard/bash-evaluation.ts` — allow/deny evaluation for parsed Bash subcommands.
 - `extensions/tool-guard/bash-confirm.ts` — shell confirmation flow.
-- `extensions/tool-guard/system-policy.json` — versioned System Bash rules with stable IDs.
-- `extensions/tool-guard/system-policy.ts` — System policy loading, validation, and global disable overrides.
+- `extensions/tool-guard/system/default.system.json` — versioned default System rules with stable IDs.
+- `extensions/tool-guard/system/git-workflow.system.json` — bounded Git staging and commit rules.
+- `extensions/tool-guard/system-policy.ts` — System set loading, validation, and global disable overrides.
 - `extensions/tool-guard/path-policy.ts` — path canonicalization and inside/outside-CWD checks.
 - `extensions/tool-guard/ui.ts` — confirmation UI.
 - `extensions/tool-guard/rule-utils.ts` — shared regex/rule helpers.
@@ -62,7 +63,7 @@ When modifying the extension, preserve these policy expectations unless explicit
 3. Paths are canonicalized through existing parents so symlinks cannot make outside-CWD writes look inside CWD.
 4. Keep Bash command facts separate from approval decisions. Use the shared matcher for shipped and user-authored declarative rules. With System disabled and no other allow rules, no Bash subcommand is approved automatically in strict mode.
 5. System rules do not allow file-writing redirects. A rule can explicitly allow a recognized discard to `/dev/null`. Do not treat an unresolved redirect as safe.
-6. Persist session rules as custom entries in the current pi session file and directory/repo/global rules in JSON config files. System rules are read-only; only global config can disable them. Removing user rules does not restore System rules.
+6. Persist session rules as custom entries in the current pi session file and directory/repo/global rules in JSON config files. System rules are read-only. Global config can disable sets or individual rules; session set pauses are saved in the current pi session and survive reload and reopening that session. Removing user rules does not restore System rules.
 7. Deny rules override matching allow rules for Bash subcommands. Bash command denies check both original and normalized Git command text, and Git target denies still apply.
 8. Non-UI sessions block operations that require confirmation.
 9. Write confirmations default to `Allow for session`, which saves the exact resolved file path as a session rule. The remaining actions are `Create allow rule`, `Allow once`, and `Deny`, in that order. The path-rule editor uses Tab/Shift+Tab for scope strips and Left/Right on the Glob/Regex row. Glob supports `*`, `**`, and `?`; glob and regex match the full resolved path. Existing folder rules and shell redirect policy are unchanged.
@@ -72,17 +73,19 @@ When modifying the extension, preserve these policy expectations unless explicit
 
 Register exactly two commands:
 
-- `/guard [all|session|directory|repo|global|system]` — open the rule browser; defaults to All. Global excludes System rules; All includes them. `/guard export [--all] [--id ID] [--limit N] [--offset N]` previews and saves a redacted Bash decision report after user confirmation. Do not expose this history as an agent tool.
+- `/guard` — open the rule browser at All. Select All, Session, Directory, Repo, Global, or System through the browser tabs only; scope arguments are not accepted. Global excludes System rules; All includes them. `/guard export [--all] [--id ID] [--limit N] [--offset N]` previews and saves a redacted Bash decision report after user confirmation. Do not expose this history as an agent tool.
 - `/yolo` — toggle the runtime bypass for all guard checks, including denies and outside-CWD writes.
 
-Browser controls: Left/Right changes scope, Up/Down selects a rule, Enter opens details, and Esc returns or closes. In details, Enter prompts for confirmation to remove an individual user rule or disable/restore a System rule globally. Write-path rules appear and can be removed like other user rules. Do not provide creation, clear, or bulk commands or browser actions.
+Browser controls: Left/Right changes scope tabs, Up/Down selects a row, Enter opens details, and Esc returns or closes. The System tab lists set controls before individual rules. In set details, Enter opens Manage set: choose Pause/Resume for this session without confirmation, or Enable/Disable globally with confirmation. Individual rule details retain confirmed user-rule removal or global System-rule disable/restore. Write-path rules appear and can be removed like other user rules. Do not provide rule creation, clear, or bulk rule-removal commands or browser actions.
 
-Normal shell and write approval dialogs retain rule saving. Add manual allows and denies in persistent JSON configs using `bash.allow`, `bash.deny`, `write.allowPaths`, `write.allowDirectories`, and `git.denyTargets` (absolute `gitDir` and optional `workTree` paths). Global-only `bash.system` supports `enabled` and a `disabled` list of System rule IDs. `write.allowPaths` is an array of `{ "kind": "exact" | "glob" | "regex", "pattern": "..." }` entries. Session quick approval automatically saves an `exact` entry. Existing `write.allowDirectories` entries retain their folder semantics. See `README.md` for config examples.
+Normal shell and write approval dialogs retain rule saving. Add manual allows and denies in persistent JSON configs using `bash.allow`, `bash.deny`, `write.allowPaths`, `write.allowDirectories`, and `git.denyTargets` (absolute `gitDir` and optional `workTree` paths). Global-only `bash.system` supports `enabled`, a `disabled` list of System rule IDs, and `disabledSets` containing set IDs. `write.allowPaths` is an array of `{ "kind": "exact" | "glob" | "regex", "pattern": "..." }` entries. Session quick approval automatically saves an `exact` entry. Existing `write.allowDirectories` entries retain their folder semantics. See `README.md` for config examples.
+
+The `git-workflow` set applies only to the current trusted, resolved worktree, with an exact match of both metadata directory and worktree paths. It permits bounded `git add` forms (including `-A`) and `git commit` forms (including messages and `--amend`), not `git push`. Git hooks may run. Denies remain first; pausing a set does not suppress user-authored allows.
 
 ## Development notes
 
 - The project is ESM (`"type": "module"`).
-- Run `npm test` for the test suite. When changing System policy packaging, use `npm pack --dry-run` to check that `extensions/tool-guard/system-policy.json` is included.
+- Run `npm test` for the test suite. When changing System policy packaging, use `npm pack --dry-run` to check that both `extensions/tool-guard/system/default.system.json` and `extensions/tool-guard/system/git-workflow.system.json` are included.
 - Use `npm version` to create new versions; do not manually edit the version in `package.json` or `package-lock.json`.
 - Keep README behavior descriptions in sync with the implementation under `extensions/tool-guard/`.
 - When changing request routing, policy evaluation, approval flow, or persistence, review the Mermaid diagram and module descriptions in `docs/implemented/architecture-overview.md`. Update affected parts in the same change.

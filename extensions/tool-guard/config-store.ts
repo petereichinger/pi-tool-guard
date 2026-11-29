@@ -4,7 +4,8 @@ import { stat } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { canonicalizeForPolicy, stripAtPrefix } from "./path-policy.ts";
-import { loadSystemPolicy, validateGlobalSystemConfig } from "./system-policy.ts";
+import { resolveCurrentGitTarget } from "./git-analysis.ts";
+import { loadSystemPolicy, systemSetForRule, validateGlobalSystemConfig, type SystemOverrides } from "./system-policy.ts";
 import { compileStoredWritePathRules, compileWritePathRule } from "./write-path-rules.ts";
 import type { BashDeclarativeRuleSpec } from "./bash-cli-rule.ts";
 import type { BashArgumentPattern } from "./bash-argument-rules.ts";
@@ -219,6 +220,12 @@ export async function loadConfigs(ctx: any): Promise<LoadedConfigState> {
 			}
 			: undefined;
 
+	let trustedGitTarget: GitTarget | undefined;
+	if (repoLocation && system.rules.length > 0) {
+		const target = await resolveCurrentGitTarget(scoped.cwd);
+		if (target?.workTree === await canonicalizeForPolicy(repoLocation.repoRoot)) trustedGitTarget = target;
+	}
+
 	return {
 		cwd: scoped.cwd,
 		global: globalConfig,
@@ -226,7 +233,11 @@ export async function loadConfigs(ctx: any): Promise<LoadedConfigState> {
 		repo: repoConfig,
 		repoLocation,
 		systemPolicyEntries: system.entries,
-		allowRules: [...directoryConfig.allowRules, ...(repoConfig?.allowRules ?? []), ...globalConfig.allowRules, ...system.rules],
+		systemPolicySets: system.sets,
+		systemPolicyAvailable: system.errors.length === 0,
+		trustedGitTarget,
+		allowRules: [...directoryConfig.allowRules, ...(repoConfig?.allowRules ?? []), ...globalConfig.allowRules,
+			...system.rules.filter((rule) => systemSetForRule(rule) !== "git-workflow" || trustedGitTarget !== undefined)],
 		denyRules: [...directoryConfig.denyRules, ...(repoConfig?.denyRules ?? []), ...globalConfig.denyRules],
 		writeAllowDirectories: [
 			...directoryConfig.writeAllowDirectories,
@@ -311,11 +322,11 @@ export async function setSystemPolicyEnabled(ctx: any, action: "disable" | "rest
 	validateGlobalSystemConfig(file.config);
 	const system = await loadSystemPolicy(file.config);
 	if (system.errors.length > 0) throw new Error(system.errors.join("\n"));
-	if (!system.entries.some((entry) => entry.id === target)) {
-		throw new Error(`No System rule with ID ${target}`);
-	}
+	const set = system.sets.find(({ entries }) => entries.some(({ id }) => id === target));
+	if (!set) throw new Error(`No System rule with ID ${target}`);
 	file.config.bash ??= {};
-	const overrides = file.config.bash.system ?? {};
+	const overrides: SystemOverrides = file.config.bash.system ?? {};
+	if (action === "restore" && overrides.disabledSets?.includes(set.id)) throw new Error(`Enable System set ${set.id} before restoring its rules`);
 	const disabled = new Set(overrides.disabled ?? []);
 	if (action === "disable") disabled.add(target);
 	else {
@@ -324,7 +335,30 @@ export async function setSystemPolicyEnabled(ctx: any, action: "disable" | "rest
 		}
 		disabled.delete(target);
 	}
-	file.config.bash.system = { ...overrides, ...(action === "restore" ? { enabled: true } : {}), disabled: [...disabled] };
+	const updated: SystemOverrides = { ...overrides, ...(action === "restore" ? { enabled: true } : {}), disabled: [...disabled] };
+	file.config.bash.system = updated;
+	await saveConfigFile(file.path, file.config);
+}
+
+export async function setSystemPolicySetEnabled(ctx: any, action: "disable" | "restore", id: string): Promise<void> {
+	if (action !== "disable" && action !== "restore") throw new Error("Expected disable or restore");
+	const file = await loadWritableConfig(ctx, "global");
+	validateGlobalSystemConfig(file.config);
+	const system = await loadSystemPolicy(file.config);
+	if (system.errors.length > 0) throw new Error(system.errors.join("\n"));
+	if (!system.sets.some((set) => set.id === id)) throw new Error(`No System rule set with ID ${id}`);
+	file.config.bash ??= {};
+	const overrides: SystemOverrides = file.config.bash.system ?? {};
+	const disabledSets = new Set(overrides.disabledSets ?? []);
+	if (action === "disable") disabledSets.add(id);
+	else {
+		if (overrides.enabled === false) {
+			for (const set of system.sets) disabledSets.add(set.id);
+		}
+		disabledSets.delete(id);
+	}
+	const updated: SystemOverrides = { ...overrides, ...(action === "restore" ? { enabled: true } : {}), disabledSets: [...disabledSets] };
+	file.config.bash.system = updated;
 	await saveConfigFile(file.path, file.config);
 }
 

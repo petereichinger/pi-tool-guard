@@ -1,9 +1,8 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { exportBashHistory } from "./bash-history-export.ts";
-import { invalidateConfigCache, loadConfigs, removePersistentRule, setSystemPolicyEnabled, type PersistentRuleKind } from "./config-store.ts";
+import { invalidateConfigCache, loadConfigs, removePersistentRule, setSystemPolicyEnabled, setSystemPolicySetEnabled, type PersistentRuleKind } from "./config-store.ts";
 import { exactRuleSource, formatBashRule, scopeLabels, storedBashRule } from "./rule-utils.ts";
-import { systemPolicyUrl } from "./system-policy.ts";
 import type { BashRule, GitTarget, LoadedConfigFile, LoadedConfigState, StoredWritePathRule, WritePathRule } from "./types.ts";
 
 const labels = { all: "All", ...scopeLabels, system: "System" };
@@ -18,6 +17,8 @@ interface GuardCommandState {
 	gitDenyTargets: GitTarget[];
 	saveSessionRules: () => void;
 	getSessionRuleErrors: () => string[];
+	pausedSystemSets: ReadonlySet<string>;
+	setSystemSetPaused: (id: string, paused: boolean) => void;
 }
 
 type RuleRow = {
@@ -25,11 +26,15 @@ type RuleRow = {
 	label: string;
 	details: string;
 	source?: string;
-	action?: {
-		name: "Remove" | "Disable" | "Restore";
-		warning?: string;
-		apply(): void | Promise<void>;
-	};
+	action?: RuleAction;
+	setActions?: RuleAction[];
+};
+
+type RuleAction = {
+	name: string;
+	warning?: string;
+	confirm?: false;
+	apply(): void | Promise<void>;
 };
 
 type Cursor = { scope: Scope; index: number };
@@ -81,16 +86,36 @@ function buildRows(ctx: ExtensionCommandContext, state: GuardCommandState, confi
 	}
 	addPersistent(config.global);
 
-	const enabled = new Set(config.allowRules.flatMap((rule) => rule.scope === "system" ? [rule.cliRule.id] : []));
-	const available = config.global.errors.length === 0;
-	for (const rule of config.systemPolicyEntries ?? []) {
-		const active = enabled.has(rule.id);
-		rows.push({
-			scope: "system",
-			label: `${available ? active ? "On" : "Off" : "Unavailable"} · ${rule.id}${rule.description ? ` · ${rule.description}` : ""}`,
-			details: `Bundled policy: ${systemPolicyUrl.pathname}\nGlobal overrides: ${config.global.path}\n\n${json(rule)}`,
-			action: available ? { name: active ? "Disable" : "Restore", warning: "This changes the rule for all projects.",
-				apply: () => setSystemPolicyEnabled(ctx, active ? "disable" : "restore", rule.id) } : undefined,
+	const available = config.systemPolicyAvailable !== false && config.global.errors.length === 0;
+	const overrides = config.global.config.bash?.system;
+	const disabledRules = new Set(overrides?.disabled);
+	const sets = config.systemPolicySets ?? [];
+	for (const set of sets) {
+		const paused = state.pausedSystemSets.has(set.id);
+		const status = !available ? "Unavailable" : !set.enabled ? "Disabled globally" : paused ? "Paused for this session"
+			: set.id === "git-workflow" && !config.trustedGitTarget ? "On (requires trusted repo)" : "On";
+		const setActions: RuleAction[] = [];
+		if (available) {
+			if (set.enabled || paused) setActions.push({
+				name: paused ? "Resume for this session" : "Pause for this session", confirm: false,
+				apply: () => state.setSystemSetPaused(set.id, !paused),
+			});
+			setActions.push({ name: set.enabled ? "Disable globally" : "Enable globally", warning: "This changes the set for all projects.",
+				apply: () => setSystemPolicySetEnabled(ctx, set.enabled ? "disable" : "restore", set.id) });
+		}
+		rows.push({ scope: "system", label: `Set · ${set.id} · ${status}`, source: set.url.pathname,
+			details: `${set.description}\n\nState: ${status}\nRules: ${set.entries.length}`, setActions });
+	}
+	for (const set of sets) for (const rule of set.entries) {
+		const active = !disabledRules.has(rule.id) && set.enabled;
+		const status = !available ? "Unavailable" : !active ? "Off" : state.pausedSystemSets.has(set.id) ? "Paused" : "On";
+		rows.push({ scope: "system",
+			label: `${status} · ${rule.id}${rule.description ? ` · ${rule.description}` : ""}`,
+			details: `Set: ${set.id}\nBundled policy: ${set.url.pathname}\nGlobal overrides: ${config.global.path}\n\n${json(rule)}`,
+			action: available && (set.enabled || (!set.globalEnabled && !overrides?.disabledSets?.includes(set.id))) ? {
+				name: active ? "Disable" : "Restore", warning: "This changes the rule for all projects.",
+				apply: () => setSystemPolicyEnabled(ctx, active ? "disable" : "restore", rule.id),
+			} : undefined,
 		});
 	}
 	return rows;
@@ -150,7 +175,7 @@ function browse(ctx: ExtensionCommandContext, config: LoadedConfigState, rows: R
 					maxScroll = Math.max(0, body.length - size);
 					scroll = Math.min(scroll, maxScroll);
 					lines.push(...body.slice(scroll, scroll + size));
-					lines.push(theme.fg("dim", `${row.action ? `Enter ${row.action.name} · ` : ""}${maxScroll ? "↑/↓ Scroll · " : ""}Esc Back`));
+					lines.push(theme.fg("dim", `${row.setActions?.length ? "Enter Manage set · " : row.action ? `Enter ${row.action.name} · ` : ""}${maxScroll ? "↑/↓ Scroll · " : ""}Esc Back`));
 				} else {
 					const tabs = scopes.map((value) => value === scope ? theme.fg("accent", `[${labels[value]}]`) : labels[value]);
 					lines.push(width >= 52 ? tabs.join("  ") : `← ${tabs[scopeIndex]} →`);
@@ -175,7 +200,7 @@ function browse(ctx: ExtensionCommandContext, config: LoadedConfigState, rows: R
 					const row = visible[selected];
 					if (!row) return;
 					if (detail) {
-						if (row.action) return done(row);
+						if (row.action || row.setActions?.length) return done(row);
 						return;
 					}
 					detail = true;
@@ -200,32 +225,33 @@ function browse(ctx: ExtensionCommandContext, config: LoadedConfigState, rows: R
 export function registerGuardCommands(pi: ExtensionAPI, state: GuardCommandState) {
 	pi.registerCommand("guard", {
 		description: "Review or revoke Tool Guard rules, or export Bash decision history with /guard export",
-		getArgumentCompletions: (prefix) => [...scopes.map((value) => ({ value, label: labels[value] })), { value: "export", label: "Export Bash decisions" }]
-			.filter(({ value }) => value.startsWith(prefix)),
+		getArgumentCompletions: (prefix) => "export".startsWith(prefix) ? [{ value: "export", label: "Export Bash decisions" }] : [],
 		handler: async (args, ctx) => {
 			const input = args.trim();
 			if (/^export(?:\s|$)/.test(input)) return exportBashHistory(ctx, input.slice("export".length).trim());
-			const scope = input || "all";
-			if (!scopes.some((candidate) => candidate === scope)) {
-				ctx.ui.notify("Usage: /guard [all|session|directory|repo|global|system] or /guard export [--all] [--id ID] [--limit N] [--offset N]", "warning");
+			if (input) {
+				ctx.ui.notify("Usage: /guard or /guard export [--all] [--id ID] [--limit N] [--offset N]", "warning");
 				return;
 			}
 			if (!ctx.hasUI) {
 				ctx.ui.notify("/guard requires an interactive session", "warning");
 				return;
 			}
-			const cursor: Cursor = { scope: scope as Scope, index: 0 };
+			const cursor: Cursor = { scope: "all", index: 0 };
 			while (true) {
 				invalidateConfigCache();
 				const config = await loadConfigs(ctx);
 				const warnings = [...new Set([...state.getSessionRuleErrors(), ...config.errors])];
 				const row = await browse(ctx, config, buildRows(ctx, state, config), warnings, cursor);
-				const action = row?.action;
-				if (!row || !action) break;
+				if (!row) break;
+				const choices = row.setActions;
+				const picked = choices && await ctx.ui.select(display(row.label), choices.map(({ name }) => name));
+				const action = choices ? choices.find(({ name }) => name === picked) : row.action;
+				if (!action) continue;
 				const message = [`${labels[row.scope]} · ${display(row.label)}`, row.source && display(row.source), action.warning].filter(Boolean).join("\n");
-				if (!await ctx.ui.confirm(`${action.name} rule?`, message)) continue;
+				if (action.confirm !== false && !await ctx.ui.confirm(`${action.name}${choices ? "" : " rule"}?`, message)) continue;
 				try { await action.apply(); }
-				catch (error) { ctx.ui.notify(`Could not ${action.name.toLowerCase()} rule: ${display(error instanceof Error ? error.message : String(error))}`, "error"); }
+				catch (error) { ctx.ui.notify(`Could not ${action.name.toLowerCase()}: ${display(error instanceof Error ? error.message : String(error))}`, "error"); }
 			}
 		},
 	});

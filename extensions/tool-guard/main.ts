@@ -4,20 +4,20 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { confirmShell } from "./bash-confirm.ts";
 import { BASH_HISTORY_ENTRY_TYPE, captureBashDecision, type BashDecisionSource } from "./bash-decision-history.ts";
 import { registerGuardCommands } from "./commands.ts";
-import { WRITING_TOOLS, SESSION_RULES_ENTRY_TYPE } from "./constants.ts";
+import { WRITING_TOOLS, SESSION_RULES_ENTRY_TYPE, SESSION_SYSTEM_SETS_ENTRY_TYPE } from "./constants.ts";
 import { addPersistentWritePathRule, invalidateConfigCache, loadConfigs } from "./config-store.ts";
 import { canonicalizeForPolicy, isInside, realpathOrResolve, stripAtPrefix } from "./path-policy.ts";
 import { createPermissionRequestRunner } from "./permission-queue.ts";
-import { persistedSessionRules, loadSessionRules } from "./session-rules.ts";
+import { persistedSessionRules, loadPausedSystemSets, loadSessionRules } from "./session-rules.ts";
 import { confirmFileMutation } from "./ui.ts";
 import type { BashRule, BashRuleScope, GitTarget, StoredWritePathRule, WritePathRule } from "./types.ts";
 import { compileWritePathRule, matchesWritePathRule } from "./write-path-rules.ts";
 import { registerYoloMode } from "./yolo-mode.ts";
 
 const POLICY_PROMPT =
-	"\n\nPermission policy active: read/list/search tools are allowed; write/edit targets inside the current working directory are allowed; write/edit targets outside the current working directory require user confirmation unless a scoped write allow rule matches their resolved path; agent Bash tool calls are guarded. Bash calls are parsed with tree-sitter-bash and classified command-by-command. Command allow/deny rules apply to each parsed Bash sub-command. Git repositories and worktrees do not need separate approval. Explicit Git target denies still block matching resolved targets. Ordinary command rules and prompts apply to the normalized Git command when the target resolves, or to the original command when it does not. Deny rules match both raw and normalized commands and override all approvals. System read-only Bash approvals are evaluated by rules, like other scopes. Matching deny regexes override allows and block the shell tool call.";
+	"\n\nPermission policy active: read/list/search tools are allowed; write/edit targets inside the current working directory are allowed; write/edit targets outside the current working directory require user confirmation unless a scoped write allow rule matches their resolved path; agent Bash tool calls are guarded. Bash calls are parsed with tree-sitter-bash and classified command-by-command. Command allow/deny rules apply to each parsed Bash sub-command. Git repositories and worktrees do not need separate approval. Explicit Git target denies still block matching resolved targets. Ordinary command rules and prompts apply to the normalized Git command when the target resolves, or to the original command when it does not. Deny rules match both raw and normalized commands and override all approvals. Shipped Bash rule sets cover read-only operations and, when enabled, routine Git writes in the current trusted repo. Matching deny regexes override allows and block the shell tool call.";
 const STRICT_PROMPT =
-	" Potentially harmful or unclassified commands require approval unless they match a session, directory, repo, or global allow rule.";
+	" Potentially harmful or unclassified commands require approval unless they match an active allow rule.";
 const YOLO_PROMPT =
 	"\n\nYOLO mode is active: tool-guard allows all Bash, write, and edit tool calls without confirmation.";
 
@@ -27,6 +27,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 	const writeAllowDirectories: string[] = [];
 	const writeAllowPaths: WritePathRule[] = [];
 	const gitDenyTargets: GitTarget[] = [];
+	const pausedSystemSets = new Set<string>();
 	let sessionRuleErrors: string[] = [];
 	const runPermissionRequest = createPermissionRequestRunner();
 	const { isYoloEnabled } = registerYoloMode(pi);
@@ -64,9 +65,20 @@ export default function toolGuard(pi: ExtensionAPI) {
 		gitDenyTargets,
 		saveSessionRules,
 		getSessionRuleErrors: () => sessionRuleErrors,
+		pausedSystemSets,
+		setSystemSetPaused(id, paused) {
+			const next = new Set(pausedSystemSets);
+			if (paused) next.add(id);
+			else next.delete(id);
+			pi.appendEntry(SESSION_SYSTEM_SETS_ENTRY_TYPE, [...next]);
+			if (paused) pausedSystemSets.add(id);
+			else pausedSystemSets.delete(id);
+		},
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
+		pausedSystemSets.clear();
+		for (const id of loadPausedSystemSets(ctx)) pausedSystemSets.add(id);
 		const session = loadSessionRules(ctx);
 		const writeAllowDirectoryRules = await Promise.all(
 			session.writeAllowDirectories.map((path) => canonicalizeForPolicy(resolve(ctx.cwd, stripAtPrefix(path)))),
@@ -107,6 +119,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 				isYoloEnabled,
 				gitDenyTargets,
 				history,
+				pausedSystemSets,
 			);
 		} finally {
 			if (history) {

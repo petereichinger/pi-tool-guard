@@ -7,6 +7,7 @@ import type { BashDecisionCapture, BashDecisionOutcome } from "./bash-decision-h
 import { addExactRule, compileStoredBashRule, exactRuleSource, formatDisplayedBashCommand, matchingBashRule, ruleLabel } from "./rule-utils.ts";
 import type { PermissionRequestRunner } from "./permission-queue.ts";
 import { selectBashDecision } from "./ui.ts";
+import { systemSetForRule } from "./system-policy.ts";
 import type { BashRule, BashSetUpdate, GitTarget, LoadedConfigState } from "./types.ts";
 
 const runImmediately: PermissionRequestRunner = (request) => request();
@@ -23,6 +24,7 @@ export async function confirmShell(
 	isBypassed: () => boolean = () => false,
 	sessionGitDenyTargets: readonly GitTarget[] = [],
 	history?: BashDecisionCapture,
+	pausedSystemSets?: ReadonlySet<string>,
 ) {
 	const allow = (outcome: "allowed" | "bypassed") => {
 		history?.finish(outcome);
@@ -58,8 +60,10 @@ export async function confirmShell(
 				}
 				if (isBypassed()) return allow("bypassed");
 			}
+			const policy = activeConfig.trustedGitTarget && ctx.isProjectTrusted?.() !== true
+				? { ...activeConfig, trustedGitTarget: undefined } : activeConfig;
 			const evaluation = evaluateBashAnalysis(
-				analysis, allowedOnceIndexes, bashAllowRules, bashDenyRules, activeConfig, argumentCommands,
+				analysis, allowedOnceIndexes, bashAllowRules, bashDenyRules, policy, argumentCommands, pausedSystemSets,
 			);
 			history?.evaluate(evaluation);
 			if (evaluation.denied) {
@@ -84,7 +88,8 @@ export async function confirmShell(
 					const approvals = evaluation.commands.flatMap(({ command, ruleDecision }) => {
 						const rule = ruleDecision?.rule;
 						if (!rule?.cliRule) return [];
-						return [`${rule.scope} rule ${rule.cliRule.id}: ${command}`];
+						const set = systemSetForRule(rule);
+						return [`${rule.scope} rule ${rule.cliRule.id}${set ? ` (${set})` : ""}: ${command}`];
 					});
 					if (approvals.length) ctx.ui.notify(`Allowed by Bash policy:\n${approvals.join("\n")}`, "info");
 				}

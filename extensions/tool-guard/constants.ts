@@ -1,4 +1,5 @@
 export const SESSION_RULES_ENTRY_TYPE = "tool-guard-session-rules";
+export const SESSION_SYSTEM_SETS_ENTRY_TYPE = "tool-guard:paused-system-sets";
 export const LEGACY_SESSION_RULES_ENTRY_TYPE = "simple-permissions-session-rules";
 
 export const WRITING_TOOLS = new Set(["write", "edit"]);

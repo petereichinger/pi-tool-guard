@@ -1,6 +1,7 @@
 import type { BashArgumentPattern, CompiledBashArgumentPattern } from "./bash-argument-rules.ts";
 import type { BashAssignmentFacts, BashDeclarativeRuleSpec, CliCommandFacts } from "./bash-cli-rule.ts";
 import type { GhGraphqlPattern } from "./gh-graphql-rule.ts";
+import type { SystemPolicySet } from "./system-policy.ts";
 
 export type StructuredBashPattern = BashArgumentPattern | GhGraphqlPattern;
 
@@ -60,7 +61,7 @@ export type PermissionConfig = {
 	git?: { denyTargets?: GitTarget[] };
 	version?: number;
 	bash?: {
-		system?: { enabled?: boolean; disabled?: string[] };
+		system?: { enabled?: boolean; disabled?: string[]; disabledSets?: string[] };
 		allow?: StoredBashRule[];
 		deny?: StoredBashRule[];
 	};
@@ -92,6 +93,9 @@ export type LoadedConfigFile = {
 export type LoadedConfigState = {
 	cwd: string;
 	systemPolicyEntries?: BashDeclarativeRuleSpec[];
+	systemPolicySets?: SystemPolicySet[];
+	systemPolicyAvailable?: boolean;
+	trustedGitTarget?: GitTarget;
 	global: LoadedConfigFile;
 	directory: LoadedConfigFile;
 	repo?: LoadedConfigFile;

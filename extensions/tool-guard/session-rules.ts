@@ -1,4 +1,6 @@
-import { LEGACY_SESSION_RULES_ENTRY_TYPE, SESSION_RULES_ENTRY_TYPE } from "./constants.ts";
+import { LEGACY_SESSION_RULES_ENTRY_TYPE, SESSION_RULES_ENTRY_TYPE, SESSION_SYSTEM_SETS_ENTRY_TYPE } from "./constants.ts";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { bundledSystemPolicySets } from "./system-policy.ts";
 import { compileStoredBashRules, storedBashRule } from "./rule-utils.ts";
 import { canonicalizeGitTarget, compileStoredGitDenyTargets } from "./config-store.ts";
 import type { BashRule, GitTarget, LoadedSessionRuleState, PermissionConfig, StoredWriteDirectoryRule, StoredWritePathRule } from "./types.ts";
@@ -63,6 +65,13 @@ export function loadSessionRules(ctx: any): LoadedSessionRuleState {
 		gitDenyTargets: gitDeny.targets,
 		errors: [...allow.errors, ...deny.errors, ...writeAllowDirectories.errors, ...writeAllowPaths.errors, ...gitDeny.errors],
 	};
+}
+
+export function loadPausedSystemSets(ctx: ExtensionContext): string[] {
+	const latest = ctx.sessionManager.getEntries().findLast((entry) => entry.type === "custom" && entry.customType === SESSION_SYSTEM_SETS_ENTRY_TYPE);
+	const paused: unknown = latest?.type === "custom" ? latest.data : undefined;
+	if (!Array.isArray(paused)) return [];
+	return bundledSystemPolicySets.map(({ id }) => id).filter((id) => paused.includes(id));
 }
 
 export function persistedSessionRules(

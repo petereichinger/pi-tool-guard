@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { standaloneAssignments } from "./bash-assignment.ts";
 import { expandLiteralBraceArgument, MAX_BRACE_WORDS } from "./bash-brace-expansion.ts";
-import { analyzeGitInvocation } from "./git-analysis.ts";
+import { analyzeGitInvocation, type GitAnalysisDetails } from "./git-analysis.ts";
 import { bashCommandContexts, type BashCommandContext } from "./bash-context.ts";
 import type { CliCommandFacts } from "./bash-cli-rule.ts";
 import { staticShellWord } from "./shell-word.ts";
@@ -332,7 +332,7 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 			risk.reason = "requires a Bash allow rule";
 		}
 		if (risk.name === "git") {
-			const details: { externalHelpersPossible?: true } = {};
+			const details: GitAnalysisDetails = {};
 			const git = await analyzeGitInvocation(node, context?.cwd, context?.env, details);
 			if (facts && git.target) {
 				const normalized = parser.parse(git.command);
@@ -343,7 +343,9 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 						? commandArgumentNodes(normalizedNodes[0]).map((argument) => staticShellWord(argument.text, context?.env))
 						: undefined;
 					facts = argv && argv.every((value) => value !== undefined)
-						? { ...facts, argv: argv as string[], gitTargetResolved: true, ...(!details.externalHelpersPossible ? { gitExternalHelpersAbsent: true } : {}) }
+						? { ...facts, argv: argv as string[], gitTargetResolved: true,
+							...(!details.externalHelpersPossible ? { gitExternalHelpersAbsent: true }
+								: !details.otherExternalHelpersPossible ? { gitOnlyStandardHelpers: true } : {}) }
 						: undefined;
 				} finally {
 					normalized.delete?.();

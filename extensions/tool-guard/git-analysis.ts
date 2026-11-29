@@ -150,21 +150,25 @@ async function bareSetting(gitDir: string, cwd: string, env: Record<string, stri
 	if (home) globalFiles.push(resolve(cwd, home, ".gitconfig"));
 	const worktreeConfig = join(gitDir, "config.worktree");
 	let bare: boolean | undefined;
+	const markHelper = (trustedDefault = false) => {
+		if (!details) return;
+		details.externalHelpersPossible = true;
+		if (!trustedDefault) details.otherExternalHelpersPossible = true;
+	};
 	const readConfig = async (file: string, worktree: boolean, depth = 0): Promise<void> => {
 		if (depth > 10) throw new Error("Git config include depth exceeds the safe limit");
 		const contents = await optionalFile(file);
 		if (contents === undefined) return;
 		let section = "";
-		if (details && /\\\r?\n/.test(contents)) details.externalHelpersPossible = true;
+		if (/\\\r?\n/.test(contents)) markHelper();
 		for (const line of contents.split(/\r?\n/)) {
 			const trimmed = line.trim();
 			if (!trimmed || /^[#;]/.test(trimmed)) continue;
 			const header = trimmed.match(/^\[([^\]]+)\]\s*(?:[#;].*)?$/);
 			if (header) {
 				section = header[1].trim().toLowerCase();
-				if (details && /^(?:diff|filter|pager|gpg)(?:[\s.]|$)/.test(section)) {
-					details.externalHelpersPossible = true;
-				}
+				if (section !== "diff" && section !== 'filter "lfs"' && /^(?:diff|filter|gpg)(?:[\s.]|$)/.test(section)) markHelper();
+				if (/^pager(?:[\s.]|$)/.test(section)) markHelper(true);
 				if (/^includeif(?:\s|\.|$)/.test(section)) throw new Error("Git conditional config includes cannot be resolved safely");
 				continue;
 			}
@@ -177,11 +181,17 @@ async function bareSetting(gitDir: string, cwd: string, env: Record<string, stri
 			if (section === "alias" && subcommand && trimmed.match(/^([^\s=]+)\s*(?:=|$)/)?.[1].toLowerCase() === subcommand.toLowerCase()) {
 				throw new Error("Git aliases cannot be resolved safely");
 			}
+			if (section === "diff" && !/^colormoved\s*(?:=|$)/i.test(trimmed)) markHelper();
+			if (section === 'filter "lfs"') {
+				const standardLfs = /^(?:clean\s*=\s*git-lfs clean -- %f|smudge\s*=\s*git-lfs smudge -- %f|process\s*=\s*git-lfs filter-process|required\s*=\s*true)$/.test(trimmed);
+				markHelper(standardLfs);
+			}
 			if (details && ((/^remote(?:[\s.]|$)/.test(section) && /^promisor\s*(?:=|$)/i.test(trimmed)) ||
 				(section === "extensions" && /^partialclone\s*(?:=|$)/i.test(trimmed)) ||
-				(section === "log" && /^showsignature\s*(?:=|$)/i.test(trimmed)))) details.externalHelpersPossible = true;
+				(section === "log" && /^showsignature\s*(?:=|$)/i.test(trimmed)))) markHelper();
 			if (section !== "core") continue;
-			if (details && /^(?:fsmonitor|pager|sshcommand|hookspath)\s*(?:=|$)/i.test(trimmed)) details.externalHelpersPossible = true;
+			if (/^(?:fsmonitor|sshcommand)\s*(?:=|$)/i.test(trimmed)) markHelper();
+			if (/^(?:pager|hookspath)\s*(?:=|$)/i.test(trimmed)) markHelper(true);
 			if (/^worktree\s*(?:=|$)/i.test(trimmed)) throw new Error("Git core.worktree config cannot be resolved safely");
 			if (/^bare\s*(?:=|$)/i.test(trimmed)) {
 				if (worktree) throw new Error("Git worktree-specific core.bare config cannot be resolved safely");
@@ -222,7 +232,7 @@ export async function resolveCurrentGitTarget(cwd: string): Promise<{ gitDir: st
 	}
 }
 
-type GitAnalysisDetails = { externalHelpersPossible?: true };
+export type GitAnalysisDetails = { externalHelpersPossible?: true; otherExternalHelpersPossible?: true };
 
 export async function analyzeGitInvocation(node: any, cwd?: string, inheritedEnvironment = process.env, details?: GitAnalysisDetails): Promise<GitInvocationAnalysis> {
 	const segment = node.parent?.type === "redirected_statement" ? node.parent : node;

@@ -10,6 +10,8 @@ export type CliCommandFacts = {
 	withoutBraceExpansion?: { argv: string[]; absolutePathGlobIndexes?: ReadonlySet<number> };
 	gitTargetResolved?: true;
 	gitExternalHelpersAbsent?: true;
+	gitOnlyStandardHelpers?: true;
+	gitTargetIsCurrentTrusted?: true;
 	cwdDestination?: "inside" | "outside";
 	envKeys?: ReadonlySet<string>;
 	redirects: "none" | "read" | "discard" | "write" | "unknown";
@@ -22,7 +24,7 @@ export type CliRuleSpec = {
 		executable: string[];
 		redirects: "read-or-discard";
 		gitTarget?: "resolved";
-		gitExternalHelpers?: "absent";
+		gitExternalHelpers?: "absent" | "absent-or-trusted-defaults";
 		cwdDestination?: "inside";
 		envAbsent?: string[];
 		arguments: {
@@ -30,7 +32,7 @@ export type CliRuleSpec = {
 			leadingOptionPattern?: string;
 			leadingOperands?: string[];
 			allowOptionLikeOperands?: true;
-			options: ({ names: string[]; takes: "none" } | { names: string[]; takes: OptionValue; attached?: true; numericShorthand?: true; valuePattern?: string })[];
+			options: ({ names: string[]; maxOccurrences?: number } & ({ takes: "none" } | { takes: OptionValue; attached?: true; numericShorthand?: true; valuePattern?: string }))[];
 			shortClusters?: true;
 			operands: { type: "known-value"; min: number; max?: number; valuePattern?: string; absolutePathGlobs?: true };
 			terminator: "--";
@@ -138,7 +140,8 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 		!Array.from(command.executable).every(text) || new Set(command.executable).size !== command.executable.length ||
 		command.redirects !== "read-or-discard" ||
 		(Object.hasOwn(command, "gitTarget") && command.gitTarget !== "resolved") ||
-		(Object.hasOwn(command, "gitExternalHelpers") && (command.gitExternalHelpers !== "absent" || command.gitTarget !== "resolved")) ||
+		(Object.hasOwn(command, "gitExternalHelpers") && ((command.gitExternalHelpers !== "absent" &&
+			command.gitExternalHelpers !== "absent-or-trusted-defaults") || command.gitTarget !== "resolved")) ||
 		(Object.hasOwn(command, "cwdDestination") && command.cwdDestination !== "inside")) return invalid();
 	const args = command.arguments;
 	if (!record(args) || !keys(args, ["options", "operands", "terminator", "unknownOptions"], ["shortClusters", "prefix", "leadingOptionPattern", "leadingOperands", "allowOptionLikeOperands"]) ||
@@ -152,7 +155,8 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 	let hasNumericShorthand = false;
 	const options: CliRuleSpec["bashCommand"]["arguments"]["options"] = [];
 	for (const option of args.options) {
-		if (!record(option) || !keys(option, ["names", "takes"], ["attached", "numericShorthand", "valuePattern"]) || !Array.isArray(option.names) || option.names.length === 0 ||
+		if (!record(option) || !keys(option, ["names", "takes"], ["attached", "numericShorthand", "valuePattern", "maxOccurrences"]) || !Array.isArray(option.names) || option.names.length === 0 ||
+			(Object.hasOwn(option, "maxOccurrences") && (!bound(option.maxOccurrences) || option.maxOccurrences < 1)) ||
 			(option.takes !== "none" && !valueTypes.includes(option.takes as OptionValue)) ||
 			(Object.hasOwn(option, "attached") && (option.attached !== true || option.takes === "none")) ||
 			(Object.hasOwn(option, "numericShorthand") && (option.numericShorthand !== true || option.takes !== "unsigned-integer" || hasNumericShorthand)) ||
@@ -162,9 +166,10 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 			if (typeof name !== "string" || !/^(?:-[A-Za-z0-9]|--[A-Za-z0-9][A-Za-z0-9-]*)(?![\s\S])/.test(name) || names.has(name)) return invalid();
 			names.add(name);
 		}
+		const common = { names: [...option.names], ...(typeof option.maxOccurrences === "number" ? { maxOccurrences: option.maxOccurrences } : {}) };
 		options.push(option.takes === "none"
-			? { names: [...option.names], takes: "none" }
-			: { names: [...option.names], takes: option.takes as OptionValue, ...(option.attached === true ? { attached: true } : {}),
+			? { ...common, takes: "none" }
+			: { ...common, takes: option.takes as OptionValue, ...(option.attached === true ? { attached: true } : {}),
 				...(option.numericShorthand === true ? { numericShorthand: true } : {}),
 				...(typeof option.valuePattern === "string" ? { valuePattern: option.valuePattern } : {}) });
 	}
@@ -182,7 +187,7 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 			executable: [...command.executable],
 			redirects: "read-or-discard",
 			...(command.gitTarget === "resolved" ? { gitTarget: "resolved" } : {}),
-			...(command.gitExternalHelpers === "absent" ? { gitExternalHelpers: "absent" } : {}),
+			...(command.gitExternalHelpers ? { gitExternalHelpers: command.gitExternalHelpers as CliRuleSpec["bashCommand"]["gitExternalHelpers"] } : {}),
 			...(Array.isArray(command.envAbsent) ? { envAbsent: [...command.envAbsent] } : {}),
 			...(command.cwdDestination === "inside" ? { cwdDestination: "inside" } : {}),
 			arguments: {
@@ -213,7 +218,8 @@ function matchesCliInvocation(rule: CliRuleSpec, facts: CliCommandFacts): boolea
 		!["none", "read", "discard"].includes(facts.redirects) || !Array.isArray(facts.argv) ||
 		!Array.from(facts.argv).every((value) => typeof value === "string" && !value.includes("\0"))) return false;
 	if ((rule.bashCommand.gitTarget && !facts.gitTargetResolved) ||
-		(rule.bashCommand.gitExternalHelpers && !facts.gitExternalHelpersAbsent) ||
+		(rule.bashCommand.gitExternalHelpers && !facts.gitExternalHelpersAbsent &&
+			!(rule.bashCommand.gitExternalHelpers === "absent-or-trusted-defaults" && facts.gitTargetIsCurrentTrusted && facts.gitOnlyStandardHelpers)) ||
 		(rule.bashCommand.cwdDestination && facts.cwdDestination !== rule.bashCommand.cwdDestination) ||
 		(rule.bashCommand.envAbsent && (!facts.envKeys || rule.bashCommand.envAbsent.some((name) => facts.envKeys!.has(name))))) return false;
 	const { options, operands, terminator, shortClusters, prefix = [], leadingOptionPattern, leadingOperands = [], allowOptionLikeOperands } = rule.bashCommand.arguments;
@@ -231,7 +237,13 @@ function matchesCliInvocation(rule: CliRuleSpec, facts: CliCommandFacts): boolea
 	})) return false;
 	start += leadingOperands.length;
 	const operandPattern = operands.valuePattern === undefined ? undefined : fullMatchRegex(operands.valuePattern);
-	const seen = new Set<number>();
+	const occurrences = new Map<number, number>();
+	const takeOption = (index: number) => {
+		const count = (occurrences.get(index) ?? 0) + 1;
+		if (count > (options[index]!.maxOccurrences ?? 1)) return false;
+		occurrences.set(index, count);
+		return true;
+	};
 	let terminated = false;
 	let count = 0;
 	for (let index = start; index < facts.argv.length; index += 1) {
@@ -246,8 +258,7 @@ function matchesCliInvocation(rule: CliRuleSpec, facts: CliCommandFacts): boolea
 		} else if (!allowOptionLikeOperands && !terminated && value.startsWith("-") && value !== "-") {
 			const optionIndex = options.findIndex((option) => option.names.includes(value));
 			if (optionIndex >= 0) {
-				if (seen.has(optionIndex)) return false;
-				seen.add(optionIndex);
+				if (!takeOption(optionIndex)) return false;
 				const option = options[optionIndex];
 				if (option.takes !== "none") {
 					const argument = literal(++index);
@@ -265,15 +276,13 @@ function matchesCliInvocation(rule: CliRuleSpec, facts: CliCommandFacts): boolea
 					}));
 			});
 			if (inlineIndex >= 0) {
-				if (seen.has(inlineIndex)) return false;
-				seen.add(inlineIndex);
+				if (!takeOption(inlineIndex)) return false;
 				continue;
 			}
 			if (!shortClusters || !/^-[A-Za-z0-9]{2,}(?![\s\S])/.test(value)) return false;
 			for (const flag of value.slice(1)) {
 				const flagIndex = options.findIndex((option) => option.takes === "none" && option.names.includes(`-${flag}`));
-				if (flagIndex < 0 || seen.has(flagIndex)) return false;
-				seen.add(flagIndex);
+				if (flagIndex < 0 || !takeOption(flagIndex)) return false;
 			}
 		} else {
 			if (operandPattern && !operandPattern.test(value)) return false;

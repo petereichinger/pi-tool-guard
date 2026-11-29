@@ -272,7 +272,7 @@ test("legacy head and tail counts require a strict first option and preserve saf
 	const config = await loadConfigs(ctx);
 	for (const executable of ["head", "tail"]) {
 		assert.ok(config.allowRules.some((rule) => rule.scope === "system" && rule.cliRule.id === `${executable}.legacy-lines`));
-		for (const args of ["-0", "-4", "-25", "-25 README.md", "-12 README.md", "-25 < README.md", "-25 README.md | wc -l"]) {
+		for (const args of ["-0", "-4", "-25", "-42", "-25 README.md", "-12 README.md", "-25 < README.md", "-25 README.md | wc -l"]) {
 			const source = `${executable} ${args}`;
 			assert.equal(await check(source, config), undefined, source);
 		}

@@ -5,16 +5,12 @@ import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import {
 	BASH_DECISION_OUTCOMES, BASH_HISTORY_ENTRY_TYPE, BASH_ITEM_DECISIONS, BASH_MANUAL_ACTIONS,
-	BASH_RULE_KINDS, MAX_DECISION_ACTIONS, MAX_DECISION_ITEMS, type BashDecisionRecord,
+	BASH_RULE_KINDS, type BashDecisionRecord,
 } from "./bash-decision-history.ts";
-import { describeBashForReview } from "./bash-review-shape.ts";
 
-const NOTICE = "Authorization decisions only; these findings do not prove execution, success, or command safety.";
-const MAX_LIMIT = 10;
-const MAX_ARTIFACT_LENGTH = 32_768;
+const NOTICE = "Authorization decisions only; these findings do not prove execution, success, or command safety. Full commands may contain secrets. Review before sharing.";
 
 type ObjectValue = Record<string, unknown>;
-type Review = (command: string) => Promise<unknown | undefined>;
 const SCOPES = ["session", "directory", "repo", "global"] as const;
 const ALL_SCOPES = [...SCOPES, "system"] as const;
 type HistoryContext = Pick<ExtensionCommandContext, "sessionManager" | "hasUI" | "ui" | "mode">;
@@ -37,9 +33,10 @@ function index(value: unknown): value is number {
 }
 
 function record(value: unknown): BashDecisionRecord | undefined {
-	if (!object(value) || value.version !== 1 || !object(value.source) || !oneOf(BASH_DECISION_OUTCOMES, value.outcome) ||
-		!Array.isArray(value.items) || value.items.length > MAX_DECISION_ITEMS ||
-		!Array.isArray(value.actions) || value.actions.length > MAX_DECISION_ACTIONS) return;
+	if (!object(value) || (value.version !== 1 && value.version !== 2) || !object(value.source) ||
+		!oneOf(BASH_DECISION_OUTCOMES, value.outcome) || !Array.isArray(value.items) || !Array.isArray(value.actions)) return;
+	const command = value.version === 2 ? value.command : undefined;
+	if (value.version === 2 && typeof command !== "string") return;
 	const source = value.source;
 	let safeSource: BashDecisionRecord["source"];
 	if (identifier(source.toolCallId) && source.requestId === undefined &&
@@ -57,21 +54,21 @@ function record(value: unknown): BashDecisionRecord | undefined {
 				(item.rule.id !== undefined && (item.rule.scope !== "system" || !identifier(item.rule.id)))) return;
 			rule = { scope: item.rule.scope, kind: item.rule.kind, ...(item.rule.id === undefined ? {} : { id: item.rule.id }) };
 		}
-		items.push({ index: item.index, decision: item.decision, ...(rule ? { rule } : {}) });
+		const itemCommand = value.version === 2 ? item.command : undefined;
+		if (value.version === 2 && typeof itemCommand !== "string") return;
+		items.push({ index: item.index, decision: item.decision, ...(rule ? { rule } : {}),
+			...(typeof itemCommand === "string" ? { command: itemCommand } : {}) });
 	}
 	const actions: BashDecisionRecord["actions"] = [];
 	for (const action of value.actions) {
 		if (!object(action) || !oneOf(BASH_MANUAL_ACTIONS, action.type) || !Array.isArray(action.indexes) ||
-			action.indexes.length > MAX_DECISION_ITEMS || !action.indexes.every(index) ||
+			!action.indexes.every(index) ||
 			(action.scope !== undefined && !oneOf(SCOPES, action.scope))) return;
 		actions.push({ type: action.type, indexes: [...action.indexes], ...(action.scope === undefined ? {} : { scope: action.scope }) });
 	}
-	return { version: 1, source: safeSource, outcome: value.outcome, items, actions, ...(value.truncated === true ? { truncated: true } : {}) };
-}
-
-function bounded(value: number | undefined, fallback: number, maximum: number, minimum: number): number {
-	return typeof value === "number" && Number.isFinite(value)
-		? Math.min(maximum, Math.max(minimum, Math.trunc(value))) : fallback;
+	return { version: value.version, source: safeSource, outcome: value.outcome, items, actions,
+		...(typeof command === "string" ? { command } : {}),
+		...(value.version === 1 && value.truncated === true ? { truncated: true } : {}) };
 }
 
 function transcriptCommands(branch: readonly unknown[]): Map<string, string | undefined> {
@@ -90,18 +87,24 @@ function transcriptCommands(branch: readonly unknown[]): Map<string, string | un
 }
 
 function confirmExport(ctx: HistoryContext, artifact: string, signal?: AbortSignal): Promise<boolean> {
-	const title = "Save Bash authorization review as a JSON file?";
+	const title = "Save Bash history? Full commands may contain secrets.";
 	if (ctx.mode !== "tui") return ctx.ui.confirm(title, artifact, { signal });
 	return ctx.ui.custom<boolean>((tui, theme, _keys, done) => {
 		let offset = 0;
 		let maxOffset = 0;
 		let height = 1;
+		let wrappedWidth = 0;
+		let lines: string[] = [];
 		const abort = () => done(false);
 		signal?.addEventListener("abort", abort, { once: true });
 		return {
 			render(width) {
 				height = Math.max(1, tui.terminal.rows - 5);
-				const lines = artifact.split("\n").flatMap((line) => wrapTextWithAnsi(line, Math.max(1, width)));
+				const lineWidth = Math.max(1, width);
+				if (lineWidth !== wrappedWidth) {
+					lines = artifact.split("\n").flatMap((line) => wrapTextWithAnsi(line, lineWidth));
+					wrappedWidth = lineWidth;
+				}
 				maxOffset = Math.max(0, lines.length - height);
 				offset = Math.min(offset, maxOffset);
 				return [theme.fg("accent", truncateToWidth(title, width)), ...lines.slice(offset, offset + height),
@@ -123,71 +126,41 @@ function confirmExport(ctx: HistoryContext, artifact: string, signal?: AbortSign
 	});
 }
 
-export async function buildBashHistoryExport(
+export function buildBashHistoryExport(
 	ctx: Pick<ExtensionCommandContext, "sessionManager">,
 	input: BashHistoryExportInput,
-	describe: Review = describeBashForReview,
-): Promise<string> {
+): string {
 	const branch = ctx.sessionManager.getBranch();
-	const limit = bounded(input.limit, 5, MAX_LIMIT, 1);
-	const offset = bounded(input.offset, 0, Number.MAX_SAFE_INTEGER, 0);
-	const selected: BashDecisionRecord[] = [];
+	const limit = input.limit ?? null;
+	const offset = input.offset ?? 0;
+	const records: (BashDecisionRecord & { availability: "command" | "metadata_only" })[] = [];
+	let commands: ReturnType<typeof transcriptCommands> | undefined;
+	let nextOffset: number | null = null;
 	let seen = 0;
 	for (let i = branch.length - 1; i >= 0; i--) {
 		const entry = branch[i]!;
 		if (entry.type !== "custom" || entry.customType !== BASH_HISTORY_ENTRY_TYPE) continue;
-		const safe = record(entry.data);
-		if (!safe || (input.id === undefined && !input.all && safe.actions.length === 0)) continue;
-		if (input.id !== undefined && input.id !== ("toolCallId" in safe.source ? safe.source.toolCallId : safe.source.requestId)) continue;
+		const metadata = record(entry.data);
+		if (!metadata || (input.id === undefined && !input.all && metadata.actions.length === 0)) continue;
+		const { source } = metadata;
+		if (input.id !== undefined && input.id !== ("toolCallId" in source ? source.toolCallId : source.requestId)) continue;
 		if (seen++ < offset) continue;
-		selected.push(safe);
-		if (selected.length > limit) break;
+		if (limit !== null && records.length === limit) {
+			nextOffset = offset + records.length;
+			break;
+		}
+		let command = metadata.command;
+		if (metadata.version === 1 && "toolCallId" in source && source.parentToolCallId === undefined) {
+			commands ??= transcriptCommands(branch);
+			command = commands.get(source.toolCallId);
+		}
+		records.push(command === undefined ? { ...metadata, availability: "metadata_only" }
+			: { ...metadata, availability: "command", command });
 	}
-	const commands = transcriptCommands(branch);
-	const records: (BashDecisionRecord & {
-		availability: "metadata_only" | "review";
-		review?: unknown;
-		reviewOmitted?: "size_limit";
-		omittedItems?: number;
-		omittedActions?: number;
-	})[] = [];
-	const encode = () => JSON.stringify({ notice: NOTICE, records, offset, limit,
-		nextOffset: records.length < selected.length ? offset + records.length : null }, null, 2);
-	const fits = (artifact: string) => Buffer.byteLength(artifact, "utf8") <= MAX_ARTIFACT_LENGTH;
-	let artifact = encode();
-	for (const metadata of selected.slice(0, limit)) {
-		let review: unknown;
-		const source = metadata.source;
-		if ("toolCallId" in source && source.parentToolCallId === undefined) {
-			const command = commands.get(source.toolCallId);
-			if (command !== undefined) {
-				try { review = await describe(command); } catch { /* Failed descriptions remain metadata-only. */ }
-			}
-		}
-		const metadataOnly = { ...metadata, availability: "metadata_only" as const };
-		records.push(review === undefined ? metadataOnly : { ...metadata, availability: "review", review });
-		let candidate: string;
-		try { candidate = encode(); }
-		catch {
-			records[records.length - 1] = metadataOnly;
-			candidate = encode();
-		}
-		if (fits(candidate)) {
-			artifact = candidate;
-			continue;
-		}
-		// Try the record on its own page before dropping any details.
-		if (records.length > 1) break;
-		records[0] = review === undefined ? metadataOnly : { ...metadataOnly, reviewOmitted: "size_limit" };
-		candidate = encode();
-		if (!fits(candidate)) {
-			records[0] = { ...records[0]!, items: [], actions: [], truncated: true,
-				omittedItems: metadata.items.length, omittedActions: metadata.actions.length };
-			candidate = encode();
-		}
-		artifact = candidate;
-	}
-	return artifact;
+	// JSON escapes C0 controls but not C1 controls or directional formatting characters.
+	return JSON.stringify({ notice: NOTICE, records, offset, limit, nextOffset }, null, 2)
+		.replace(/[\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
+			(char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
 function parseArgs(args: string): BashHistoryExportInput | undefined {
@@ -223,7 +196,7 @@ export async function exportBashHistory(ctx: ExtensionCommandContext, args: stri
 	}
 	if (ctx.signal?.aborted) return;
 	let artifact: string;
-	try { artifact = await buildBashHistoryExport(ctx, input); }
+	try { artifact = buildBashHistoryExport(ctx, input); }
 	catch {
 		ctx.ui.notify("Could not read Bash decision history for this session.", "error");
 		return;

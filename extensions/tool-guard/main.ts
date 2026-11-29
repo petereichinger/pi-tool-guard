@@ -99,7 +99,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 	}));
 
 	const authorizeBash = async (ctx: ExtensionContext, command: string, source?: BashDecisionSource) => {
-		const history = source ? captureBashDecision(source) : undefined;
+		const history = source ? captureBashDecision(source, command) : undefined;
 		const session = history ? ctx.sessionManager : undefined;
 		try {
 			if (isYoloEnabled()) {

@@ -13,8 +13,6 @@ export const BASH_DECISION_OUTCOMES = [
 export const BASH_ITEM_DECISIONS = ["allowed-rule", "denied-rule", "pending", "approved-once", "denied-git-target"] as const;
 export const BASH_MANUAL_ACTIONS = ["allow-once", "save-rule", "update-rule", "deny"] as const;
 export const BASH_RULE_KINDS = ["regex", "arguments", "declarative", "git-target"] as const;
-export const MAX_DECISION_ITEMS = 128;
-export const MAX_DECISION_ACTIONS = 64;
 
 export type BashDecisionOutcome = typeof BASH_DECISION_OUTCOMES[number];
 type ItemDecision = typeof BASH_ITEM_DECISIONS[number];
@@ -32,10 +30,11 @@ type ManualAction = {
 };
 
 export type BashDecisionRecord = {
-	version: 1;
+	version: 1 | 2;
 	source: BashDecisionSource;
 	outcome: BashDecisionOutcome;
-	items: { index: number; decision: ItemDecision; rule?: BashDecisionRule }[];
+	command?: string;
+	items: { index: number; decision: ItemDecision; rule?: BashDecisionRule; command?: string }[];
 	actions: ManualAction[];
 	truncated?: true;
 };
@@ -45,15 +44,17 @@ function reference(rule: BashRule): BashDecisionRule {
 	return rule.scope === "system" ? { scope: rule.scope, kind, id: rule.cliRule.id } : { scope: rule.scope, kind };
 }
 
-export function captureBashDecision(source: BashDecisionSource) {
-	const record: BashDecisionRecord = { version: 1, source, outcome: "error", items: [], actions: [] };
+export function captureBashDecision(source: BashDecisionSource, command: string) {
+	const record: BashDecisionRecord = { version: 2, source, command, outcome: "error", items: [], actions: [] };
 	return {
 		record,
 		evaluate({ commands }: BashAnalysisEvaluation) {
-			if (commands.length > MAX_DECISION_ITEMS) record.truncated = true;
-			record.items = commands.slice(0, MAX_DECISION_ITEMS).map(({ index, ruleDecision }) => ruleDecision
-				? { index, decision: ruleDecision.type === "allow" ? "allowed-rule" : "denied-rule", rule: reference(ruleDecision.rule) }
-				: { index, decision: "pending" });
+			record.items = commands.map(({ index, ruleDecision, command, originalCommand }) => ({
+				index,
+				command: originalCommand ?? command,
+				decision: ruleDecision ? (ruleDecision.type === "allow" ? "allowed-rule" : "denied-rule") : "pending",
+				...(ruleDecision ? { rule: reference(ruleDecision.rule) } : {}),
+			}));
 		},
 		finish(outcome: BashDecisionOutcome) {
 			record.outcome = outcome;
@@ -68,11 +69,9 @@ export function captureBashDecision(source: BashDecisionSource) {
 			}
 		},
 		act(type: ManualAction["type"], indexes: number[], scope?: BashRuleScope) {
-			const boundedIndexes = indexes.slice(0, MAX_DECISION_ITEMS);
-			if (indexes.length > boundedIndexes.length || record.actions.length === MAX_DECISION_ACTIONS) record.truncated = true;
-			if (record.actions.length < MAX_DECISION_ACTIONS) record.actions.push({ type, indexes: boundedIndexes, ...(scope ? { scope } : {}) });
+			record.actions.push({ type, indexes: [...indexes], ...(scope ? { scope } : {}) });
 			if (type === "allow-once") {
-				for (const index of boundedIndexes) {
+				for (const index of indexes) {
 					const item = record.items[index];
 					if (item) item.decision = "approved-once";
 				}

@@ -73,7 +73,7 @@ When modifying the extension, preserve these policy expectations unless explicit
 
 Register exactly two commands:
 
-- `/guard` — open the rule browser at All. Select All, Session, Directory, Repo, Global, or System through the browser tabs only; scope arguments are not accepted. Global excludes System rules; All includes them. `/guard export [--all] [--id ID] [--limit N] [--offset N]` previews and saves a redacted Bash decision report after user confirmation. Do not expose this history as an agent tool.
+- `/guard` — open the rule browser at All. Select All, Session, Directory, Repo, Global, or System through the browser tabs only; scope arguments are not accepted. Global excludes System rules; All includes them. `/guard export [--all] [--id ID] [--limit N] [--offset N]` defaults to all current-branch Bash decision records with manual actions, newest first. `--all` adds automatic decisions; `--id` matches an exact call/request ID. Pagination applies only through explicit `--limit`/`--offset`; there is no artifact size cap. The UI preview warns about secrets and confirms before writing a new JSON file in CWD, owner-only on supported platforms. Reports are not redacted: warn users to review before sharing. Do not expose history as an agent tool or add export content to the model transcript or context.
 - `/yolo` — toggle the runtime bypass for all guard checks, including denies and outside-CWD writes.
 
 Browser controls: Left/Right changes scope tabs, Up/Down selects a row, Enter opens details, and Esc returns or closes. The System tab lists set controls before individual rules. In set details, Enter opens Manage set: choose Pause/Resume for this session without confirmation, or Enable/Disable globally with confirmation. Individual rule details retain confirmed user-rule removal or global System-rule disable/restore. Write-path rules appear and can be removed like other user rules. Do not provide rule creation, clear, or bulk rule-removal commands or browser actions.
@@ -81,6 +81,10 @@ Browser controls: Left/Right changes scope tabs, Up/Down selects a row, Enter op
 Normal shell and write approval dialogs retain rule saving. Add manual allows and denies in persistent JSON configs using `bash.allow`, `bash.deny`, `write.allowPaths`, `write.allowDirectories`, and `git.denyTargets` (absolute `gitDir` and optional `workTree` paths). Global-only `bash.system` supports `enabled`, a `disabled` list of System rule IDs, and `disabledSets` containing set IDs. `write.allowPaths` is an array of `{ "kind": "exact" | "glob" | "regex", "pattern": "..." }` entries. Session quick approval automatically saves an `exact` entry. Existing `write.allowDirectories` entries retain their folder semantics. See `README.md` for config examples.
 
 The `git-workflow` set applies only to the current trusted, resolved worktree, with an exact match of both metadata directory and worktree paths. It permits bounded `git add` forms (including `-A`) and `git commit` forms (including messages and `--amend`), not `git push`. Git hooks may run. Denies remain first; pausing a set does not suppress user-authored allows.
+
+## Bash history compatibility
+
+Version 2 history records persist the exact requested Bash command for all call types, including nested and delegated calls. Each analyzed item retains its original command text (before Git normalization when available), so manual action indexes map to commands. Do not add item or action size caps to new records. Preserve legacy version 1 metadata, including any truncated flag; recover the exact full command only from an unambiguous matching top-level Bash transcript entry. Otherwise keep the legacy record metadata-only. Export does not change policy.
 
 ## Development notes
 

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { SessionManager, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import toolGuard from "../extensions/tool-guard/main.ts";
-import { BASH_HISTORY_ENTRY_TYPE } from "../extensions/tool-guard/bash-decision-history.ts";
+import { BASH_HISTORY_ENTRY_TYPE, captureBashDecision } from "../extensions/tool-guard/bash-decision-history.ts";
 
 function start(t: { after(fn: () => void): void }) {
 	const root = mkdtempSync(join(tmpdir(), "pi-guard-history-"));
@@ -59,24 +59,25 @@ function start(t: { after(fn: () => void): void }) {
 	};
 }
 
-test("reopened session distinguishes pipeline System matches from one-time approval and exports only redacted syntax", async (t) => {
+test("reopened session exports the exact pipeline and maps a one-time approval to its stages", async (t) => {
 	const r = start(t);
+	const command = "pwd | npm run PRIVATE_SCRIPT | sed 'PRIVATE_EXPRESSION'";
 	r.choices.push("Allow once");
-	assert.equal(await r.call("pipe", "pwd | npm run PRIVATE_SCRIPT | sed 'PRIVATE_EXPRESSION'"), undefined);
+	assert.equal(await r.call("pipe", command), undefined);
 	r.reopen();
 	const exported = await r.exportReport("--id pipe");
 	assert.equal(exported.records[0].outcome, "allowed");
 	assert.deepEqual(exported.records[0].items, [
-		{ index: 0, decision: "allowed-rule", rule: { scope: "system", kind: "declarative", id: "pwd.print" } },
-		{ index: 1, decision: "approved-once" }, { index: 2, decision: "approved-once" },
+		{ index: 0, command: "pwd", decision: "allowed-rule", rule: { scope: "system", kind: "declarative", id: "pwd.print" } },
+		{ index: 1, command: "npm run PRIVATE_SCRIPT", decision: "approved-once" },
+		{ index: 2, command: "sed 'PRIVATE_EXPRESSION'", decision: "approved-once" },
 	]);
 	assert.deepEqual(exported.records[0].actions, [{ type: "allow-once", indexes: [1, 2] }]);
 	const audit = r.manager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === BASH_HISTORY_ENTRY_TYPE);
 	assert.equal(audit.length, 1);
-	assert.doesNotMatch(JSON.stringify(audit), /PRIVATE_/);
+	assert.match(JSON.stringify(audit), /PRIVATE_SCRIPT/);
 	assert.deepEqual(JSON.parse(r.previews[0]!), exported);
-	assert.match(JSON.stringify(exported.records[0].review), /"executable":"npm"/);
-	assert.doesNotMatch(JSON.stringify(exported), /PRIVATE_/);
+	assert.equal(exported.records[0].command, command);
 });
 
 test("a saved session rule remains distinct from the user blocking the rest of the pipeline", async (t) => {
@@ -89,9 +90,9 @@ test("a saved session rule remains distinct from the user blocking the rest of t
 		{ type: "save-rule", scope: "session", indexes: [1] }, { type: "deny", indexes: [2] },
 	]);
 	assert.deepEqual(records[0].items.slice(1), [
-		{ index: 1, decision: "allowed-rule", rule: { scope: "session", kind: "regex" } }, { index: 2, decision: "pending" },
+		{ index: 1, command: "custom-alpha PRIVATE_FIRST", decision: "allowed-rule", rule: { scope: "session", kind: "regex" } },
+		{ index: 2, command: "custom-beta PRIVATE_SECOND", decision: "pending" },
 	]);
-	assert.doesNotMatch(JSON.stringify(records), /PRIVATE_/);
 });
 
 test("PowerShell calls are outside Tool Guard's policy and history", async (t) => {
@@ -106,7 +107,7 @@ test("PowerShell calls are outside Tool Guard's policy and history", async (t) =
 	assert.equal(responded, false);
 });
 
-test("delegated Bash calls have generated request IDs and no transcript summary", async (t) => {
+test("delegated Bash calls retain the full command without a transcript entry", async (t) => {
 	const r = start(t);
 	r.ctx.hasUI = false;
 	const result = await new Promise<string | null>((resolve) => r.events.emit("tool-guard:authorize-shell:v1", {
@@ -118,6 +119,21 @@ test("delegated Bash calls have generated request IDs and no transcript summary"
 	const [{ source, outcome }] = exported.records;
 	assert.equal(outcome, "blocked-no-ui");
 	assert.match(source.requestId, /^[a-f0-9-]{36}$/);
-	assert.equal(exported.records[0].availability, "metadata_only");
-	assert.doesNotMatch(JSON.stringify(exported), /PRIVATE_/);
+	assert.equal(exported.records[0].availability, "command");
+	assert.equal(exported.records[0].command, "custom-tool PRIVATE_ARGUMENT");
+});
+
+test("capture keeps all items, actions, and action indexes", () => {
+	const indexes = Array.from({ length: 129 }, (_, i) => i);
+	const commands = indexes.map((index) => ({ index, command: "git status", originalCommand: "git -C . status",
+		name: "git", reason: "test", allowedOnce: false }));
+	const history = captureBashDecision({ toolCallId: "large" }, commands.map((item) => item.originalCommand).join("; "));
+	history.evaluate({ commands, pendingDangerous: commands });
+	for (let i = 0; i < 64; i++) history.act("save-rule", [i], "session");
+	history.act("allow-once", indexes);
+	assert.equal(history.record.items.length, 129);
+	assert.deepEqual(history.record.items.at(-1), { index: 128, command: "git -C . status", decision: "approved-once" });
+	assert.equal(history.record.actions.length, 65);
+	assert.deepEqual(history.record.actions.at(-1)?.indexes, indexes);
+	assert.equal(history.record.truncated, undefined);
 });

@@ -194,11 +194,13 @@ In strict mode, Bash commands require a matching allow rule or approval. The shi
 
 ### Bash decision history
 
-Run `/guard export` to preview and save a redacted JSON report of manually reviewed Bash calls from the current Pi branch. Use `--all` to include automatic decisions, `--id ID` to select a tool-call or delegated request ID, and `--limit N` and `--offset N` to page through the newest records first. After you confirm the preview, Pi saves a new file in the working directory. There is no agent tool for decision history.
+Run `/guard export` to preview and save a JSON report of all Bash decision records with manual actions from the current Pi branch, newest first. Use `--all` to include automatic decisions or `--id ID` for an exact tool-call or delegated request ID match. `--limit N` and `--offset N` apply pagination only when supplied; there is no default page limit or artifact size cap.
 
-The report distinguishes manual actions from rule matches and authorization from execution. It includes known executables, subcommands and flags, argument shapes, and redirect types from matching top-level transcript calls, but omits raw arguments and paths. Delegated and nested calls are metadata-only. Export is unavailable without a UI.
+Version 2 history records retain the exact requested Bash command for all call types, including nested and delegated calls. Each analyzed item retains its original command text (before Git normalization when available), so manual action indexes map to commands. New records have no item or action size caps. Legacy version 1 records keep their recorded metadata, including any truncated flag. Their exact full command can be recovered only from an unambiguous matching top-level Bash transcript entry; otherwise they remain metadata-only. The report distinguishes manual actions from rule matches and authorization from execution.
 
-Give the file to a reviewer of your choice. Ask it to cite repeated approvals, suggest narrow rules, and give examples each rule must reject. Denied and YOLO calls are not evidence for an allow rule. Export does not send the report to a model or modify rules. See the [Bash decision history guide](docs/implemented/bash-decision-history.md).
+**Exports are not redacted and can contain secrets. Review the report before sharing it.** The UI preview warns about secrets and requires confirmation before saving a new JSON file in the working directory, with owner-only permissions on supported platforms. Export is unavailable without a UI. It exposes no agent tool, adds nothing to the model transcript or context, and does not modify rules.
+
+Ask your reviewer to cite repeated approvals, suggest narrow rules, and give examples each rule must reject. Denied and YOLO calls are not evidence for an allow rule. See the [Bash decision history guide](docs/implemented/bash-decision-history.md).
 
 ### Static Bash brace expansion
 

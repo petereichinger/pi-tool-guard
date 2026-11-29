@@ -419,7 +419,7 @@ test("tool-guard bypasses shell and file mutation checks while yolo mode is enab
 		assert.equal(await toolCall(event, runtime.ctx), undefined);
 	}
 	assert.deepEqual(runtime.entries, [["tool-guard:bash-decision", {
-		version: 1, source: { toolCallId: "yolo-call" }, outcome: "bypassed", items: [], actions: [],
+		version: 2, source: { toolCallId: "yolo-call" }, command: "rm -rf /", outcome: "bypassed", items: [], actions: [],
 	}]]);
 });
 

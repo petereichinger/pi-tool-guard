@@ -86,7 +86,7 @@ export function storedBashRule(rule: BashRule): StoredBashRule {
 		: { source: rule.source, ...description };
 }
 
-export function matchingBashRule(command: string, rules: BashRule[], argumentCommand?: BashArgumentCommand, facts?: CliCommandFacts, assignmentFacts?: BashAssignmentFacts): BashRule | undefined {
+export function matchingBashRule(command: string, rules: BashRule[], argumentCommand?: BashArgumentCommand, facts?: CliCommandFacts, assignmentFacts?: BashAssignmentFacts, redirectedCommand?: string): BashRule | undefined {
 	return rules.find((rule) => {
 		if (rule.cliRule) return "bashAssignment" in rule.cliRule
 			? assignmentFacts !== undefined && matchesBashAssignmentRule(rule.cliRule, assignmentFacts)
@@ -97,7 +97,9 @@ export function matchingBashRule(command: string, rules: BashRule[], argumentCom
 				: matchesBashArgumentPattern(rule.argumentPattern, argumentCommand);
 		}
 		rule.regex.lastIndex = 0;
-		return rule.regex.test(command);
+		if (rule.regex.test(command)) return true;
+		rule.regex.lastIndex = 0;
+		return redirectedCommand !== undefined && rule.regex.test(redirectedCommand);
 	});
 }
 

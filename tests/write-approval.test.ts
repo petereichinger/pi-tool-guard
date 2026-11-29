@@ -1,12 +1,19 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import toolGuard from "../extensions/tool-guard.ts";
-import { invalidateConfigCache } from "../extensions/tool-guard/config-store.ts";
+import { buildBashHistoryExport } from "../extensions/tool-guard/bash-history-export.ts";
+import { analyzeBash } from "../extensions/tool-guard/bash-analysis.ts";
+import { confirmShell } from "../extensions/tool-guard/bash-confirm.ts";
+import { invalidateConfigCache, loadConfigs } from "../extensions/tool-guard/config-store.ts";
 import { SESSION_RULES_ENTRY_TYPE } from "../extensions/tool-guard/constants.ts";
+import { exactWriteGlob } from "../extensions/tool-guard/write-path-rules.ts";
+import { escapeRegExp } from "../extensions/tool-guard/regex.ts";
 
 type Entry = { type: "custom"; customType: string; data: any };
 type Selection = { title: string; options: string[]; config: unknown };
@@ -41,9 +48,10 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
 		const entries = structuredClone(initialEntries);
 		const selections: Selection[] = [];
 		let enterPattern: (prefill?: string) => string | undefined = () => assert.fail("Unexpected path pattern prompt");
-		let choose: (options: string[]) => string | undefined = () => {
+		let choose: (options: string[], title: string) => string | undefined = () => {
 			assert.fail("Unexpected permission prompt");
 		};
+		const events = new EventEmitter();
 		const pi = {
 			on(name: string, handler: (event: any, ctx: any) => any) {
 				const handlers = hooks.get(name) ?? [];
@@ -51,7 +59,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
 				hooks.set(name, handlers);
 			},
 			registerCommand() {},
-			events: { on() {} },
+			events,
 			appendEntry(customType: string, data: unknown) {
 				entries.push({ type: "custom", customType, data: structuredClone(data) });
 			},
@@ -61,11 +69,11 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
 			hasUI,
 			mode: "rpc",
 			isProjectTrusted: () => false,
-			sessionManager: { getEntries: () => entries },
+			sessionManager: { getEntries: () => entries, getBranch: () => entries },
 			ui: {
 				async select(title: string, options: string[], config: unknown) {
 					selections.push({ title, options: [...options], config });
-					return choose(options);
+					return choose(options, title);
 				},
 				async input(_title: string, prefill?: string) { return enterPattern(prefill); },
 				notify() {},
@@ -76,18 +84,26 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
 		toolGuard(pi as unknown as ExtensionAPI);
 		for (const handler of hooks.get("session_start") ?? []) await handler({ reason: "startup" }, ctx);
 		assert.ok(hooks.get("tool_call")?.length, "extension registers the tool_call hook");
+		async function callTool(toolName: string, input: { path?: string; command?: string }) {
+			let result;
+			for (const handler of hooks.get("tool_call")!) {
+				result = await handler({ toolName, toolCallId: "write-approval-test", input }, ctx);
+				if (result?.block) return result;
+			}
+			return result;
+		}
 		return {
 			entries,
+			ctx,
 			selections,
 			selectUsing(handler: typeof choose) { choose = handler; },
 			inputUsing(handler: typeof enterPattern) { enterPattern = handler; },
-			async call(path: string, toolName = "write") {
-				let result;
-				for (const handler of hooks.get("tool_call")!) {
-					result = await handler({ toolName, toolCallId: "write-approval-test", input: { path } }, ctx);
-					if (result?.block) return result;
-				}
-				return result;
+			call(path: string, toolName = "write") { return callTool(toolName, { path }); },
+			bash(command: string) { return callTool("bash", { command }); },
+			delegated(command: string) {
+				return new Promise<string | null>((respond) => events.emit("tool-guard:authorize-shell:v1", {
+					ctx, shell: "bash", command, respond,
+				}));
 			},
 		};
 	}
@@ -202,4 +218,202 @@ test("allow once does not persist; non-UI outside writes remain blocked", async 
 	assert.equal((await headless.call(path))?.block, true);
 	assert.equal(headless.selections.length, 0);
 	assert.equal(await headless.call(join(f.cwd, "inside.txt")), undefined);
+});
+
+const posixRedirects = { skip: process.platform === "win32" };
+
+function sessionEntry(data: unknown): Entry {
+	return { type: "custom", customType: SESSION_RULES_ENTRY_TYPE, data: { version: 1, ...data as object } };
+}
+
+test("Bash command and redirect approvals are independent", async (t) => {
+	const f = await fixture(t);
+	const guard = await f.start();
+	assert.equal(await guard.bash("head -n 20 input > report.txt"), undefined);
+	assert.equal(await guard.bash("head -n 20 input >> report.txt"), undefined);
+	assert.equal(await guard.bash("pwd >/dev/null"), undefined);
+	assert.equal(guard.selections.length, 0);
+
+	const path = join(await realpath(f.outside), "report.txt");
+	guard.selectUsing((_options, title) => title.startsWith("Allow bash command?") ? "Allow once" : "Deny");
+	assert.match((await guard.bash("custom-tool > ../outside/report.txt"))?.reason, /redirect blocked by user/);
+	assert.equal(guard.selections.length, 2);
+	assert.match(guard.selections[0].title, /custom-tool/);
+	assert.deepEqual(guard.selections[1].options, approvalOptions);
+	assert.ok(guard.selections[1].title.includes(path));
+	assert.ok(guard.selections[1].title.includes("custom-tool > ../outside/report.txt"));
+
+	guard.selectUsing(() => "Allow for session");
+	assert.equal(await guard.bash("pwd > ../outside/report.txt"), undefined);
+	assert.equal(await guard.call(path, "edit"), undefined);
+	assert.equal(guard.selections.length, 3);
+	const snapshot = guard.entries.filter((entry) => entry.customType === SESSION_RULES_ENTRY_TYPE).at(-1);
+	assert.deepEqual(snapshot?.data.write.allowPaths, [{ kind: "exact", pattern: path }]);
+
+	const resumed = await f.start([snapshot!]);
+	resumed.selectUsing(() => "Deny");
+	assert.equal(await resumed.bash("pwd >> ../outside/report.txt"), undefined);
+	assert.equal((await resumed.bash("custom-tool > ../outside/report.txt"))?.block, true);
+	assert.equal(resumed.selections.length, 1);
+	assert.match(resumed.selections[0].title, /^Allow bash command\?/);
+});
+
+test("Bash applies existing folder, glob, and regex write rules without requiring UI", async (t) => {
+	const f = await fixture(t);
+	const outside = await realpath(f.outside);
+	await mkdir(join(outside, "reports"));
+	const guard = await f.start([sessionEntry({
+		write: {
+			allowDirectories: [join(outside, "reports")],
+			allowPaths: [
+				{ kind: "glob", pattern: `${exactWriteGlob(outside)}/*.md` },
+				{ kind: "regex", pattern: `${escapeRegExp(outside.replaceAll("\\", "/"))}/number-[0-9]+` },
+			],
+		},
+	})], false);
+	for (const file of ["reports/one", "two.md", "number-3"]) {
+		assert.equal(await guard.bash(`pwd > ../outside/${file}`), undefined, file);
+	}
+	assert.match((await guard.bash("pwd > ../outside/other"))?.reason, /no UI.*other/);
+	assert.match((await guard.bash("custom-tool > allowed.txt"))?.reason, /no UI.*potentially harmful/s);
+});
+
+test("existing redirect-specific Bash regex allows do not authorize the file", async (t) => {
+	const f = await fixture(t);
+	const command = "custom-tool > ../outside/report";
+	const guard = await f.start([sessionEntry({ bash: { allow: ["^custom-tool > \\.\\./outside/report$"] } })]);
+	guard.selectUsing(() => "Deny");
+	assert.match((await guard.bash(command))?.reason, /redirect blocked by user/);
+	assert.equal(guard.selections.length, 1);
+	assert.match(guard.selections[0].title, /^Allow Bash redirect/);
+});
+
+test("multiple stage and pipeline redirects prompt once per canonical target", async (t) => {
+	const f = await fixture(t);
+	await symlink(f.outside, join(f.cwd, "alias"), process.platform === "win32" ? "junction" : "dir");
+	const guard = await f.start();
+	guard.selectUsing(() => "Allow once");
+	const command = "head input > alias/same | wc -l >> ../outside/same > ../outside/other";
+	assert.equal(await guard.delegated(command), null);
+	assert.equal(guard.selections.length, 2);
+	const outside = await realpath(f.outside);
+	assert.ok(guard.selections[0].title.includes(join(outside, "same")));
+	assert.ok(guard.selections[0].title.includes("> alias/same"));
+	assert.ok(guard.selections[0].title.includes(">> ../outside/same"));
+	assert.ok(guard.selections[1].title.includes(join(outside, "other")));
+	const report = JSON.parse(buildBashHistoryExport(guard.ctx as unknown as Parameters<typeof buildBashHistoryExport>[0], {}));
+	assert.equal(report.records[0].command, command);
+	assert.equal(report.records[0].outcome, "allowed");
+	assert.deepEqual(report.records[0].items.map(({ command }: { command: string }) => command), [
+		"head input > alias/same", "wc -l >> ../outside/same > ../outside/other",
+	]);
+	assert.deepEqual(report.records[0].actions, [
+		{ type: "allow-once", indexes: [0, 1], path: join(outside, "same") },
+		{ type: "allow-once", indexes: [1], path: join(outside, "other") },
+	]);
+	assert.ok(report.records[0].items.every(({ decision }: { decision: string }) => decision === "allowed-rule"));
+	assert.equal(await guard.delegated("pwd > ../outside/same"), null);
+	assert.equal(guard.selections.length, 3, "file allow-once must not persist");
+});
+
+test("redirects use the incoming Bash directory, physical symlink traversal, and literal names", posixRedirects, async (t) => {
+	const f = await fixture(t);
+	const sub = join(f.cwd, "sub");
+	const nested = join(f.outside, "nested");
+	await Promise.all([mkdir(sub), mkdir(nested)]);
+	await symlink(nested, join(f.cwd, "alias"));
+	const cwd = await realpath(f.cwd);
+	const outside = await realpath(f.outside);
+	const analysis = await analyzeBash("cd sub > @before && pwd > 'after file'", f.cwd, true);
+	assert.deepEqual(analysis.commands.flatMap(({ writeRedirects }) => writeRedirects?.map(({ target }) => target) ?? []),
+		[join(cwd, "@before"), join(cwd, "sub", "after file")]);
+	const guard = await f.start();
+	guard.selectUsing(() => "Deny");
+	assert.equal(await guard.bash("cd sub && pwd > '../@inside'"), undefined);
+	assert.match((await guard.bash("cd sub && pwd | wc -l > ../../outside/conditional"))?.reason, /redirect blocked by user/);
+	assert.ok(guard.selections[0].title.includes(join(outside, "conditional")));
+	assert.match((await guard.bash("pwd > alias/../new"))?.reason, /redirect blocked by user/);
+	assert.ok(guard.selections[1].title.includes(join(outside, "new")));
+	await writeFile(join(outside, "existing"), "");
+	await symlink(join(outside, "existing"), join(cwd, "file-link"));
+	assert.match((await guard.bash("pwd >> file-link"))?.reason, /redirect blocked by user/);
+	assert.ok(guard.selections[2].title.includes(join(outside, "existing")));
+});
+
+test("unsupported Bash redirects never offer write-path rules", posixRedirects, async (t) => {
+	const f = await fixture(t);
+	await symlink(join(f.outside, "missing"), join(f.cwd, "dangling"));
+	await symlink("/dev/null", join(f.cwd, "device"));
+	await mkdir(join(f.cwd, "directory"));
+	execFileSync("mkfifo", [join(f.cwd, "pipe")]);
+	const guard = await f.start();
+	guard.selectUsing(() => "Deny");
+	const unsupported = [
+		"pwd > dangling", "pwd > device", "pwd > directory", "pwd > pipe", "pwd > missing/file", "pwd > /dev/stdout",
+		"pwd > \"$TARGET\"", "pwd &> unsupported", "pwd >| unsupported", "pwd {fd}> new", "pwd > a --unsupported",
+		"cd ..; pwd > unknown", "(pwd) > compound", "pwd | wc -l > after operand",
+	];
+	for (const command of unsupported) assert.equal((await guard.bash(command))?.block, true, command);
+	assert.equal(guard.selections.length, unsupported.length);
+	assert.ok(guard.selections.every(({ title }) => title.startsWith("Allow bash command?")));
+	assert.ok(!guard.entries.some((entry) => entry.customType === SESSION_RULES_ENTRY_TYPE));
+});
+
+test("raw, normalized, pipeline redirect, and Git-target denies precede every prompt", async (t) => {
+	const f = await fixture(t);
+	execFileSync("git", ["init", "-q", f.cwd]);
+	const cwd = await realpath(f.cwd);
+	const cases = [
+		[{ bash: { deny: ["^git -C \\. status >"] } }, "git -C . status > ../outside/report", /denied by/],
+		[{ bash: { deny: ["^git status >"] } }, "git -C . status > ../outside/report", /denied by/],
+		[{ bash: { deny: ["^wc -l >"] } }, "custom-tool | wc -l > ../outside/report", /denied by/],
+		[{ bash: { deny: ["^wc -l > report 2>/dev/null$"] } }, "pwd | wc -l > report 2>/dev/null", /denied by/],
+		[{ bash: { deny: ["^git -C \\. status$"] } }, "pwd | git -C . status > report", /denied by/],
+		[{ bash: { deny: ["^> \\.\\./outside/report$"] } }, "custom-tool | wc -l > ../outside/report", /denied by/],
+		[{ git: { denyTargets: [{ gitDir: join(cwd, ".git"), workTree: cwd }] } }, "git status > ../outside/report", /Git target denied/],
+	] as const;
+	for (const [rule, command, reason] of cases) {
+		const guard = await f.start([sessionEntry(rule)]);
+		assert.match((await guard.bash(command))?.reason, reason, command);
+		assert.equal(guard.selections.length, 0);
+	}
+});
+
+test("queued Bash redirects resolve again before any automatic path approval", posixRedirects, async (t) => {
+	const f = await fixture(t);
+	const inside = join(f.cwd, "inside");
+	const alias = join(f.cwd, "alias");
+	const command = "pwd > alias/report.txt";
+	await mkdir(inside);
+	await symlink(inside, alias);
+	const guard = await f.start([], false);
+	const config = await loadConfigs(guard.ctx);
+	const permission = await confirmShell(guard.ctx, command, [], [], config, undefined, async (run) => {
+		await rm(alias);
+		await symlink(f.outside, alias);
+		return run();
+	}, undefined, undefined, undefined, undefined, undefined, {
+		allows: (cwd, target) => target.startsWith(`${cwd}/`),
+		save: async () => assert.fail("unexpected rule save"),
+	});
+	assert.ok(permission?.block);
+	assert.ok(permission.reason.includes(join(await realpath(f.outside), "report.txt")));
+});
+
+test("Windows Bash checks ordinary drive paths but discards to bare NUL", { skip: process.platform !== "win32" }, async (t) => {
+	const f = await fixture(t);
+	const guard = await f.start();
+	const cwd = (await realpath(f.cwd)).replaceAll("\\", "/");
+	const msysCwd = cwd.replace(/^([a-z]):\//i, (_match, drive: string) => `/${drive.toLowerCase()}/`);
+	for (const command of ["pwd > report.txt", `pwd >> "${cwd}/report.txt"`, `pwd 2> "${msysCwd}/report.txt"`, "pwd > NUL", "pwd 2>>nul"]) {
+		assert.equal(await guard.bash(command), undefined, command);
+	}
+	assert.equal(guard.selections.length, 0);
+	guard.selectUsing(() => "Deny");
+	assert.match((await guard.bash("pwd > ../outside/report.txt"))?.reason, /redirect blocked by user/);
+	assert.match(guard.selections[0].title, /^Allow Bash redirect/);
+	for (const target of ["NUL.txt", "CON", "COM1", "report.txt:stream", "/tmp/report.txt"]) {
+		assert.equal((await guard.bash(`pwd > ${target}`))?.block, true, target);
+		assert.match(guard.selections.at(-1)?.title ?? "", /^Allow bash command\?/);
+	}
 });

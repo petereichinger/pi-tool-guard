@@ -8,7 +8,7 @@ Guidance for coding agents working in this repository.
 
 - `write` and `edit` tool calls are allowed inside the current pi working directory.
 - `write` and `edit` outside the current working directory require confirmation unless a scoped write-path or write-directory rule allows the path.
-- `bash` tool calls are parsed with `tree-sitter-bash` and evaluated per subcommand. User `!` / `!!` shell escapes are not gated.
+- `bash` tool calls are parsed with `tree-sitter-bash` and evaluated per subcommand. Supported Bash output redirects also use the write-path policy. User `!` / `!!` shell escapes are not gated.
 - PowerShell tool calls are not gated by this extension.
 - In strict mode, the first matching allow rule wins in this order: session, trusted directory, trusted repo, global, System. System rules are shipped, read-only Bash rules grouped into `default` and `git-workflow` sets, both enabled by default. A command without a matching allow needs confirmation. A matching deny blocks the call.
 
@@ -59,14 +59,14 @@ The package advertises the extension via:
 When modifying the extension, preserve these policy expectations unless explicitly asked otherwise:
 
 1. Reads/list/searches are not gated by this extension.
-2. Only `write` and `edit` tool calls are path-gated.
+2. Path-gate `write`, `edit`, and supported literal Bash output redirects. Treat Bash command approval and output-path approval independently.
 3. Paths are canonicalized through existing parents so symlinks cannot make outside-CWD writes look inside CWD.
 4. Keep Bash command facts separate from approval decisions. Use the shared matcher for shipped and user-authored declarative rules. With System disabled and no other allow rules, no Bash subcommand is approved automatically in strict mode.
-5. System rules do not allow file-writing redirects. A rule can explicitly allow a recognized discard to `/dev/null`. Do not treat an unresolved redirect as safe.
+5. System rules do not grant file permission. Evaluate supported Bash output redirects separately, after command and Git target denies. Recognize discards to `/dev/null` and Windows `NUL`. Do not turn unsupported redirects into write-path rules.
 6. Persist session rules as custom entries in the current pi session file and directory/repo/global rules in JSON config files. System rules are read-only. Global config can disable sets or individual rules; session set pauses are saved in the current pi session and survive reload and reopening that session. Removing user rules does not restore System rules.
 7. Deny rules override matching allow rules for Bash subcommands. Bash command denies check both original and normalized Git command text, and Git target denies still apply.
 8. Non-UI sessions block operations that require confirmation.
-9. Write confirmations default to `Allow for session`, which saves the exact resolved file path as a session rule. The remaining actions are `Create allow rule`, `Allow once`, and `Deny`, in that order. The path-rule editor uses Tab/Shift+Tab for scope strips and Left/Right on the Glob/Regex row. Glob supports `*`, `**`, and `?`; glob and regex match the full resolved path. Existing folder rules and shell redirect policy are unchanged.
+9. Write confirmations default to `Allow for session`, which saves the exact resolved file path as a session rule. The remaining actions are `Create allow rule`, `Allow once`, and `Deny`, in that order. The path-rule editor uses Tab/Shift+Tab for scope strips and Left/Right on the Glob/Regex row. Glob supports `*`, `**`, and `?`; glob and regex match the full resolved path. Folder rules retain their existing semantics. Use the same dialog for supported Bash redirects and include the redirect and its command.
 
 
 ## User commands provided by the extension

@@ -2,7 +2,7 @@
 
 `/guard export` reads Bash authorization decisions from the current Pi branch. Older sessions without decision records have no history to export. The report never infers execution or success.
 
-The guard appends a versioned record with the outcome of the whole request and the decisions of its source-ordered items. A matched pipeline stage does not mean the whole pipeline was authorized. Saving or updating a rule is a separate action from the final match after reevaluation. System matches include their IDs; user rules include their scope and kind, not their patterns. Delegated calls have locally generated request IDs. YOLO bypass does not analyze items.
+The guard appends a versioned record with the outcome of the whole request and the decisions of its source-ordered items. A matched pipeline stage does not mean the whole pipeline was authorized. Saving or updating a rule is a separate action from the final match after reevaluation. System matches include their IDs; user rules include their scope and kind, not their patterns. Delegated calls have locally generated request IDs. Manual Bash redirect actions include the resolved `path` and the indexes of the associated commands. A file approval does not change the command decision. YOLO bypass does not analyze items.
 
 ## Command retention and compatibility
 

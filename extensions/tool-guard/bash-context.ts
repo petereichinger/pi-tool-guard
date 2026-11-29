@@ -90,7 +90,18 @@ function collectSimplePipelineStages(node: any, stages: any[]): boolean {
 	return false;
 }
 
-export async function bashCommandContexts(root: any, cwd?: string): Promise<Map<number, BashCommandContext | undefined>> {
+export type BashRedirectOwner = { context: BashCommandContext; lastStage: number };
+
+function listTail(node: any): any {
+	while (node?.type === "list") node = node.namedChildren.filter((child: any) => child.type !== "comment").at(-1);
+	return node;
+}
+
+export async function bashCommandContexts(
+	root: any,
+	cwd?: string,
+	redirectOwners?: Map<number, BashRedirectOwner>,
+): Promise<Map<number, BashCommandContext | undefined>> {
 	const contexts = new Map<number, BashCommandContext | undefined>();
 	const markUnknown = (node: any) => {
 		if (node.type === "command" || node.type === "declaration_command") contexts.set(node.startIndex, undefined);
@@ -128,19 +139,38 @@ export async function bashCommandContexts(root: any, cwd?: string): Promise<Map<
 			if (current && collectSimplePipelineStages(node, stages)) {
 				// Each stage starts with the incoming context. Do not infer context after the pipeline (for example, with lastpipe).
 				for (const stage of stages) contexts.set(stage.startIndex, { ...current, pipelineStage: true });
+				if (node.type === "redirected_statement" && stages.length) {
+					redirectOwners?.set(node.endIndex, { context: current, lastStage: stages.at(-1).startIndex });
+				}
 			} else markUnknown(node);
 			return {};
 		}
 		if (node.type === "redirected_statement") {
-			const command = node.namedChildren?.[0];
-			const redirects = (node.namedChildren ?? []).filter((child: any) => child.type === "file_redirect");
+			const body = node.childForFieldName("body");
+			const redirects = node.namedChildren.filter((child: any) => child.type === "file_redirect");
 			const staticRedirects = redirects.every((redirect: any) => {
 				const destination = redirect.childForFieldName("destination");
-				return destination && staticShellWord(destination.text, current?.env) !== undefined;
+				return destination && redirect.childrenForFieldName("destination").length === 1 &&
+					staticShellWord(destination.text, current?.env) !== undefined;
 			});
-			if (command?.type === "command" && staticRedirects && (node.namedChildren ?? []).every((child: any) => sameShellNode(child, command) || child.type === "file_redirect")) {
-				const outcomes = await visit(command, current);
-				return { success: outcomes.success, failure: merge(current, outcomes.failure) };
+			if (body && staticRedirects && node.namedChildren.every((child: any) => sameShellNode(child, body) || child.type === "file_redirect")) {
+				if (body.type === "command" || body.type === "test_command") {
+					const outcomes = await visit(body, current);
+					return { success: outcomes.success, failure: merge(current, outcomes.failure) };
+				}
+				if (redirectOwners && body.type === "list") {
+					// Tree-sitter attaches a trailing redirect to the list, but Bash opens it
+					// for the final command or pipeline, if that part of the list executes.
+					const tail = listTail(body);
+					const stages: any[] = [];
+					if (tail && ["command", "test_command", "pipeline"].includes(tail.type) && collectSimplePipelineStages(tail, stages)) {
+						const outcomes = await visit(body, current);
+						const lastStage = stages.at(-1)?.startIndex;
+						const context = contexts.get(lastStage);
+						if (context) redirectOwners.set(node.endIndex, { context, lastStage });
+						return { success: outcomes.success, failure: merge(context, outcomes.failure) };
+					}
+				}
 			}
 		}
 		if (node.type === "variable_assignment" || node.type === "variable_assignments") {

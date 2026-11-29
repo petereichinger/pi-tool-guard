@@ -10,12 +10,12 @@ import { canonicalizeForPolicy, isInside, realpathOrResolve, stripAtPrefix } fro
 import { createPermissionRequestRunner } from "./permission-queue.ts";
 import { persistedSessionRules, loadPausedSystemSets, loadSessionRules } from "./session-rules.ts";
 import { confirmFileMutation } from "./ui.ts";
-import type { BashRule, BashRuleScope, GitTarget, StoredWritePathRule, WritePathRule } from "./types.ts";
+import type { BashRule, BashRuleScope, GitTarget, LoadedConfigState, StoredWritePathRule, WritePathRule } from "./types.ts";
 import { compileWritePathRule, matchesWritePathRule } from "./write-path-rules.ts";
 import { registerYoloMode } from "./yolo-mode.ts";
 
 const POLICY_PROMPT =
-	"\n\nPermission policy active: read/list/search tools are allowed; write/edit targets inside the current working directory are allowed; write/edit targets outside the current working directory require user confirmation unless a scoped write allow rule matches their resolved path; agent Bash tool calls are guarded. Bash calls are parsed with tree-sitter-bash and classified command-by-command. Command allow/deny rules apply to each parsed Bash sub-command. Git repositories and worktrees do not need separate approval. Explicit Git target denies still block matching resolved targets. Ordinary command rules and prompts apply to the normalized Git command when the target resolves, or to the original command when it does not. Deny rules match both raw and normalized commands and override all approvals. Shipped Bash rule sets cover read-only operations and, when enabled, routine Git writes in the current trusted repo. Matching deny regexes override allows and block the shell tool call.";
+	"\n\nPermission policy active: read/list/search tools are allowed; write/edit targets inside the current working directory are allowed; write/edit targets outside the current working directory require user confirmation unless a scoped write allow rule matches their resolved path; resolvable Bash file redirects use the same write-path policy independently from command approval. Agent Bash tool calls are guarded. Bash calls are parsed with tree-sitter-bash and classified command-by-command. Command allow/deny rules apply to each parsed Bash sub-command. Git repositories and worktrees do not need separate approval. Explicit Git target denies still block matching resolved targets. Ordinary command rules and prompts apply to the normalized Git command when the target resolves, or to the original command when it does not. Deny rules match both raw and normalized commands and override all approvals. Shipped Bash rule sets cover read-only operations and, when enabled, routine Git writes in the current trusted repo. Matching deny regexes override allows and block the shell tool call.";
 const STRICT_PROMPT =
 	" Potentially harmful or unclassified commands require approval unless they match an active allow rule.";
 const YOLO_PROMPT =
@@ -56,6 +56,12 @@ export default function toolGuard(pi: ExtensionAPI) {
 			throw error;
 		}
 	};
+
+	const allowsWritePath = (cwd: string, target: string, config: LoadedConfigState) =>
+		isInside(cwd, target) || writeAllowDirectories.some((directory) => isInside(directory, target)) ||
+		writeAllowPaths.some((rule) => matchesWritePathRule(rule, target)) ||
+		config.writeAllowDirectories.some((rule) => isInside(rule.path, target)) ||
+		(config.writeAllowPaths?.some((rule) => matchesWritePathRule(rule, target)) ?? false);
 
 	registerGuardCommands(pi, {
 		bashAllowRules,
@@ -120,6 +126,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 				gitDenyTargets,
 				history,
 				pausedSystemSets,
+				{ allows: allowsWritePath, save: (scope, entry) => addWriteAllowPath(ctx, scope, entry) },
 			);
 		} finally {
 			if (history) {
@@ -160,23 +167,16 @@ export default function toolGuard(pi: ExtensionAPI) {
 		const inputPath = (event.input as any).path;
 		if (typeof inputPath !== "string") return undefined;
 
-		const cwdReal = await realpathOrResolve(ctx.cwd);
 		const absolutePath = resolve(ctx.cwd, stripAtPrefix(inputPath));
-		const targetReal = await canonicalizeForPolicy(absolutePath);
-
+		const resolvePaths = () => Promise.all([realpathOrResolve(ctx.cwd), canonicalizeForPolicy(absolutePath)]);
+		const [cwdReal, targetReal] = await resolvePaths();
 		if (isInside(cwdReal, targetReal)) return undefined;
 
 		return runPermissionRequest(async () => {
 			if (isYoloEnabled()) return undefined;
-			// Recheck after earlier permission requests have completed. Their newly
-			// saved session or persistent rules may already permit this write.
-			if (writeAllowDirectories.some((directory) => isInside(directory, targetReal)) ||
-				writeAllowPaths.some((rule) => matchesWritePathRule(rule, targetReal))) return undefined;
-
 			const config = await reloadConfigs(ctx);
-			if (isYoloEnabled()) return undefined;
-			if (config.writeAllowDirectories.some((rule) => isInside(rule.path, targetReal)) ||
-				config.writeAllowPaths?.some((rule) => matchesWritePathRule(rule, targetReal))) return undefined;
+			const [cwdReal, targetReal] = await resolvePaths();
+			if (isYoloEnabled() || allowsWritePath(cwdReal, targetReal, config)) return undefined;
 
 			return confirmFileMutation(ctx, targetReal, config, (scope, entry) => addWriteAllowPath(ctx, scope, entry));
 		});

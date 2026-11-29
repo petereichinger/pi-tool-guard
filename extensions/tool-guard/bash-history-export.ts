@@ -64,7 +64,9 @@ function record(value: unknown): BashDecisionRecord | undefined {
 		if (!object(action) || !oneOf(BASH_MANUAL_ACTIONS, action.type) || !Array.isArray(action.indexes) ||
 			!action.indexes.every(index) ||
 			(action.scope !== undefined && !oneOf(SCOPES, action.scope))) return;
-		actions.push({ type: action.type, indexes: [...action.indexes], ...(action.scope === undefined ? {} : { scope: action.scope }) });
+		const path = value.version === 2 && typeof action.path === "string" ? action.path : undefined;
+		actions.push({ type: action.type, indexes: [...action.indexes], ...(action.scope === undefined ? {} : { scope: action.scope }),
+			...(path === undefined ? {} : { path }) });
 	}
 	return { version: value.version, source: safeSource, outcome: value.outcome, items, actions,
 		...(typeof command === "string" ? { command } : {}),

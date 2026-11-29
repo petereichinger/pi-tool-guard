@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import test from "node:test";
 
+import { isBashDiscardDestination, isWindowsBashFilePath } from "../extensions/tool-guard/bash-write-redirect.ts";
 import { normalizeShellPathForHost, physicalShellPath, shellDirectory } from "../extensions/tool-guard/shell-path.ts";
 
 test("maps MSYS drive paths only on Windows", () => {
@@ -23,6 +24,26 @@ test("leaves native, relative, UNC, and non-drive POSIX paths unchanged", () => 
 	for (const path of ["C:/repo", "C:\\repo", "repo/path", "../repo", "/home/repo", "/cc/repo", "//server/share", "\\\\server\\share", ""]) {
 		assert.equal(normalizeShellPathForHost(path, "win32"), path, path);
 	}
+});
+
+test("Windows redirect validation accepts ordinary paths and rejects device paths", () => {
+	for (const path of ["report.txt", "../folder/report.txt", "C:/folder/report.txt", "C:\\folder\\report.txt", "//server/share/report.txt"]) {
+		assert.equal(isWindowsBashFilePath(path), true, path);
+	}
+	for (const path of ["NUL.txt", "dir/AUX", "LPT¹.log", "COM1 .txt", "file:stream", "dir/trailing. ",
+		"C:relative.txt", "/tmp/file", "//./C$/file", "//?/C:/file", "//server/pipe/name", "//server/IPC$/name"]) {
+		assert.equal(isWindowsBashFilePath(path), false, path);
+	}
+});
+
+test("bare NUL is a discard only on Windows", () => {
+	for (const word of ["NUL", "nul", "'Nul'"]) {
+		assert.equal(isBashDiscardDestination(word, "win32"), true, word);
+		assert.equal(isBashDiscardDestination(word, "linux"), false, word);
+	}
+	for (const word of ["NUL.txt", "dir/NUL", "$NUL", "CON"]) assert.equal(isBashDiscardDestination(word, "win32"), false, word);
+	assert.equal(isBashDiscardDestination("/dev/null", "win32"), true);
+	assert.equal(isBashDiscardDestination("/dev/null", "linux"), true);
 });
 
 test("defaults path normalization to the current host platform", () => {

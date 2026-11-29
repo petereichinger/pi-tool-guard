@@ -18,6 +18,7 @@ function freshNode(node: any): any {
 		get children() { return node.children.map(freshNode); },
 		get namedChildren() { return node.namedChildren.map(freshNode); },
 		childForFieldName: (field: string) => freshNode(node.childForFieldName(field)),
+		childrenForFieldName: (field: string) => node.childrenForFieldName(field).map(freshNode),
 		descendantsOfType: (type: string) => node.descendantsOfType(type).map(freshNode),
 	};
 }

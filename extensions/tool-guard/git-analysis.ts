@@ -6,6 +6,7 @@ import { physicalShellPath as physicalPath, shellDirectory as directory } from "
 
 export type GitInvocationAnalysis = {
 	command: string;
+	commandWithRedirects?: string;
 	target?: { gitDir: string; workTree?: string };
 	error?: string;
 };
@@ -234,7 +235,9 @@ export async function resolveCurrentGitTarget(cwd: string): Promise<{ gitDir: st
 
 export type GitAnalysisDetails = { externalHelpersPossible?: true; otherExternalHelpersPossible?: true };
 
-export async function analyzeGitInvocation(node: any, cwd?: string, inheritedEnvironment = process.env, details?: GitAnalysisDetails): Promise<GitInvocationAnalysis> {
+export async function analyzeGitInvocation(
+	node: any, cwd?: string, inheritedEnvironment = process.env, details?: GitAnalysisDetails, separateRedirects?: ReadonlySet<number>,
+): Promise<GitInvocationAnalysis> {
 	const segment = node.parent?.type === "redirected_statement" ? node.parent : node;
 	const original = segment.text.trim();
 	const fail = (error: string): GitInvocationAnalysis => ({ command: original, error });
@@ -331,13 +334,16 @@ export async function analyzeGitInvocation(node: any, cwd?: string, inheritedEnv
 			}
 		}
 
-		const commandParts = children.filter((child) => !removed.has(child)).map((child) => sameShellNode(child, name) ? "git" : child.text);
+		const commandNodes = children.filter((child) => !removed.has(child));
 		if (!sameShellNode(segment, node)) {
-			for (const child of segment.namedChildren ?? []) {
-				if (!sameShellNode(child, node)) commandParts.push(child.text);
-			}
+			commandNodes.push(...segment.namedChildren.filter((child: any) => !sameShellNode(child, node)));
 		}
-		return { command: commandParts.join(" "), target: workTree === undefined ? { gitDir } : { gitDir, workTree } };
+		const format = (nodes: any[]) => nodes.map((child) => sameShellNode(child, name) ? "git" : child.text).join(" ");
+		return {
+			command: format(commandNodes.filter((child) => child.type !== "file_redirect" || !separateRedirects?.has(child.startIndex))),
+			...(separateRedirects ? { commandWithRedirects: format(commandNodes) } : {}),
+			target: workTree === undefined ? { gitDir } : { gitDir, workTree },
+		};
 	} catch (error: any) {
 		return fail(error?.message ?? "Git target cannot be resolved safely");
 	}

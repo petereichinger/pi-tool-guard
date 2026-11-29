@@ -2,28 +2,30 @@ import { resolve } from "node:path";
 import { standaloneAssignments } from "./bash-assignment.ts";
 import { expandLiteralBraceArgument, MAX_BRACE_WORDS } from "./bash-brace-expansion.ts";
 import { analyzeGitInvocation, type GitAnalysisDetails } from "./git-analysis.ts";
-import { bashCommandContexts, type BashCommandContext } from "./bash-context.ts";
+import { bashCommandContexts, type BashCommandContext, type BashRedirectOwner } from "./bash-context.ts";
 import type { CliCommandFacts } from "./bash-cli-rule.ts";
 import { isSimplePathGlob, staticShellWord } from "./shell-word.ts";
 import { isInside } from "./path-policy.ts";
 import { physicalShellPath, shellDirectory } from "./shell-path.ts";
 import { getBashParser } from "./tree-sitter.ts";
+import { bashWriteRedirect, isBashDiscardDestination, type BashWriteRedirect } from "./bash-write-redirect.ts";
 import type { BashAnalysisEvaluation, BashCommandRisk, BashAnalysis } from "./types.ts";
 
-function isDevNullDiscardRedirect(node: any): boolean {
+function isDiscardRedirect(node: any): boolean {
 	const operator = (node.children ?? []).find((child: any) => [">", ">>", "&>", "&>>"].includes(child.type))?.type;
 	return (
 		[">", ">>", "&>", "&>>"].includes(operator) &&
-		node.childForFieldName?.("destination")?.text === "/dev/null"
+		node.childrenForFieldName("destination").length === 1 &&
+		isBashDiscardDestination(node.childForFieldName("destination")?.text ?? "")
 	);
 }
 
-function hasWritingRedirectNode(node: any): boolean {
+function hasWritingRedirectNode(node: any, separateRedirects?: ReadonlySet<number>): boolean {
 	if (node.type === "file_redirect") {
-		if (isDevNullDiscardRedirect(node)) return false;
+		if (separateRedirects?.has(node.startIndex) || isDiscardRedirect(node)) return false;
 		return (node.children ?? []).some((child: any) => [">", ">>", ">|", "&>", "&>>", "<>", ">&"].includes(child.type));
 	}
-	return (node.children ?? []).some((child: any) => hasWritingRedirectNode(child));
+	return (node.children ?? []).some((child: any) => hasWritingRedirectNode(child, separateRedirects));
 }
 
 function getCommandName(node: any): string | null {
@@ -33,6 +35,19 @@ function getCommandName(node: any): string | null {
 
 function getCommandSegmentNode(node: any): any {
 	return node.parent?.type === "redirected_statement" ? node.parent : node;
+}
+
+function directFileRedirects(node: any, segment = node): any[] {
+	const owners = node === segment ? [node] : [node, segment];
+	return owners.flatMap((owner) => owner.namedChildren.filter((child: any) => child.type === "file_redirect"));
+}
+
+function withoutRedirects(owner: any, redirects: any[]): string {
+	let text = owner.text;
+	for (const { startIndex, endIndex } of redirects.toSorted((a, b) => b.startIndex - a.startIndex)) {
+		text = `${text.slice(0, startIndex - owner.startIndex)} ${text.slice(endIndex - owner.startIndex)}`;
+	}
+	return text.trim();
 }
 
 function bracketArguments(node: any, env: NodeJS.ProcessEnv): (string | undefined)[] | undefined {
@@ -95,16 +110,23 @@ function cliArguments(node: any, executable: string, env: BashCommandContext["en
 	};
 }
 
-function cliCommandFacts(node: any, context?: BashCommandContext): CliCommandFacts | undefined {
-	if (!context || (node.type !== "command" && node.type !== "test_command") || node.hasError) return undefined;
+function simpleCommandContext(node: any, context: BashCommandContext | undefined, separatedLists: ReadonlySet<number>): context is BashCommandContext {
+	if (!context || (node.type !== "command" && node.type !== "test_command") || node.hasError) return false;
 	const segment = getCommandSegmentNode(node);
 	for (let parent = segment.parent; parent; parent = parent.parent) {
-		if (parent.type === "program" || parent.type === "list") continue;
+		if (parent.type === "program" || parent.type === "list" ||
+			(parent.type === "redirected_statement" && separatedLists.has(parent.endIndex))) continue;
 		// Redirects attached to a whole pipeline remain separate checks in collectUnrepresentedRisks.
 		if (context.pipelineStage && (parent.type === "pipeline" ||
 			(parent.type === "redirected_statement" && parent.childForFieldName("body")?.type === "pipeline"))) continue;
-		return undefined;
+		return false;
 	}
+	return true;
+}
+
+function cliCommandFacts(node: any, context: BashCommandContext | undefined, separateRedirects: ReadonlySet<number>, separatedLists: ReadonlySet<number>): CliCommandFacts | undefined {
+	if (!simpleCommandContext(node, context, separatedLists)) return undefined;
+	const segment = getCommandSegmentNode(node);
 	if ((node.namedChildren ?? []).some((child: any) => child.type === "variable_assignment")) return undefined;
 	const bracket = node.type === "test_command";
 	const executable = bracket ? "[" : getCommandName(node);
@@ -116,16 +138,18 @@ function cliCommandFacts(node: any, context?: BashCommandContext): CliCommandFac
 	if (!args) return undefined;
 	let redirects: CliCommandFacts["redirects"] = "none";
 	for (const redirect of segment.descendantsOfType("file_redirect")) {
+		if (separateRedirects.has(redirect.startIndex)) continue;
 		const destination = redirect.childForFieldName("destination");
 		const operator = (redirect.children ?? []).find((child: any) =>
 			["<", ">", ">>", ">|", "&>", "&>>", "<>", ">&", "<&"].includes(child.type))?.type;
-		if (!destination || staticShellWord(destination.text, context.env) === undefined || !operator || [">&", "<&"].includes(operator)) {
+		if (!destination || redirect.childrenForFieldName("destination").length !== 1 ||
+			staticShellWord(destination.text, context.env) === undefined || !operator || [">&", "<&"].includes(operator)) {
 			redirects = "unknown";
 			break;
 		}
 		if (operator === "<") {
 			if (redirects === "none") redirects = "read";
-		} else if (isDevNullDiscardRedirect(redirect)) {
+		} else if (isDiscardRedirect(redirect)) {
 			if (redirects !== "write") redirects = "discard";
 		} else redirects = "write";
 	}
@@ -198,15 +222,17 @@ function collectUnrepresentedRisks(
 	risks: PositionedRisk[],
 	representedRedirects: Set<string>,
 	contexts: Map<number, BashCommandContext | undefined>,
+	separateRedirects: ReadonlySet<number>,
 ): void {
 	if (["command", "test_command", "declaration_command", "unset_command", "comment"].includes(node.type)) return;
 	if (node.type === "file_redirect") {
+		if (separateRedirects.has(node.startIndex)) return;
 		if (node.parent?.type === "redirected_statement" && representedRedirects.has(redirectStatementKey(node.parent))) return;
 		const destination = node.childForFieldName("destination");
-		if ((node.children.some((child: any) => child.type === "<") || isDevNullDiscardRedirect(node)) &&
-			destination && staticShellWord(destination.text) !== undefined) return;
+		if ((node.children.some((child: any) => child.type === "<") || isDiscardRedirect(node)) &&
+			destination && node.childrenForFieldName("destination").length === 1 && staticShellWord(destination.text) !== undefined) return;
 	} else if (SHELL_STRUCTURE_NODES.has(node.type)) {
-		for (const child of node.namedChildren ?? []) collectUnrepresentedRisks(child, risks, representedRedirects, contexts);
+		for (const child of node.namedChildren ?? []) collectUnrepresentedRisks(child, risks, representedRedirects, contexts, separateRedirects);
 		return;
 	}
 	const risk: BashCommandRisk = { command: node.text.trim(), name: node.type,
@@ -327,24 +353,67 @@ function sshCommandParts(node: any): { transport: string; remote: string } | und
 	return { transport: node.text.slice(0, transportEnd).trim(), remote };
 }
 
-async function risksForParsedCommand(command: string, parser: any, depth = 0, cwd?: string): Promise<BashCommandRisk[]> {
+async function risksForParsedCommand(command: string, parser: any, depth = 0, cwd?: string, separateWrites = false): Promise<BashCommandRisk[]> {
 	const tree = parser.parse(command);
 	const nodes: any[] = [];
 	collectCommandNodes(tree.rootNode, nodes);
 	const risks: PositionedRisk[] = [];
 	const representedRedirects = new Set<string>();
-	const contexts = await bashCommandContexts(tree.rootNode, cwd);
+	const redirectOwners = new Map<number, BashRedirectOwner>();
+	const contexts = await bashCommandContexts(tree.rootNode, cwd, separateWrites ? redirectOwners : undefined);
+	const separateRedirects = new Set<number>();
+	const separatedLists = new Set<number>();
+	const trailingWrites = new Map<number, { endIndex: number; redirects: string[]; writes: BashWriteRedirect[] }>();
+	const readWriteRedirects = async (owner: any, redirects: any[], context: BashCommandContext) => {
+		const writes: BashWriteRedirect[] = [];
+		const removed: any[] = [];
+		for (const redirect of redirects) {
+			if (isDiscardRedirect(redirect)) continue;
+			const write = await bashWriteRedirect(redirect, context.cwd, owner);
+			if (!write) continue;
+			writes.push(write);
+			removed.push(redirect);
+		}
+		return { writes, removed };
+	};
+	for (const owner of tree.rootNode.descendantsOfType("redirected_statement")) {
+		const ending = redirectOwners.get(owner.endIndex);
+		if (!ending) continue;
+		const redirects = directFileRedirects(owner);
+		const { writes, removed } = await readWriteRedirects(owner, redirects, ending.context);
+		if (!writes.length) continue;
+		if (owner.childForFieldName("body")?.type === "list") {
+			if (removed.length !== redirects.filter((redirect) => !isDiscardRedirect(redirect)).length) continue;
+			separatedLists.add(owner.endIndex);
+		}
+		for (const redirect of removed) separateRedirects.add(redirect.startIndex);
+		const previous = trailingWrites.get(ending.lastStage);
+		trailingWrites.set(ending.lastStage, {
+			endIndex: Math.max(previous?.endIndex ?? 0, owner.endIndex),
+			redirects: [...redirects.map((redirect) => redirect.text), ...(previous?.redirects ?? [])],
+			writes: [...writes, ...(previous?.writes ?? [])],
+		});
+	}
 	for (const node of nodes) {
 		const segmentNode = getCommandSegmentNode(node);
 		const context = contexts.get(node.startIndex);
+		const sshParts = depth < 4 ? sshCommandParts(node) : undefined;
+		const { writes, removed } = separateWrites && !sshParts && simpleCommandContext(node, context, separatedLists)
+			? await readWriteRedirects(segmentNode, directFileRedirects(node, segmentNode), context)
+			: { writes: [], removed: [] };
 		let risk = riskForCommand(node, context?.env ?? {});
-		let facts = cliCommandFacts(node, context);
+		const rawCommand = risk.command;
+		if (removed.length) {
+			for (const redirect of removed) separateRedirects.add(redirect.startIndex);
+			risk = { ...risk, command: withoutRedirects(segmentNode, removed), originalCommand: rawCommand, redirectedCommand: rawCommand };
+		}
+		let facts = cliCommandFacts(node, context, separateRedirects, separatedLists);
 		if (facts?.withoutBraceExpansion && risk.reason === "command arguments use unresolved shell expansion") {
 			risk.reason = "requires a Bash allow rule";
 		}
 		if (risk.name === "git") {
 			const details: GitAnalysisDetails = {};
-			const git = await analyzeGitInvocation(node, context?.cwd, context?.env, details);
+			const git = await analyzeGitInvocation(node, context?.cwd, context?.env, details, removed.length ? separateRedirects : undefined);
 			if (facts && git.target) {
 				const normalized = parser.parse(git.command);
 				try {
@@ -362,12 +431,27 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 					normalized.delete?.();
 				}
 			}
-			risk = { ...risk, command: git.command, originalCommand: risk.command, git: { target: git.target, error: git.error } };
+			risk = { ...risk, command: git.target || !removed.length ? git.command : risk.command, originalCommand: rawCommand,
+				git: { target: git.target, error: git.error },
+				...(git.commandWithRedirects ? { redirectedCommand: git.commandWithRedirects } : {}) };
 		} else if (facts?.executable === "cd" && !facts.absolutePathGlobIndexes && context) {
 			const destination = await cwdDestination(facts, context);
 			if (destination) facts = { ...facts, cwdDestination: destination };
 		}
-		const sshParts = depth < 4 ? sshCommandParts(node) : undefined;
+		const trailing = trailingWrites.get(node.startIndex);
+		if (trailing) {
+			risk.originalCommand = command.slice(segmentNode.startIndex, trailing.endIndex).trim();
+			risk.denyCommands = [rawCommand, ...trailing.redirects];
+			if (risk.git?.target) {
+				risk.denyCommands.push(`${risk.redirectedCommand ?? risk.command} ${trailing.redirects.join(" ")}`);
+			}
+		}
+		if (writes.length || trailing) {
+			risk.writeRedirects = [...writes, ...(trailing?.writes ?? [])];
+			if (risk.reason === "writes via shell redirection" && !hasWritingRedirectNode(segmentNode, separateRedirects)) {
+				risk.reason = "requires a Bash allow rule";
+			}
+		}
 		if (sshParts) risk = { ...risk, command: sshParts.transport };
 		else {
 			if (segmentNode.type === "redirected_statement") representedRedirects.add(redirectStatementKey(segmentNode));
@@ -383,13 +467,13 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 		}
 		risks.push({ start: node.startIndex, end: segmentNode.endIndex, rows });
 	}
-	if (!tree.rootNode.hasError) collectUnrepresentedRisks(tree.rootNode, risks, representedRedirects, contexts);
+	if (!tree.rootNode.hasError) collectUnrepresentedRisks(tree.rootNode, risks, representedRedirects, contexts, separateRedirects);
 	const ordered = sourceOrderedRisks(tree.rootNode, risks);
 	if (tree.rootNode.hasError) ordered.push({ command, name: "unknown", reason: "bash syntax contains parser errors" });
 	return ordered;
 }
 
-export async function analyzeBash(command: string, cwd: string = process.cwd()): Promise<BashAnalysis> {
+export async function analyzeBash(command: string, cwd: string = process.cwd(), separateWrites = false): Promise<BashAnalysis> {
 	const { parser, error: loadError } = await getBashParser();
 	if (!parser) {
 		return {
@@ -400,7 +484,7 @@ export async function analyzeBash(command: string, cwd: string = process.cwd()):
 	}
 
 	try {
-		return { parserAvailable: true, commands: await risksForParsedCommand(command, parser, 0, cwd) };
+		return { parserAvailable: true, commands: await risksForParsedCommand(command, parser, 0, cwd, separateWrites) };
 	} catch (error: any) {
 		return {
 			parserAvailable: false,

@@ -3,6 +3,7 @@ import { analyzeBash, formatPendingBashCommands } from "./bash-analysis.ts";
 import { compileBashArgumentPattern, expandBashArgumentSets, matchesBashArgumentPattern, parseBashArgumentCommand, type BashArgumentCommand } from "./bash-argument-rules.ts";
 import { suggestSimilarBashRule } from "./bash-rule-similarity.ts";
 import { evaluateBashAnalysis } from "./bash-evaluation.ts";
+import { confirmBashWrites, type BashWritePolicy } from "./bash-write-confirm.ts";
 import type { BashDecisionCapture, BashDecisionOutcome } from "./bash-decision-history.ts";
 import { addExactRule, compileStoredBashRule, exactRuleSource, formatDisplayedBashCommand, matchingBashRule, ruleLabel } from "./rule-utils.ts";
 import type { PermissionRequestRunner } from "./permission-queue.ts";
@@ -25,6 +26,7 @@ export async function confirmShell(
 	sessionGitDenyTargets: readonly GitTarget[] = [],
 	history?: BashDecisionCapture,
 	pausedSystemSets?: ReadonlySet<string>,
+	writePolicy?: BashWritePolicy,
 ) {
 	const allow = (outcome: "allowed" | "bypassed") => {
 		history?.finish(outcome);
@@ -34,16 +36,11 @@ export async function confirmShell(
 		history?.finish(outcome);
 		return { block: true, reason } as const;
 	};
-	let activeConfig = config;
-	let analysis = await analyzeBash(command, ctx.cwd);
-	if (isBypassed()) return allow("bypassed");
-
 	return runPermissionRequest(async () => {
 		if (isBypassed()) return allow("bypassed");
-		// This request may have waited behind another agent's prompt. Reload
-		// persistent rules before evaluating it so newly saved rules take effect.
-		if (reloadConfig) activeConfig = await reloadConfig();
-		if (analysis.commands.some((item) => item.git)) analysis = await analyzeBash(command, ctx.cwd);
+		let activeConfig = reloadConfig ? await reloadConfig() : config;
+		if (isBypassed()) return allow("bypassed");
+		const analysis = await analyzeBash(command, ctx.cwd, writePolicy !== undefined);
 
 		const allowedOnceIndexes = new Set<number>();
 		const argumentCommands = new Map<string, BashArgumentCommand | undefined>();
@@ -84,6 +81,12 @@ export async function confirmShell(
 				return block("denied-git-target", `Git target denied: ${target.gitDir}; command: ${item.originalCommand ?? item.command}`);
 			}
 			if (evaluation.pendingDangerous.length === 0) {
+				if (writePolicy) {
+					const failure = await confirmBashWrites(ctx, evaluation.commands, activeConfig, writePolicy,
+						reloadConfig ?? (() => loadConfigs(ctx)), isBypassed, history);
+					if (isBypassed()) return allow("bypassed");
+					if (failure) return block(failure.outcome, failure.reason);
+				}
 				if (ctx.hasUI) {
 					const approvals = evaluation.commands.flatMap(({ command, ruleDecision }) => {
 						const rule = ruleDecision?.rule;
@@ -129,8 +132,10 @@ export async function confirmShell(
 				return block("denied-user", "Blocked by user");
 			}
 			if (decision.type === "allow-once") {
-				history?.act("allow-once", evaluation.pendingDangerous.map(({ index }) => index));
-				return allow("allowed");
+				const indexes = evaluation.pendingDangerous.map(({ index }) => index);
+				for (const index of indexes) allowedOnceIndexes.add(index);
+				history?.act("allow-once", indexes);
+				continue;
 			}
 			if (decision.type === "allow-session") {
 				for (const pending of evaluation.pendingDangerous) {

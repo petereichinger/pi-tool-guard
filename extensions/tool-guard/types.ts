@@ -119,6 +119,9 @@ export type LoadedSessionRuleState = {
 
 export type BashCommandRisk = {
 	command: string;
+	redirectedCommand?: string;
+	denyCommands?: string[];
+	writeRedirects?: import("./bash-write-redirect.ts").BashWriteRedirect[];
 	cliFacts?: CliCommandFacts;
 	assignmentFacts?: BashAssignmentFacts;
 	originalCommand?: string;

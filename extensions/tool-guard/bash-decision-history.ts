@@ -27,6 +27,7 @@ type ManualAction = {
 	type: typeof BASH_MANUAL_ACTIONS[number];
 	indexes: number[];
 	scope?: BashRuleScope;
+	path?: string;
 };
 
 export type BashDecisionRecord = {
@@ -49,10 +50,10 @@ export function captureBashDecision(source: BashDecisionSource, command: string)
 	return {
 		record,
 		evaluate({ commands }: BashAnalysisEvaluation) {
-			record.items = commands.map(({ index, ruleDecision, command, originalCommand }) => ({
+			record.items = commands.map(({ index, ruleDecision, allowedOnce, command, originalCommand }) => ({
 				index,
 				command: originalCommand ?? command,
-				decision: ruleDecision ? (ruleDecision.type === "allow" ? "allowed-rule" : "denied-rule") : "pending",
+				decision: ruleDecision ? (ruleDecision.type === "allow" ? "allowed-rule" : "denied-rule") : allowedOnce ? "approved-once" : "pending",
 				...(ruleDecision ? { rule: reference(ruleDecision.rule) } : {}),
 			}));
 		},
@@ -68,9 +69,9 @@ export function captureBashDecision(source: BashDecisionSource, command: string)
 				else delete item.rule;
 			}
 		},
-		act(type: ManualAction["type"], indexes: number[], scope?: BashRuleScope) {
-			record.actions.push({ type, indexes: [...indexes], ...(scope ? { scope } : {}) });
-			if (type === "allow-once") {
+		act(type: ManualAction["type"], indexes: number[], scope?: BashRuleScope, path?: string) {
+			record.actions.push({ type, indexes: [...indexes], ...(scope ? { scope } : {}), ...(path !== undefined ? { path } : {}) });
+			if (type === "allow-once" && path === undefined) {
 				for (const index of indexes) {
 					const item = record.items[index];
 					if (item) item.decision = "approved-once";

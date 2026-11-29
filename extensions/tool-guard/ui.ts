@@ -50,6 +50,7 @@ export async function confirmFileMutation(
 	targetReal: string,
 	config: LoadedConfigState,
 	addAllowedPath: (scope: BashRuleScope, rule: StoredWritePathRule) => Promise<void>,
+	bash?: { redirects: readonly string[]; approved: (scope?: BashRuleScope) => void },
 ) {
 	if (!ctx.hasUI) return { block: true, reason: `Write/edit outside CWD blocked: ${targetReal}` } as const;
 
@@ -60,14 +61,19 @@ export async function confirmFileMutation(
 	}
 	scopes.push("global");
 	while (true) {
-		const action = await selectAction(ctx, `Allow write outside the working directory?\n\n${themed(ctx, "mdCode", literalControls(targetReal))}`, [
+		const title = bash ? "Allow Bash redirect outside the working directory?" : "Allow write outside the working directory?";
+		const details = [targetReal, ...(bash?.redirects ?? [])].map((line) => themed(ctx, "mdCode", literalControls(line)));
+		const action = await selectAction(ctx, `${title}\n\n${details.join("\n")}`, [
 			{ label: "Allow for session", value: "session" },
 			{ label: "Create allow rule…", value: "create" },
 			{ label: "Allow once", value: "once" },
 			{ label: "Deny", value: "deny" },
 		]);
 		if (!action || action === "deny") return { block: true, reason: "Blocked by user" } as const;
-		if (action === "once") return undefined;
+		if (action === "once") {
+			bash?.approved();
+			return undefined;
+		}
 		let scope: BashRuleScope = "session";
 		try {
 			if (action === "create") {
@@ -77,6 +83,7 @@ export async function confirmFileMutation(
 				if (!matchesWritePathRule(compileWritePathRule(draft.rule, scope), targetReal)) throw new Error("The pattern must match the requested path.");
 				await addAllowedPath(scope, draft.rule);
 			} else await addAllowedPath(scope, { kind: "exact", pattern: targetReal });
+			bash?.approved(scope);
 			ctx.ui.notify(`Saved ${scope} write allow rule.`, "info");
 			return undefined;
 		} catch (error) {
@@ -116,6 +123,7 @@ export async function selectBashDecision(
 		evaluation.pendingDangerous.length > 1
 			? "Session approval saves the highlighted command. For all pending commands, open Save allow rule…"
 			: "Session approval saves the highlighted command.",
+		...(evaluation.commands.some(({ writeRedirects }) => writeRedirects?.length) ? ["File redirects are checked separately."] : []),
 		...parserLines,
 	].join("\n");
 	const targetCommand = evaluation.commands.find((item) => item.index === targetIndex);

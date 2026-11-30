@@ -35,7 +35,7 @@ export type BashDecisionRecord = {
 	source: BashDecisionSource;
 	outcome: BashDecisionOutcome;
 	command?: string;
-	items: { index: number; decision: ItemDecision; rule?: BashDecisionRule; command?: string }[];
+	items: { index: number; decision: ItemDecision; rule?: BashDecisionRule; command?: string; approvalReason?: string }[];
 	actions: ManualAction[];
 	truncated?: true;
 };
@@ -49,13 +49,18 @@ export function captureBashDecision(source: BashDecisionSource, command: string)
 	const record: BashDecisionRecord = { version: 2, source, command, outcome: "error", items: [], actions: [] };
 	return {
 		record,
-		evaluate({ commands }: BashAnalysisEvaluation) {
-			record.items = commands.map(({ index, ruleDecision, allowedOnce, command, originalCommand }) => ({
-				index,
-				command: originalCommand ?? command,
-				decision: ruleDecision ? (ruleDecision.type === "allow" ? "allowed-rule" : "denied-rule") : allowedOnce ? "approved-once" : "pending",
-				...(ruleDecision ? { rule: reference(ruleDecision.rule) } : {}),
-			}));
+		evaluate({ commands, pendingDangerous }: BashAnalysisEvaluation) {
+			const pending = new Set(pendingDangerous.map(({ index }) => index));
+			record.items = commands.map(({ index, ruleDecision, allowedOnce, command, originalCommand, reason }) => {
+				const approvalReason = record.items[index]?.approvalReason ?? (pending.has(index) ? reason : undefined);
+				return {
+					index,
+					command: originalCommand ?? command,
+					decision: ruleDecision ? (ruleDecision.type === "allow" ? "allowed-rule" : "denied-rule") : allowedOnce ? "approved-once" : "pending",
+					...(ruleDecision ? { rule: reference(ruleDecision.rule) } : {}),
+					...(approvalReason === undefined ? {} : { approvalReason }),
+				};
+			});
 		},
 		finish(outcome: BashDecisionOutcome) {
 			record.outcome = outcome;

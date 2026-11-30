@@ -56,8 +56,10 @@ function record(value: unknown): BashDecisionRecord | undefined {
 		}
 		const itemCommand = value.version === 2 ? item.command : undefined;
 		if (value.version === 2 && typeof itemCommand !== "string") return;
+		const approvalReason = value.version === 2 ? item.approvalReason : undefined;
 		items.push({ index: item.index, decision: item.decision, ...(rule ? { rule } : {}),
-			...(typeof itemCommand === "string" ? { command: itemCommand } : {}) });
+			...(typeof itemCommand === "string" ? { command: itemCommand } : {}),
+			...(typeof approvalReason === "string" ? { approvalReason } : {}) });
 	}
 	const actions: BashDecisionRecord["actions"] = [];
 	for (const action of value.actions) {

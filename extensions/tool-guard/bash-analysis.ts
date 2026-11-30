@@ -196,7 +196,7 @@ function riskForCommand(node: any, env: NodeJS.ProcessEnv): BashCommandRisk {
 	if (commandArgumentNodes(node).some((argument) => staticShellWord(argument.text, env) === undefined)) {
 		return { ...risk, reason: "command arguments use unresolved shell expansion" };
 	}
-	return { ...risk, reason: "requires a Bash allow rule" };
+	return { ...risk, reason: "no matching Bash allow rule" };
 }
 
 function collectCommandNodes(node: any, output: any[]) {
@@ -244,7 +244,7 @@ function collectUnrepresentedRisks(
 			assignments: assignments.map(({ name, value }) => ({ name, value })),
 			exportedNames: context.exportedNames,
 		};
-		risk.reason = "requires a Bash assignment rule";
+		risk.reason = "shell assignment has no matching Bash allow rule";
 	}
 	risks.push({ start: node.startIndex, end: node.endIndex, rows: [risk] });
 }
@@ -409,7 +409,7 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 		}
 		let facts = cliCommandFacts(node, context, separateRedirects, separatedLists);
 		if (facts?.withoutBraceExpansion && risk.reason === "command arguments use unresolved shell expansion") {
-			risk.reason = "requires a Bash allow rule";
+			risk.reason = "no matching Bash allow rule";
 		}
 		if (risk.name === "git") {
 			const details: GitAnalysisDetails = {};
@@ -449,7 +449,7 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 		if (writes.length || trailing) {
 			risk.writeRedirects = [...writes, ...(trailing?.writes ?? [])];
 			if (risk.reason === "writes via shell redirection" && !hasWritingRedirectNode(segmentNode, separateRedirects)) {
-				risk.reason = "requires a Bash allow rule";
+				risk.reason = "no matching Bash allow rule";
 			}
 		}
 		if (sshParts) risk = { ...risk, command: sshParts.transport };
@@ -496,9 +496,9 @@ export async function analyzeBash(command: string, cwd: string = process.cwd(), 
 
 export function formatPendingBashCommands(evaluation: BashAnalysisEvaluation, analysis: BashAnalysis): string {
 	const pending = new Set(evaluation.pendingDangerous.map(({ index }) => index));
-	const lines = evaluation.commands.map(({ index, command, splitter }) => {
+	const lines = evaluation.commands.map(({ index, command, splitter, reason }) => {
 		const text = splitter ? `${splitter} ${command}` : command;
-		return `${pending.has(index) ? "⚠️" : "✅"} ${text}`;
+		return pending.has(index) ? `⚠️ ${text}\n    Approval required: ${reason}` : `✅ ${text}`;
 	});
 	if (!analysis.parserAvailable && analysis.error) lines.push(`⚠️ Parser error: ${analysis.error}`);
 	return lines.join("\n");

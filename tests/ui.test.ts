@@ -931,7 +931,7 @@ test("interactive permissions use Pi's native selector with permission status", 
 test("the batch session option uses the pending command indicators", async () => {
 	const commands = ["pwd", "npm install foo", "npm test", "already allowed"].map((command, index) => ({
 		command, index, name: command.split(" ")[0]!,
-		reason: "test", allowedOnce: index === 3,
+		reason: ["not shown", "no matching Bash allow rule", "inline shell environment assignment", "not shown"][index]!, allowedOnce: index === 3,
 	}));
 	let title = "";
 	let calls = 0;
@@ -951,8 +951,9 @@ test("the batch session option uses the pending command indicators", async () =>
 	);
 	assert.deepEqual(decision, { type: "allow-session" });
 	assert.equal(calls, 2);
-	assert.match(title, /^→ 󰹆 npm install foo$/m);
-	assert.match(title, /^  󰹆 npm test$/m);
+	assert.match(title, /^→ 󰹆 npm install foo\n    Approval required: no matching Bash allow rule$/m);
+	assert.match(title, /^  󰹆 npm test\n    Approval required: inline shell environment assignment$/m);
+	assert.doesNotMatch(title, /not shown/);
 	assert.match(title, /^   pwd$/m);
 	assert.match(title, /^   already allowed$/m);
 	assert.doesNotMatch(title, /\[remember for session\]/);

@@ -6,7 +6,7 @@ The guard appends a versioned record with the outcome of the whole request and t
 
 ## Command retention and compatibility
 
-Version 2 records persist the exact requested Bash command for all call types, including top-level, nested, and delegated calls. Each analyzed item retains its original command text, before Git normalization when available. Manual action indexes therefore map to the commands they concern. New records have no item or action size caps.
+Version 2 records persist the exact requested Bash command for all call types, including top-level, nested, and delegated calls. Each analyzed item retains its original command text, before Git normalization when available. Manual action indexes therefore map to the commands they concern. An item that needed Bash approval includes the analyzer's `approvalReason`, even if a later evaluation matches a saved rule. The export does not infer reasons for older records. New records have no item or action size caps.
 
 Legacy version 1 records retain their recorded metadata, including any truncated flag. Export can recover their exact full command only from an unambiguous matching top-level Bash transcript entry. Otherwise the record remains metadata-only. Recovery does not restore item or action details omitted from the legacy record.
 

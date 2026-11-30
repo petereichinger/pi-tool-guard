@@ -77,7 +77,7 @@ test("automatic Bash approval shows one summary and exports per-command rules", 
 
 test("reopened session exports the exact pipeline and maps a one-time approval to its stages", async (t) => {
 	const r = start(t);
-	const command = "pwd | npm run PRIVATE_SCRIPT | sed 'PRIVATE_EXPRESSION'";
+	const command = "pwd | npm run PRIVATE_SCRIPT | MODE=private sed 'PRIVATE_EXPRESSION'";
 	r.choices.push("Allow once");
 	assert.equal(await r.call("pipe", command), undefined);
 	r.reopen();
@@ -85,8 +85,8 @@ test("reopened session exports the exact pipeline and maps a one-time approval t
 	assert.equal(exported.records[0].outcome, "allowed");
 	assert.deepEqual(exported.records[0].items, [
 		{ index: 0, command: "pwd", decision: "allowed-rule", rule: { scope: "system", kind: "declarative", id: "pwd.print" } },
-		{ index: 1, command: "npm run PRIVATE_SCRIPT", decision: "approved-once" },
-		{ index: 2, command: "sed 'PRIVATE_EXPRESSION'", decision: "approved-once" },
+		{ index: 1, command: "npm run PRIVATE_SCRIPT", decision: "approved-once", approvalReason: "no matching Bash allow rule" },
+		{ index: 2, command: "MODE=private sed 'PRIVATE_EXPRESSION'", decision: "approved-once", approvalReason: "inline shell environment assignment" },
 	]);
 	assert.deepEqual(exported.records[0].actions, [{ type: "allow-once", indexes: [1, 2] }]);
 	const audit = r.manager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === BASH_HISTORY_ENTRY_TYPE);
@@ -106,8 +106,8 @@ test("a saved session rule remains distinct from the user blocking the rest of t
 		{ type: "save-rule", scope: "session", indexes: [1] }, { type: "deny", indexes: [2] },
 	]);
 	assert.deepEqual(records[0].items.slice(1), [
-		{ index: 1, command: "custom-alpha PRIVATE_FIRST", decision: "allowed-rule", rule: { scope: "session", kind: "regex" } },
-		{ index: 2, command: "custom-beta PRIVATE_SECOND", decision: "pending" },
+		{ index: 1, command: "custom-alpha PRIVATE_FIRST", decision: "allowed-rule", rule: { scope: "session", kind: "regex" }, approvalReason: "no matching Bash allow rule" },
+		{ index: 2, command: "custom-beta PRIVATE_SECOND", decision: "pending", approvalReason: "no matching Bash allow rule" },
 	]);
 });
 
@@ -130,6 +130,7 @@ test("delegated Bash calls retain the full command without a transcript entry", 
 		ctx: r.ctx, shell: "bash", command: "custom-tool PRIVATE_ARGUMENT", respond: resolve,
 	}));
 	assert.match(result!, /no UI/);
+	assert.match(result!, /Approval required: no matching Bash allow rule/);
 	r.ctx.hasUI = true;
 	const exported = await r.exportReport("--all");
 	const [{ source, outcome }] = exported.records;
@@ -137,6 +138,7 @@ test("delegated Bash calls retain the full command without a transcript entry", 
 	assert.match(source.requestId, /^[a-f0-9-]{36}$/);
 	assert.equal(exported.records[0].availability, "command");
 	assert.equal(exported.records[0].command, "custom-tool PRIVATE_ARGUMENT");
+	assert.equal(exported.records[0].items[0].approvalReason, "no matching Bash allow rule");
 });
 
 test("capture keeps all items, actions, and action indexes", () => {
@@ -148,7 +150,7 @@ test("capture keeps all items, actions, and action indexes", () => {
 	for (let i = 0; i < 64; i++) history.act("save-rule", [i], "session");
 	history.act("allow-once", indexes);
 	assert.equal(history.record.items.length, 129);
-	assert.deepEqual(history.record.items.at(-1), { index: 128, command: "git -C . status", decision: "approved-once" });
+	assert.deepEqual(history.record.items.at(-1), { index: 128, command: "git -C . status", decision: "approved-once", approvalReason: "test" });
 	assert.equal(history.record.actions.length, 65);
 	assert.deepEqual(history.record.actions.at(-1)?.indexes, indexes);
 	assert.equal(history.record.truncated, undefined);

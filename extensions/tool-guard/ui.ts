@@ -110,7 +110,10 @@ export async function selectBashDecision(
 			const active = item.index === targetIndex;
 			const marker = active ? (approved ? "→ " : "→ 󰹆") : approved ? "  " : "  󰹆";
 			const stateColor = approved ? "success" : active ? "warning" : "muted";
-			return `${themed(ctx, stateColor, marker)} ${themed(ctx, "mdCode", formatDisplayedBashCommand(item), active)}`;
+			const command = `${themed(ctx, stateColor, marker)} ${themed(ctx, "mdCode", formatDisplayedBashCommand(item), active)}`;
+			return pendingIndexes.has(item.index)
+				? `${command}\n    ${themed(ctx, "muted", `Approval required: ${literalControls(item.reason)}`)}`
+				: command;
 		});
 	const parserLines = analysis.parserAvailable || !analysis.error
 		? []

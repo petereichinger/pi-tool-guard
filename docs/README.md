@@ -11,5 +11,6 @@
   - [Bash `for` loop analysis](planned/bash-for-loops.md)
   - [System rule indexing](planned/system-rule-indexing.md)
   - [On-demand tool advisor](planned/tool-advisor.md)
+  - [Docked approval prompts](planned/docked-approval-prompts.md)
 
 When a feature ships, update its proposal to reflect what was built before moving it to `implemented/`. Keep any unfinished work in `planned/`.

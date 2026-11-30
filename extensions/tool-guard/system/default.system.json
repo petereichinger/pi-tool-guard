@@ -1545,7 +1545,7 @@
           "terminator": "--",
           "unknownOptions": "no-match"
         },
-        "gitExternalHelpers": "absent"
+        "gitExternalHelpers": "absent-or-trusted"
       }
     },
     {
@@ -1578,7 +1578,7 @@
           "terminator": "--",
           "unknownOptions": "no-match"
         },
-        "gitExternalHelpers": "absent-or-trusted-defaults"
+        "gitExternalHelpers": "absent-or-trusted"
       }
     },
     {
@@ -1611,7 +1611,7 @@
           "terminator": "--",
           "unknownOptions": "no-match"
         },
-        "gitExternalHelpers": "absent"
+        "gitExternalHelpers": "absent-or-trusted"
       }
     },
     {
@@ -1641,7 +1641,7 @@
           "terminator": "--",
           "unknownOptions": "no-match"
         },
-        "gitExternalHelpers": "absent"
+        "gitExternalHelpers": "absent-or-trusted"
       }
     },
     {
@@ -1671,7 +1671,7 @@
           "terminator": "--",
           "unknownOptions": "no-match"
         },
-        "gitExternalHelpers": "absent"
+        "gitExternalHelpers": "absent-or-trusted"
       }
     },
     {
@@ -1696,7 +1696,7 @@
           "terminator": "--",
           "unknownOptions": "no-match"
         },
-        "gitExternalHelpers": "absent"
+        "gitExternalHelpers": "absent-or-trusted"
       }
     },
     {
@@ -1735,7 +1735,7 @@
           "terminator": "--",
           "unknownOptions": "no-match"
         },
-        "gitExternalHelpers": "absent-or-trusted-defaults"
+        "gitExternalHelpers": "absent-or-trusted"
       }
     },
     {
@@ -1764,7 +1764,7 @@
           "terminator": "--",
           "unknownOptions": "no-match"
         },
-        "gitExternalHelpers": "absent"
+        "gitExternalHelpers": "absent-or-trusted"
       }
     },
     {
@@ -1794,7 +1794,7 @@
           "terminator": "--",
           "unknownOptions": "no-match"
         },
-        "gitExternalHelpers": "absent"
+        "gitExternalHelpers": "absent-or-trusted"
       }
     },
     {
@@ -1819,7 +1819,7 @@
           "terminator": "--",
           "unknownOptions": "no-match"
         },
-        "gitExternalHelpers": "absent"
+        "gitExternalHelpers": "absent-or-trusted"
       }
     },
     {
@@ -1846,7 +1846,7 @@
           "terminator": "--",
           "unknownOptions": "no-match"
         },
-        "gitExternalHelpers": "absent"
+        "gitExternalHelpers": "absent-or-trusted"
       }
     },
     {
@@ -1869,7 +1869,7 @@
           "terminator": "--",
           "unknownOptions": "no-match"
         },
-        "gitExternalHelpers": "absent"
+        "gitExternalHelpers": "absent-or-trusted"
       }
     },
     {
@@ -1892,7 +1892,7 @@
           "terminator": "--",
           "unknownOptions": "no-match"
         },
-        "gitExternalHelpers": "absent"
+        "gitExternalHelpers": "absent-or-trusted"
       }
     },
     {

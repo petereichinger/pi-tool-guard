@@ -2,6 +2,8 @@ import { fullMatchRegex } from "./regex.ts";
 
 const valueTypes = ["unsigned-integer", "token", "index-list"] as const;
 type OptionValue = typeof valueTypes[number];
+const gitHelperPolicies = ["absent", "absent-or-trusted-defaults", "absent-or-trusted"] as const;
+type GitHelperPolicy = typeof gitHelperPolicies[number];
 
 export type CliCommandFacts = {
 	executable: string;
@@ -25,7 +27,7 @@ export type CliRuleSpec = {
 		executable: string[];
 		redirects: "read-or-discard";
 		gitTarget?: "resolved";
-		gitExternalHelpers?: "absent" | "absent-or-trusted-defaults";
+		gitExternalHelpers?: GitHelperPolicy;
 		cwdDestination?: "inside";
 		envAbsent?: string[];
 		arguments: {
@@ -141,8 +143,8 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 		!Array.from(command.executable).every(text) || new Set(command.executable).size !== command.executable.length ||
 		command.redirects !== "read-or-discard" ||
 		(Object.hasOwn(command, "gitTarget") && command.gitTarget !== "resolved") ||
-		(Object.hasOwn(command, "gitExternalHelpers") && ((command.gitExternalHelpers !== "absent" &&
-			command.gitExternalHelpers !== "absent-or-trusted-defaults") || command.gitTarget !== "resolved")) ||
+		(Object.hasOwn(command, "gitExternalHelpers") && (!gitHelperPolicies.includes(command.gitExternalHelpers as GitHelperPolicy) ||
+			command.gitTarget !== "resolved")) ||
 		(Object.hasOwn(command, "cwdDestination") && command.cwdDestination !== "inside")) return invalid();
 	const args = command.arguments;
 	if (!record(args) || !keys(args, ["options", "operands", "terminator", "unknownOptions"], ["shortClusters", "prefix", "leadingOptionPattern", "leadingOperands", "allowOptionLikeOperands"]) ||
@@ -189,7 +191,7 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 			executable: [...command.executable],
 			redirects: "read-or-discard",
 			...(command.gitTarget === "resolved" ? { gitTarget: "resolved" } : {}),
-			...(command.gitExternalHelpers ? { gitExternalHelpers: command.gitExternalHelpers as CliRuleSpec["bashCommand"]["gitExternalHelpers"] } : {}),
+			...(command.gitExternalHelpers ? { gitExternalHelpers: command.gitExternalHelpers as GitHelperPolicy } : {}),
 			...(Array.isArray(command.envAbsent) ? { envAbsent: [...command.envAbsent] } : {}),
 			...(command.cwdDestination === "inside" ? { cwdDestination: "inside" } : {}),
 			arguments: {
@@ -221,9 +223,11 @@ function matchesCliInvocation(rule: CliRuleSpec, facts: CliCommandFacts): boolea
 	if (!rule.bashCommand.executable.includes(facts.executable) ||
 		!["none", "read", "discard"].includes(facts.redirects) || !Array.isArray(facts.argv) ||
 		!Array.from(facts.argv).every((value) => typeof value === "string" && !value.includes("\0"))) return false;
+	const helperPolicy = rule.bashCommand.gitExternalHelpers;
+	const allowsConfiguredHelpers = facts.gitTargetIsCurrentTrusted && (helperPolicy === "absent-or-trusted" ||
+		(helperPolicy === "absent-or-trusted-defaults" && facts.gitOnlyStandardHelpers));
 	if ((rule.bashCommand.gitTarget && !facts.gitTargetResolved) ||
-		(rule.bashCommand.gitExternalHelpers && !facts.gitExternalHelpersAbsent &&
-			!(rule.bashCommand.gitExternalHelpers === "absent-or-trusted-defaults" && facts.gitTargetIsCurrentTrusted && facts.gitOnlyStandardHelpers)) ||
+		(helperPolicy && !facts.gitExternalHelpersAbsent && !allowsConfiguredHelpers) ||
 		(rule.bashCommand.cwdDestination && facts.cwdDestination !== rule.bashCommand.cwdDestination) ||
 		(rule.bashCommand.envAbsent && (!facts.envKeys || rule.bashCommand.envAbsent.some((name) => facts.envKeys!.has(name))))) return false;
 	const { options, operands, terminator, shortClusters, prefix = [], leadingOptionPattern, leadingOperands = [], allowOptionLikeOperands } = rule.bashCommand.arguments;

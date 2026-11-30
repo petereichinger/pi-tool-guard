@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -121,13 +121,13 @@ test("routine diff, ls-files and quoted ripgrep searches are allowed", async (t)
 	}
 });
 
-test("standard Git helper configuration does not block the supported forms in the current trusted worktree", async (t) => {
+test("configured Git helpers do not block supported forms in the current trusted worktree", async (t) => {
 	const f = await fixture(t);
 	await writeFile(join(root, ".gitconfig"), "[core]\n\tpager = custom-pager\n\thooksPath = custom-hooks\n[diff]\n\tcolorMoved = default\n" +
 		'[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\tprocess = git-lfs filter-process\n\trequired = true\n');
 	t.after(() => rm(join(root, ".gitconfig"), { force: true }));
 	const config = await loadConfigs(f.ctx);
-	for (const command of [...mutations, "git diff -- README.md other.md", "git ls-files -c -o"]) {
+	for (const command of [...mutations, "git status", "git diff -- README.md other.md", "git ls-files -c -o"]) {
 		assert.equal(await f.run(command, config), undefined, command);
 	}
 	for (const operation of ["diff -- README.md other.md", "ls-files -c -o", "add README.md"]) {
@@ -136,10 +136,50 @@ test("standard Git helper configuration does not block the supported forms in th
 	}
 	for (const setting of ['[core]\n\tfsmonitor = custom-monitor\n', '[filter "lfs"]\n\tprocess = custom-process\n', '[diff]\n\texternal = custom-diff\n']) {
 		await writeFile(join(f.target.gitDir, "config"), `[core]\n\tbare = false\n${setting}`);
-		for (const command of ["git diff -- README.md other.md", "git ls-files -c -o", "git add README.md"]) {
-			await assertBlocked(await f.run(command, config), command);
+		for (const command of ["git status", "git diff -- README.md other.md", "git ls-files -c -o", ...mutations]) {
+			assert.equal(await f.run(command, config), undefined, `${command}: ${setting}`);
 		}
 	}
+});
+
+test("configured helpers require an exact current resolved worktree and live project trust", async (t) => {
+	const f = await fixture(t);
+	const helper = "[core]\n\tbare = false\n\tfsmonitor = custom-monitor\n";
+	await writeFile(join(f.target.gitDir, "config"), helper);
+	await writeFile(join(f.other.gitDir, "config"), helper);
+	const linked = join(f.directory, "linked");
+	const metadata = join(f.target.gitDir, "worktrees", "linked");
+	await mkdir(linked);
+	await mkdir(metadata, { recursive: true });
+	await writeFile(join(metadata, "HEAD"), "ref: refs/heads/linked\n");
+	await writeFile(join(metadata, "commondir"), "../..\n");
+	await writeFile(join(linked, ".git"), `gitdir: ${metadata}\n`);
+	const alias = join(f.directory, "repo-alias");
+	await symlink(f.target.workTree!, alias, process.platform === "win32" ? "junction" : "dir");
+	const config = await loadConfigs(f.ctx);
+	for (const operation of ["status", "diff --stat", "ls-files", "add README.md", "commit -m fixture"]) {
+		for (const prefix of ["git", `git -C '${alias}'`, `git --git-dir='${f.target.gitDir}' --work-tree='${f.target.workTree}'`]) {
+			assert.equal(await f.run(`${prefix} ${operation}`, config), undefined, `${prefix} ${operation}`);
+		}
+		for (const workTree of [f.other.workTree!, linked]) {
+			const command = `git -C '${workTree}' ${operation}`;
+			await assertBlocked(await f.run(command, config), command);
+		}
+		for (const command of [
+			`git --git-dir='${f.target.gitDir}' --work-tree='${f.other.workTree}' ${operation}`,
+			`git --git-dir='${f.other.gitDir}' --work-tree='${f.target.workTree}' ${operation}`,
+		]) await assertBlocked(await f.run(command, config), command);
+	}
+	f.setTrusted(false);
+	for (const command of ["git status", "git diff --stat", ...mutations]) {
+		await assertBlocked(await f.run(command, config), command);
+	}
+	f.setTrusted(true);
+	assert.equal(await f.run("git status", config), undefined);
+	f.ctx.cwd = linked;
+	const linkedConfig = await loadConfigs(f.ctx);
+	assert.equal(await f.run("git status", linkedConfig), undefined);
+	await assertBlocked(await f.run(`git -C '${f.target.workTree}' status`, linkedConfig), "other worktree with shared config");
 });
 
 test("pausing git-workflow retains read-only decisions and explicit user allows", async (t) => {
@@ -312,8 +352,9 @@ test("set disable and restore persist globally and preserve existing per-rule di
 	await assertBlocked(await f.run("pwd"), "pwd");
 });
 
-test("session and global command denies override automatic workflow approvals", async (t) => {
+test("session and global command denies override automatic workflow approvals with configured helpers", async (t) => {
 	const f = await fixture(t);
+	await writeFile(join(f.target.gitDir, "config"), "[core]\n\tfsmonitor = custom-monitor\n");
 	const raw = `git -C '${f.target.workTree}' add README.md`;
 	for (const source of ["^git add README\\.md$", "^git -C "]) {
 		for (const scope of ["session", "global"] as const) {
@@ -329,13 +370,14 @@ test("session and global command denies override automatic workflow approvals", 
 	}
 });
 
-test("session and persistent Git target denies override workflow approvals", async (t) => {
+test("session and persistent Git target denies override approvals with configured helpers", async (t) => {
 	const f = await fixture(t);
+	await writeFile(join(f.target.gitDir, "config"), "[core]\n\tfsmonitor = custom-monitor\n");
 	for (const scope of ["session", "global"] as const) {
 		f.deniedTargets.splice(0);
 		await f.saveGlobal(scope === "global" ? { git: { denyTargets: [f.target] } } : {});
 		if (scope === "session") f.deniedTargets.push(f.target);
-		for (const command of [...mutations, "git status && git add README.md && git commit -m fixture"]) {
+		for (const command of [...mutations, "git status", "git diff --stat", "git status && git add README.md && git commit -m fixture"]) {
 			const result = await f.run(command);
 			assert.equal(result?.block, true, command);
 			assert.match(result?.reason ?? "", /Git target denied/);

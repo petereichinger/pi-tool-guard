@@ -37,6 +37,46 @@ function enabled(): CliRuleSpec {
 	return compileCliRule(rule);
 }
 
+test("Git helper modes preserve existing user rules and opt into arbitrary trusted helpers", () => {
+	for (const mode of ["absent", "absent-or-trusted-defaults", "absent-or-trusted"] as const) {
+		const input = spec();
+		Object.assign(input.bashCommand, { gitTarget: "resolved", gitExternalHelpers: mode });
+		const rule = compileCliRule(input);
+		assert.deepEqual(rule, input);
+		for (const resolved of [false, true]) {
+			for (const absent of [false, true]) {
+				for (const trusted of [false, true]) {
+					for (const standard of [false, true]) {
+						const facts = {
+							executable: "fixture", argv: [], redirects: "none" as const,
+							...(resolved ? { gitTargetResolved: true as const } : {}),
+							...(absent ? { gitExternalHelpersAbsent: true as const } : {}),
+							...(trusted ? { gitTargetIsCurrentTrusted: true as const } : {}),
+							...(standard ? { gitOnlyStandardHelpers: true as const } : {}),
+						};
+						const expected = resolved && (absent || (trusted &&
+							(mode === "absent-or-trusted" || (mode === "absent-or-trusted-defaults" && standard))));
+						assert.equal(matchesCliRule(rule, facts), expected, JSON.stringify({ mode, facts }));
+					}
+				}
+			}
+		}
+	}
+});
+
+test("Git helper modes require resolved targets and reject unknown modes", () => {
+	for (const mode of ["absent", "absent-or-trusted-defaults", "absent-or-trusted"]) {
+		const input = spec();
+		Object.assign(input.bashCommand, { gitExternalHelpers: mode });
+		assert.throws(() => compileCliRule(input), /Invalid Bash CLI rule/);
+	}
+	for (const mode of ["trusted", "any", "", null, true]) {
+		const input = spec();
+		Object.assign(input.bashCommand, { gitTarget: "resolved", gitExternalHelpers: mode });
+		assert.throws(() => compileCliRule(input), /Invalid Bash CLI rule/);
+	}
+});
+
 test("new syntax is opt-in and existing separate options remain unchanged", () => {
 	const rule = compileCliRule(spec());
 	assert.deepEqual(rule, spec());

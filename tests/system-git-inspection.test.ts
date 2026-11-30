@@ -40,7 +40,7 @@ test("named Git inspections match existing bounded System rules", async () => {
 	for (const [source, id] of inspections) {
 		const rule = config.allowRules.find((entry) => entry.scope === "system" && entry.cliRule?.id === id);
 		assert.ok(rule, id);
-		assert.equal(rule.cliRule.bashCommand.gitExternalHelpers, "absent", id);
+		assert.equal(rule.cliRule.bashCommand.gitExternalHelpers, "absent-or-trusted", id);
 		assert.equal(await run(source), undefined, source);
 		assert.equal(await run(`${source} 2>/dev/null`), undefined, source);
 		assert.equal(await run(`${source} | wc -l`), undefined, source);
@@ -56,7 +56,7 @@ test("named Git inspections match existing bounded System rules", async () => {
 	]) assert.equal(await run(source), undefined, source);
 });
 
-test("diff patch flags retain the existing target and helper checks", async () => {
+test("diff patch flags retain target checks and allow configured helpers in the trusted worktree", async () => {
 	const { ctx, config, gitDir, run } = await fixture("diff-flags");
 	const source = "git diff --patch -w --exit-code -- README.md";
 	assert.equal(await run(source), undefined);
@@ -67,7 +67,8 @@ test("diff patch flags retain the existing target and helper checks", async () =
 		"git diff --patch --textconv", "git diff --patch --no-index a b", "git -C missing diff --patch",
 	]) assert.equal((await run(disallowed))?.block, true, disallowed);
 	await writeFile(join(gitDir, "config"), "[diff \"custom\"]\n\tcommand = helper\n");
-	assert.equal((await run(source))?.block, true);
+	assert.equal(await run(source), undefined);
+	assert.match((await confirmShell(ctx, source, [], [deny], config))?.reason ?? "", /denied by/);
 });
 
 test("Git inspection additions do not approve writes, execution options, or follow-up forms", async () => {
@@ -102,8 +103,8 @@ test("Git inspection additions do not approve writes, execution options, or foll
 	]) assert.equal((await run(source))?.block, true, source);
 });
 
-test("Git inspections retain configured external-helper restrictions", async () => {
-	const { gitDir, run } = await fixture("helpers");
+test("Git inspections allow configured helpers only while the current worktree is trusted", async () => {
+	const { ctx, config: loaded, gitDir, run } = await fixture("helpers");
 	for (const config of [
 		"[core]\n\tpager = helper\n",
 		"[core]\n\tfsmonitor = helper\n",
@@ -114,7 +115,10 @@ test("Git inspections retain configured external-helper restrictions", async () 
 	]) {
 		await writeFile(join(gitDir, "config"), config);
 		for (const [source] of inspections) {
-			assert.equal((await run(source))?.block, true, `${source}: ${config}`);
+			assert.equal(await run(source), undefined, `${source}: ${config}`);
+			for (const untrusted of [{ ...ctx, isProjectTrusted: () => false }, { cwd: ctx.cwd, hasUI: false }]) {
+				assert.equal((await confirmShell(untrusted, source, [], [], loaded))?.block, true, `${source}: ${config}`);
+			}
 		}
 	}
 	await rm(join(gitDir, "config"));

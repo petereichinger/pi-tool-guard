@@ -170,7 +170,9 @@ test("git log accepts a standalone numeric count under the existing System rule"
 	const deny = compileStoredBashRule("^git log -4$", "session", "deny");
 	assert.match((await run("git log -4", [deny]))!.reason, /denied by session deny rule/);
 	await writeFile(join(gitDir, "config"), "[log]\n\tshowSignature = true\n");
-	assert.equal((await run("git log -4"))?.block, true);
+	assert.equal(await run("git log -4"), undefined);
+	const untrusted = { ...gitCtx, isProjectTrusted: () => false };
+	assert.equal((await confirmShell(untrusted, "git log -4", [], [], config))?.block, true);
 });
 
 test("simple pipelines match per stage while preserving redirect, deny, and context checks", async () => {

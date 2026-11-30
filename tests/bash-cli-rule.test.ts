@@ -142,6 +142,19 @@ test("numeric shorthand is opt-in, shares its option's value pattern and counts 
 	}
 });
 
+test("required attached values reject missing and separate values", () => {
+	const input = spec();
+	input.bashCommand.arguments.options[2] = {
+		names: ["--lines"], takes: "unsigned-integer", attached: true, attachedOnly: true,
+	};
+	const rule = compileCliRule(input);
+	assert.deepEqual(rule, input);
+	check(rule, true, [["--lines=3"], ["--lines=3", "file"]]);
+	check(rule, false, [["--lines", "3"], ["--lines"], ["--lines="], ["--lines=-3"]]);
+	Object.assign(input.bashCommand.arguments.options[2], { optionalValue: true });
+	assert.throws(() => compileCliRule(input), /Invalid Bash CLI rule/);
+});
+
 test("optional attached values do not consume the next option or operand", () => {
 	const input = spec();
 	input.bashCommand.arguments.options[2] = {

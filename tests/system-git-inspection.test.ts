@@ -36,6 +36,8 @@ const inspections = [
 	["git tag --sort=-version:refname", "git.tag-list"],
 	["git ls-tree -l --full-name HEAD", "git.ls-tree"],
 	["git blame -L 10,20 README.md", "git.blame"],
+	["git worktree list --porcelain -z", "git.worktree-list"],
+	["git check-ignore -v README.md", "git.check-ignore"],
 ] as const;
 
 test("named Git inspections match existing bounded System rules", async () => {
@@ -57,6 +59,13 @@ test("named Git inspections match existing bounded System rules", async () => {
 		"git show --oneline --stat HEAD", "git log --decorate --oneline -4 HEAD",
 		"git log --reverse --name-only -4", "git log --no-patch HEAD", "git show --patch HEAD",
 		"git show --numstat HEAD", "git ls-tree -d HEAD dir",
+		"git worktree list", "git worktree list --verbose", "git -C . worktree list -v",
+		"git check-ignore --quiet -- -file", "git check-ignore -vn --no-index -- one \"two words\"",
+		"git check-ignore --stdin < paths", "git check-ignore -z --stdin < paths",
+		"git show HEAD:README.md", "git show -1 --shortstat --summary --no-renames HEAD",
+		"git show -s --pretty=fuller --decorate=full --no-color HEAD",
+		"git show -s --format=%B HEAD", "git show -s --format='%h %s' HEAD", "git show --format= --name-only HEAD",
+		"git show -s --pretty='format:subject %s' --no-notes --no-show-signature HEAD",
 	]) assert.equal(await run(source), undefined, source);
 });
 
@@ -124,9 +133,14 @@ test("Git inspection additions do not approve writes, execution options, or foll
 		"git status --ignored=unknown", "git status --ignored README.md",
 		"git log --graph --show-signature", "git show --patch --textconv",
 		"git ls-tree -dl HEAD", "git ls-tree --full-name --format='%(objectname)' HEAD",
-		"git for-each-ref", "git check-ignore README.md",
+		"git for-each-ref", "git check-ignore --verbose $PATHNAME", "git check-ignore --index-file=list README.md",
+		"git worktree", "git worktree add new-worktree", "git worktree list extra", "git worktree list -- add",
+		"git worktree move source target", "git worktree prune", "git worktree remove target",
+		"git worktree lock target", "git worktree unlock target", "git worktree repair",
 		"git tag --sort=-version:refname new-tag", "git tag --sort=refname", "git tag --sort=-version:refname --delete v0.29.0",
-		"git show -s --format=%B HEAD", "git show -s --format %s HEAD",
+		"git show -s --format %s HEAD", "git show --show-signature HEAD", "git show --pretty=local-alias HEAD",
+		"git show --format=%G? HEAD", "git show --pretty='format:signature %+G?' HEAD", "git show --format='% G?' HEAD",
+		"git show --format=%s --output=output HEAD",
 	]) assert.equal((await run(source))?.block, true, source);
 });
 

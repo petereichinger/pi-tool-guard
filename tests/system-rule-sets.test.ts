@@ -88,7 +88,7 @@ test("default System set preserves stable shipped rule IDs", async () => {
 		"realpath.resolve", "readlink.inspect", "basename.print", "dirname.print", "tr.translate", "paste.merge", "nl.number",
 		"sha256sum.compute", "od.dump", "man.locate", "help.print", "dirs.print", "umask.print",
 		"find.paths", "find.print", "sed.select-lines", "awk.print", "git.status", "git.diff", "git.log", "git.show", "git.rev-parse",
-		"git.rev-list", "git.ls-files", "git.ls-tree", "git.grep", "git.blame", "git.branch-list", "git.tag-list", "git.remote-list", "shell.assign-local",
+		"git.rev-list", "git.ls-files", "git.ls-tree", "git.grep", "git.worktree-list", "git.check-ignore", "git.blame", "git.branch-list", "git.tag-list", "git.remote-list", "shell.assign-local",
 	];
 	assert.deepEqual((await bundledRules(defaultUrl)).map(({ id }) => id).sort(), defaultIds.sort());
 	const workflow = await bundledRules(workflowUrl);

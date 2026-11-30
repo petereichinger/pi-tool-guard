@@ -1716,7 +1716,16 @@
             { "takes": "none", "names": ["--name-only"] },
             { "takes": "none", "names": ["--oneline"] },
             { "takes": "none", "names": ["--no-patch", "-s"] },
-            { "takes": "none", "names": ["--format=%s"] },
+            { "names": ["--shortstat"], "takes": "none" },
+            { "names": ["--summary"], "takes": "none" },
+            { "names": ["--no-renames"], "takes": "none" },
+            { "names": ["--no-color", "--color=never"], "takes": "none" },
+            { "names": ["--no-notes"], "takes": "none" },
+            { "names": ["--no-show-signature"], "takes": "none" },
+            { "names": ["--no-decorate"], "takes": "none" },
+            { "names": ["--decorate"], "takes": "token", "attached": true, "optionalValue": true, "valuePattern": "short|full|auto|no" },
+            { "names": ["--format", "--pretty"], "takes": "token", "attached": true, "attachedOnly": true, "valuePattern": "(?:oneline|short|medium|full|fuller|reference|email|mboxrd|raw|(?![\\s\\S]*%[ +\\-]?G)(?:%[\\s\\S]*|t?format:[\\s\\S]*))?" },
+            { "names": ["-n", "--max-count"], "takes": "unsigned-integer", "attached": true, "numericShorthand": true },
             { "takes": "none", "names": ["--no-ext-diff"] },
             { "takes": "none", "names": ["--no-textconv"] }
           ],
@@ -1882,6 +1891,52 @@
           "unknownOptions": "no-match"
         },
         "gitExternalHelpers": "absent-or-trusted"
+      }
+    },
+    {
+      "id": "git.worktree-list",
+      "description": "List Git worktrees",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "gitExternalHelpers": "absent-or-trusted",
+        "arguments": {
+          "prefix": ["worktree", "list"],
+          "options": [
+            { "names": ["-v", "--verbose"], "takes": "none" },
+            { "names": ["--porcelain"], "takes": "none" },
+            { "names": ["-z"], "takes": "none" }
+          ],
+          "operands": { "type": "known-value", "min": 0, "max": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "git.check-ignore",
+      "description": "Check which Git ignore patterns match paths",
+      "bashCommand": {
+        "executable": ["git"],
+        "redirects": "read-or-discard",
+        "gitTarget": "resolved",
+        "gitExternalHelpers": "absent-or-trusted",
+        "arguments": {
+          "prefix": ["check-ignore"],
+          "options": [
+            { "names": ["-q", "--quiet"], "takes": "none" },
+            { "names": ["-v", "--verbose"], "takes": "none" },
+            { "names": ["-n", "--non-matching"], "takes": "none" },
+            { "names": ["--stdin"], "takes": "none" },
+            { "names": ["-z"], "takes": "none" },
+            { "names": ["--no-index"], "takes": "none" }
+          ],
+          "shortClusters": true,
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
       }
     },
     {

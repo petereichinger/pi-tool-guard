@@ -35,7 +35,7 @@ export type CliRuleSpec = {
 			leadingOptionPattern?: string;
 			leadingOperands?: string[];
 			allowOptionLikeOperands?: true;
-			options: ({ names: string[]; maxOccurrences?: number | "unlimited" } & ({ takes: "none" } | { takes: OptionValue; attached?: true; optionalValue?: true; numericShorthand?: true; valuePattern?: string }))[];
+			options: ({ names: string[]; maxOccurrences?: number | "unlimited" } & ({ takes: "none" } | { takes: OptionValue; attached?: true; attachedOnly?: true; optionalValue?: true; numericShorthand?: true; valuePattern?: string }))[];
 			shortClusters?: true;
 			operands: { type: "known-value"; min: number; max?: number; valuePattern?: string; absolutePathGlobs?: true; relativePathGlobs?: true | "after-operand" };
 			terminator: "--";
@@ -158,10 +158,11 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 	let hasNumericShorthand = false;
 	const options: CliRuleSpec["bashCommand"]["arguments"]["options"] = [];
 	for (const option of args.options) {
-		if (!record(option) || !keys(option, ["names", "takes"], ["attached", "optionalValue", "numericShorthand", "valuePattern", "maxOccurrences"]) || !Array.isArray(option.names) || option.names.length === 0 ||
+		if (!record(option) || !keys(option, ["names", "takes"], ["attached", "attachedOnly", "optionalValue", "numericShorthand", "valuePattern", "maxOccurrences"]) || !Array.isArray(option.names) || option.names.length === 0 ||
 			(Object.hasOwn(option, "maxOccurrences") && option.maxOccurrences !== "unlimited" && (!bound(option.maxOccurrences) || option.maxOccurrences < 1)) ||
 			(option.takes !== "none" && !valueTypes.includes(option.takes as OptionValue)) ||
 			(Object.hasOwn(option, "attached") && (option.attached !== true || option.takes === "none")) ||
+			(Object.hasOwn(option, "attachedOnly") && (option.attachedOnly !== true || option.attached !== true || Object.hasOwn(option, "optionalValue"))) ||
 			(Object.hasOwn(option, "optionalValue") && (option.optionalValue !== true || option.attached !== true)) ||
 			(Object.hasOwn(option, "numericShorthand") && (option.numericShorthand !== true || option.takes !== "unsigned-integer" || hasNumericShorthand)) ||
 			(Object.hasOwn(option, "valuePattern") && (option.takes === "none" || !validPattern(option.valuePattern)))) return invalid();
@@ -177,6 +178,7 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 		options.push(option.takes === "none"
 			? { ...common, takes: "none" }
 			: { ...common, takes: option.takes as OptionValue, ...(option.attached === true ? { attached: true } : {}),
+				...(option.attachedOnly === true ? { attachedOnly: true } : {}),
 				...(option.optionalValue === true ? { optionalValue: true } : {}),
 				...(option.numericShorthand === true ? { numericShorthand: true } : {}),
 				...(typeof option.valuePattern === "string" ? { valuePattern: option.valuePattern } : {}) });
@@ -290,6 +292,7 @@ function matchesCliInvocation(rule: CliRuleSpec, facts: CliCommandFacts): boolea
 				if (!takeOption(optionIndex)) return false;
 				const option = options[optionIndex];
 				if (option.takes !== "none" && !option.optionalValue) {
+					if (option.attachedOnly) return false;
 					const argument = literal(++index);
 					if (argument === undefined || !matchesValue(option.takes, argument, option.valuePattern)) return false;
 				}
@@ -301,7 +304,8 @@ function matchesCliInvocation(rule: CliRuleSpec, facts: CliCommandFacts): boolea
 				return (option.numericShorthand === true && matchesValue("unsigned-integer", value.slice(1), valuePattern)) ||
 					(option.attached === true && option.names.some((name) => {
 						const prefix = name.startsWith("--") ? `${name}=` : name;
-						return value.length > prefix.length && value.startsWith(prefix) && matchesValue(takes, value.slice(prefix.length), valuePattern);
+						return value.startsWith(prefix) && (value.length > prefix.length || option.attachedOnly === true) &&
+							matchesValue(takes, value.slice(prefix.length), valuePattern);
 					}));
 			});
 			if (inlineIndex >= 0) {

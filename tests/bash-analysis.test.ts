@@ -64,11 +64,49 @@ test("CLI facts classify redirects conservatively", async () => {
 	for (const [suffix, redirects] of [
 		["", "none"], [" < input", "read"], [" >/dev/null", "discard"], [" 2>/dev/null", "discard"],
 		[" &>>/dev/null", "discard"], [" > output", "write"], [" >> output", "write"],
-		[" >|/dev/null", "write"], [" 2>&1", "unknown"], [" 0<&3", "unknown"],
+		[" >|/dev/null", "write"], [" 2>&1", "none"], [" 0<&3", "unknown"],
 		[" > output 2>/dev/null", "write"], [" < input >/dev/null", "discard"],
 	]) {
 		const command = `fd .${suffix}`;
 		assert.equal((await analyzeBash(command)).commands[0].cliFacts?.redirects, redirects, command);
+	}
+});
+
+test("literal stderr duplication is non-file in commands and pipeline layouts", async () => {
+	for (const source of [
+		"rg needle 2>&1", "rg needle 2>& 1", "rg needle 2>&1 | head -n 1",
+		"rg needle | head -n 1 2>&1", "rg needle 2>&1 | head -n 1 2>&1",
+		"rg needle 2>&1; head -n 1 README.md", "rg needle 2>&1 && head -n 1 README.md",
+	]) {
+		for (const separateWrites of [false, true]) {
+			const analysis = await analyzeBash(source, process.cwd(), separateWrites);
+			assert.equal(analysis.commands.length, source.includes("head") ? 2 : 1, source);
+			for (const risk of analysis.commands) {
+				assert.equal(risk.cliFacts?.redirects, "none", source);
+				assert.equal(risk.reason, "no matching Bash allow rule", source);
+				assert.equal(risk.writeRedirects?.length ?? 0, 0, source);
+			}
+		}
+	}
+});
+
+test("stderr duplication does not hide unsupported descriptors or file writes", async (t) => {
+	const { cwd } = await fixture(t);
+	for (const redirect of ["1>&2", "2>&3", "3>&1", "2>&-", "2>&$FD", '2>&"1"', "2>&1-", "0<&1"]) {
+		const source = `rg needle ${redirect} 2>&1`;
+		const analysis = await analyzeBash(source, cwd, true);
+		assert.notEqual(analysis.commands[0].cliFacts?.redirects, "none", source);
+		assert.equal(analysis.commands[0].writeRedirects?.length ?? 0, 0, source);
+	}
+	for (const source of [
+		"rg needle > ../output 2>&1", "rg needle 2>&1 > ../output",
+		"rg needle | head -n 1 > ../output 2>&1", "rg needle 2>&1 | head -n 1 > ../output",
+	]) {
+		const analysis = await analyzeBash(source, cwd, true);
+		assert.deepEqual(analysis.commands.flatMap((risk) => risk.writeRedirects ?? []).map(({ target }) => target), [join(cwd, "..", "output")], source);
+		assert.ok(analysis.commands.every((risk) => risk.cliFacts?.redirects === "none"), source);
+		const combined = await analyzeBash(source, cwd);
+		assert.ok(combined.commands.some((risk) => risk.cliFacts?.redirects === "write" || /redirection|file_redirect/.test(risk.reason)), source);
 	}
 });
 

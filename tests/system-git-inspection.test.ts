@@ -32,6 +32,8 @@ const inspections = [
 	["git status --ignored --no-renames", "git.status"],
 	["git log --graph --oneline -4", "git.log"],
 	["git show --name-status HEAD", "git.show"],
+	["git show -s --format=%s v0.29.0", "git.show"],
+	["git tag --sort=-version:refname", "git.tag-list"],
 	["git ls-tree -l --full-name HEAD", "git.ls-tree"],
 ] as const;
 
@@ -44,6 +46,7 @@ test("named Git inspections match existing bounded System rules", async () => {
 		assert.equal(await run(source), undefined, source);
 		assert.equal(await run(`${source} 2>/dev/null`), undefined, source);
 		assert.equal(await run(`${source} | wc -l`), undefined, source);
+		assert.equal(await run(`${source} 2>&1 | wc -l`), undefined, source);
 		const deny = compileStoredBashRule(`^${source}$`, "session", "deny");
 		assert.match((await confirmShell(ctx, source, [], [deny], config))?.reason ?? "", /denied by/);
 		const disabled = { ...config, allowRules: config.allowRules.filter((entry) => entry !== rule) };
@@ -99,7 +102,9 @@ test("Git inspection additions do not approve writes, execution options, or foll
 		"git status --ignored=unknown", "git status --ignored README.md",
 		"git log --graph --show-signature", "git show --patch --textconv",
 		"git ls-tree -dl HEAD", "git ls-tree --full-name --format='%(objectname)' HEAD",
-		"git for-each-ref", "git check-ignore README.md", "git tag --sort=-version:refname",
+		"git for-each-ref", "git check-ignore README.md",
+		"git tag --sort=-version:refname new-tag", "git tag --sort=refname", "git tag --sort=-version:refname --delete v0.29.0",
+		"git show -s --format=%B HEAD", "git show -s --format %s HEAD",
 	]) assert.equal((await run(source))?.block, true, source);
 });
 

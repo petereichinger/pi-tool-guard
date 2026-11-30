@@ -8,7 +8,7 @@ import { isSimplePathGlob, staticShellWord } from "./shell-word.ts";
 import { isInside } from "./path-policy.ts";
 import { physicalShellPath, shellDirectory } from "./shell-path.ts";
 import { getBashParser } from "./tree-sitter.ts";
-import { bashWriteRedirect, isBashDiscardDestination, type BashWriteRedirect } from "./bash-write-redirect.ts";
+import { bashWriteRedirect, isBashDiscardDestination, isBashStderrToStdoutRedirect, type BashWriteRedirect } from "./bash-write-redirect.ts";
 import type { BashAnalysisEvaluation, BashCommandRisk, BashAnalysis } from "./types.ts";
 
 function isDiscardRedirect(node: any): boolean {
@@ -22,7 +22,7 @@ function isDiscardRedirect(node: any): boolean {
 
 function hasWritingRedirectNode(node: any, separateRedirects?: ReadonlySet<number>): boolean {
 	if (node.type === "file_redirect") {
-		if (separateRedirects?.has(node.startIndex) || isDiscardRedirect(node)) return false;
+		if (separateRedirects?.has(node.startIndex) || isDiscardRedirect(node) || isBashStderrToStdoutRedirect(node)) return false;
 		return (node.children ?? []).some((child: any) => [">", ">>", ">|", "&>", "&>>", "<>", ">&"].includes(child.type));
 	}
 	return (node.children ?? []).some((child: any) => hasWritingRedirectNode(child, separateRedirects));
@@ -138,7 +138,7 @@ function cliCommandFacts(node: any, context: BashCommandContext | undefined, sep
 	if (!args) return undefined;
 	let redirects: CliCommandFacts["redirects"] = "none";
 	for (const redirect of segment.descendantsOfType("file_redirect")) {
-		if (separateRedirects.has(redirect.startIndex)) continue;
+		if (separateRedirects.has(redirect.startIndex) || isBashStderrToStdoutRedirect(redirect)) continue;
 		const destination = redirect.childForFieldName("destination");
 		const operator = (redirect.children ?? []).find((child: any) =>
 			["<", ">", ">>", ">|", "&>", "&>>", "<>", ">&", "<&"].includes(child.type))?.type;
@@ -226,7 +226,7 @@ function collectUnrepresentedRisks(
 ): void {
 	if (["command", "test_command", "declaration_command", "unset_command", "comment"].includes(node.type)) return;
 	if (node.type === "file_redirect") {
-		if (separateRedirects.has(node.startIndex)) return;
+		if (separateRedirects.has(node.startIndex) || isBashStderrToStdoutRedirect(node)) return;
 		if (node.parent?.type === "redirected_statement" && representedRedirects.has(redirectStatementKey(node.parent))) return;
 		const destination = node.childForFieldName("destination");
 		if ((node.children.some((child: any) => child.type === "<") || isDiscardRedirect(node)) &&
@@ -383,7 +383,7 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 		const { writes, removed } = await readWriteRedirects(owner, redirects, ending.context);
 		if (!writes.length) continue;
 		if (owner.childForFieldName("body")?.type === "list") {
-			if (removed.length !== redirects.filter((redirect) => !isDiscardRedirect(redirect)).length) continue;
+			if (removed.length !== redirects.filter((redirect) => !isDiscardRedirect(redirect) && !isBashStderrToStdoutRedirect(redirect)).length) continue;
 			separatedLists.add(owner.endIndex);
 		}
 		for (const redirect of removed) separateRedirects.add(redirect.startIndex);

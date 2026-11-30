@@ -78,7 +78,7 @@ async function assertBlocked(result: Awaited<ReturnType<typeof confirmShell>>, c
 
 test("default System set preserves stable shipped rule IDs", async () => {
 	const defaultIds = [
-		"pwd.print", "true.exit", "false.exit", "ls.list", "wc.count", "cat.read", "head.read", "head.legacy-lines",
+		"bash.version", "pwd.print", "true.exit", "false.exit", "ls.list", "wc.count", "cat.read", "head.read", "head.legacy-lines",
 		"tail.read", "tail.legacy-lines", "fd.search", "colon.noop", "echo.print", "printf.print", "test.empty", "test.n", "test.z",
 		"bracket.empty", "bracket.n", "bracket.z", "command.short-lookup", "command.verbose-lookup", "cd.inside", "whoami.print",
 		"id.print", "uname.print", "which.lookup", "whereis.lookup", "type.lookup", "date.print", "ps.print", "ps.aux", "stat.inspect",

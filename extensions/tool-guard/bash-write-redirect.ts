@@ -5,6 +5,14 @@ import { staticShellWord } from "./shell-word.ts";
 
 export type BashWriteRedirect = { cwd: string; destination: string; target: string; redirect: string; source: string };
 
+export function isBashStderrToStdoutRedirect(node: any): boolean {
+	const [descriptor, operator, destination] = node.children ?? [];
+	return node.type === "file_redirect" && !node.hasError && node.children.length === 3 &&
+		descriptor?.type === "file_descriptor" && descriptor.text === "2" &&
+		operator?.type === ">&" && destination?.text === "1" &&
+		node.childrenForFieldName("destination").length === 1;
+}
+
 const specialPath = /^\/(?:proc|sys|dev\/(?:fd|tcp|udp|std(?:in|out|err)))(?:\/|$)/;
 
 export function isBashDiscardDestination(source: string, platform: NodeJS.Platform = process.platform): boolean {

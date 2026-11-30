@@ -166,7 +166,9 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 			(Object.hasOwn(option, "valuePattern") && (option.takes === "none" || !validPattern(option.valuePattern)))) return invalid();
 		hasNumericShorthand ||= option.numericShorthand === true;
 		for (const name of option.names) {
-			if (typeof name !== "string" || !/^(?:-[A-Za-z0-9]|--[A-Za-z0-9][A-Za-z0-9-]*)(?![\s\S])/.test(name) || names.has(name)) return invalid();
+			if (typeof name !== "string" || names.has(name) ||
+				(!/^(?:-[A-Za-z0-9]|--[A-Za-z0-9][A-Za-z0-9-]*)(?![\s\S])/.test(name) &&
+					!(option.takes === "none" && /^--[A-Za-z0-9][A-Za-z0-9-]*=[^\s\0]+(?![\s\S])/.test(name)))) return invalid();
 			names.add(name);
 		}
 		const common = { names: [...option.names], ...(typeof option.maxOccurrences === "number" ? { maxOccurrences: option.maxOccurrences } : {}) };

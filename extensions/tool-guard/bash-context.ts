@@ -4,6 +4,7 @@ import { expandLiteralBraceArgument } from "./bash-brace-expansion.ts";
 import { physicalShellPath, shellDirectory } from "./shell-path.ts";
 import { isSimplePathGlob, staticShellWord } from "./shell-word.ts";
 import { sameShellNode } from "./shell-node.ts";
+import { isBashStderrToStdoutRedirect } from "./bash-write-redirect.ts";
 
 export type BashCommandContext = { cwd: string; env: Record<string, string | undefined>; exportedNames: ReadonlySet<string>; pipelineStage?: true };
 type Outcomes = { success?: BashCommandContext; failure?: BashCommandContext };
@@ -198,7 +199,7 @@ export async function bashCommandContexts(
 			const changesContext = !name || (SHELL_CONTEXT_COMMANDS.has(name) && !(name === "set" && enablesOnlyPipefail(node, current))) ||
 				current?.exportedNames.has(`BASH_FUNC_${name}%%`) ||
 				(node.namedChildren ?? []).some((child: any) => child.type === "variable_assignment" ||
-					(staticShellWord(child.text, current?.env) === undefined && !isSimplePathGlob(child.text) &&
+					(!isBashStderrToStdoutRedirect(child) && staticShellWord(child.text, current?.env) === undefined && !isSimplePathGlob(child.text) &&
 						expandLiteralBraceArgument(child.text) === undefined));
 			const state = changesContext ? undefined : current;
 			return { success: state, failure: state };

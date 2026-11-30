@@ -238,6 +238,8 @@
           "options": [
             { "names": ["-a", "--absolute-path"], "takes": "none" },
             { "names": ["-H", "--hidden"], "takes": "none" },
+            { "names": ["-I", "--no-ignore"], "takes": "none" },
+            { "names": ["-E", "--exclude"], "takes": "token", "attached": true, "maxOccurrences": 16 },
             { "names": ["-d", "--max-depth"], "takes": "unsigned-integer" },
             { "names": ["-p", "--full-path"], "takes": "none" },
             { "names": ["-t", "--type"], "takes": "token", "valuePattern": "f|file|d|dir|directory|l|symlink|s|socket|p|pipe|b|block-device|c|char-device|x|executable|e|empty" },
@@ -248,6 +250,7 @@
             { "names": ["-g", "--glob"], "takes": "none" },
             { "names": ["--max-results"], "takes": "unsigned-integer", "attached": true }
           ],
+          "shortClusters": true,
           "operands": {
             "type": "known-value",
             "min": 0
@@ -1685,6 +1688,7 @@
             { "takes": "none", "names": ["--name-only"] },
             { "takes": "none", "names": ["--oneline"] },
             { "takes": "none", "names": ["--no-patch", "-s"] },
+            { "takes": "none", "names": ["--format=%s"] },
             { "takes": "none", "names": ["--no-ext-diff"] },
             { "takes": "none", "names": ["--no-textconv"] }
           ],
@@ -1913,7 +1917,8 @@
         "gitTarget": "resolved",
         "arguments": {
           "options": [
-            { "takes": "none", "names": ["-l", "--list"] }
+            { "takes": "none", "names": ["-l", "--list"] },
+            { "takes": "none", "names": ["--sort=-version:refname"] }
           ],
           "prefix": ["tag"],
           "operands": {
@@ -1978,6 +1983,21 @@
         ],
         "excludedNamePrefixes": ["BASH_", "COMP_", "DYLD_", "LC_", "LD_", "READLINE_"],
         "envAbsent": ["BASH_ENV", "ENV", "SHELLOPTS"]
+      }
+    },
+    {
+      "id": "bash.version",
+      "description": "Show the Bash version without running a script",
+      "bashCommand": {
+        "executable": ["bash"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "prefix": ["--version"],
+          "options": [],
+          "operands": { "type": "known-value", "min": 0, "max": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
       }
     }
   ]

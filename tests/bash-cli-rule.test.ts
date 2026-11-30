@@ -97,6 +97,17 @@ test("clusters accept only declared no-value short options and reject duplicate 
 	]);
 });
 
+test("literal long options with an attached value require the complete argument", () => {
+	const input = spec();
+	input.bashCommand.arguments.options.push({ names: ["--sort=-version:refname"], takes: "none" });
+	const rule = compileCliRule(input);
+	assert.deepEqual(rule, input);
+	check(rule, true, [["--sort=-version:refname"]]);
+	check(rule, false, [["--sort=refname"], ["--sort", "-version:refname"], ["--sort=-version:refname", "--sort=-version:refname"]]);
+	input.bashCommand.arguments.options[3] = { names: ["--sort=-version:refname"], takes: "token" };
+	assert.throws(() => compileCliRule(input), /Invalid Bash CLI rule/);
+});
+
 test("attached numeric values use each declared alias's exact syntax", () => {
 	const input = spec();
 	input.bashCommand.arguments.options[2] = { names: ["-n", "--lines"], takes: "unsigned-integer", attached: true };
@@ -186,7 +197,7 @@ test("new fields enforce literal true, strict keys, and numeric-only attached va
 		Object.assign(input.bashCommand.arguments, { [field]: true });
 		assert.throws(() => compileCliRule(input), /Invalid Bash CLI rule/);
 	}
-	for (const names of [["-a", "-a"], ["-a", "--all"], ["-ab"], ["--lines=20"]]) {
+	for (const names of [["-a", "-a"], ["-a", "--all"], ["-ab"], ["--lines="], ["--lines=two words"]]) {
 		const input = enabled();
 		input.bashCommand.arguments.options.push({ names, takes: "none" });
 		assert.throws(() => compileCliRule(input), /Invalid Bash CLI rule/);

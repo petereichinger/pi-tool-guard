@@ -36,6 +36,17 @@ test("shipped policy approves only supported fd search layouts", async () => {
 	}
 });
 
+test("fd exclusions and the Bash version query use bounded System rules", async () => {
+	const config = await loadConfigs(ctx);
+	for (const source of ["fd -HI -E .git -E node_modules . docs", "fdfind --no-ignore --exclude='*.tmp' .", "bash --version | head -1"]) {
+		assert.equal(await check(source, config), undefined, source);
+	}
+	for (const source of [
+		"fd -HIx echo", "fd -HIX echo", "fd -E --exec echo", "fd --exclude", "fd -HI . --exec echo",
+		`fd ${"-E skip ".repeat(17)}.`, "bash -c 'pwd'", "bash --version script.sh", "bash -c 'pwd' --version",
+	]) assert.equal((await check(source, config))?.block, true, source);
+});
+
 test("System rules check both expanded and literal brace operands without changing redirect or deny precedence", async () => {
 	const config = await loadConfigs(ctx);
 	for (const source of ["cat {a,b}.txt", "wc -l {src,test}/{a,b}.ts", "cat {a,b} | wc -l", "cat {a,b} 2>/dev/null"]) {
@@ -180,13 +191,13 @@ test("simple pipelines match per stage while preserving redirect, deny, and cont
 	for (const source of [
 		"head -n20 README.md | wc -l", "cat < input | head -n2 | wc -l", "pwd && fd . | wc -l",
 		"cat README.md |& wc -l", "cat README.md | wc -l 2>/dev/null", "cat README.md >/dev/null | wc -l",
-		"cat README.md | wc -l >/dev/null | head -n3",
+		"cat README.md | wc -l >/dev/null | head -n3", "cat | wc >/dev/null 2>&1", "cat 2>&1 | wc -l",
 	]) {
 		assert.equal(await check(source, config), undefined, source);
 	}
 	for (const source of [
 		"cat README.md > out | wc -l", "cat README.md | wc -l > out", "cat < input | wc -l > out", "cat | wc > out | head",
-		"cat | wc 0<&3", "cat | wc >| out", "cat | wc >/dev/null 2>&1", "cat | wc < $UNRESOLVED_INPUT",
+		"cat | wc 0<&3", "cat | wc >| out", "cat | wc >/dev/null 2>&3", "cat | wc < $UNRESOLVED_INPUT",
 		"cat | wc <<< text", "cat | (wc -l)", "cat | fd -x echo", "cat | wc --unknown", "cat | wc -l | rm out",
 		"cat | wc -l && pwd", "export HOME=/tmp; fd . ~/docs | wc -l",
 	]) {

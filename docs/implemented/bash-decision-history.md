@@ -6,9 +6,18 @@ The guard appends a versioned record with the outcome of the whole request and t
 
 ## Command retention and compatibility
 
-Version 2 records persist the exact requested Bash command for all call types, including top-level, nested, and delegated calls. Each analyzed item retains its original command text, before Git normalization when available. Manual action indexes therefore map to the commands they concern. An item that needed Bash approval includes the analyzer's `approvalReason`, even if a later evaluation matches a saved rule. The export does not infer reasons for older records. New records have no item or action size caps.
+Version 2 records persist the exact requested Bash command for all call types, including top-level, nested, and delegated calls. Each analyzed item retains its original command text, before Git normalization when available. Manual action indexes therefore map to the commands they concern. An item that needed Bash approval includes the `approvalReason` shown in the prompt, even if a later evaluation matches a saved rule. The export does not infer reasons for older records. New records have no item or action size caps.
 
 Legacy version 1 records retain their recorded metadata, including any truncated flag. Export can recover their exact full command only from an unambiguous matching top-level Bash transcript entry. Otherwise the record remains metadata-only. Recovery does not restore item or action details omitted from the legacy record.
+
+## Git approval reasons
+
+When a Git command needs approval and has no more specific shell syntax reason, Tool Guard can report:
+
+- **Git target could not be resolved.** This is different from a resolved target that is not trusted.
+- **Configured Git helpers require the current trusted worktree for an otherwise matching rule.** An active allow rule matched all other conditions but rejected potential helpers on this target.
+
+These reasons do not change authorization or expose raw environment values or Git config contents.
 
 ## Review with another agent
 

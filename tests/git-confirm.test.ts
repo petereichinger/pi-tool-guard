@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { confirmShell } from "../extensions/tool-guard/bash-confirm.ts";
+import { captureBashDecision } from "../extensions/tool-guard/bash-decision-history.ts";
+import { buildBashHistoryExport } from "../extensions/tool-guard/bash-history-export.ts";
 import { loadSystemPolicy } from "../extensions/tool-guard/system-policy.ts";
 import { exactRuleSource } from "../extensions/tool-guard/rule-utils.ts";
 import type { BashRule, GitTarget, LoadedConfigState } from "../extensions/tool-guard/types.ts";
@@ -276,7 +278,11 @@ test("unknown Git targets use the ordinary command prompt without normalization"
 	f.allow.push(rule("git status"), rule("git push"));
 	for (const command of ['git -C "$REPO" status', 'git -C "$REPO" push', "git -C missing status"]) {
 		f.ctx.hasUI = false;
-		assert.match((await f.run(command))?.reason ?? "", /no UI.*potentially harmful/);
+		const reason = (await f.run(command))?.reason ?? "";
+		assert.match(reason, /no UI.*potentially harmful/);
+		assert.ok(reason.includes(command.includes("$REPO")
+			? "command arguments use unresolved shell expansion"
+			: "Git target could not be resolved"), reason);
 		f.ctx.hasUI = true;
 		f.answers.push("Allow once");
 		assert.equal(await f.run(command), undefined);
@@ -290,6 +296,99 @@ test("unknown Git targets use the ordinary command prompt without normalization"
 	f.deny.push(rule(command, "deny"));
 	assert.match((await f.run(command))?.reason ?? "", /denied by/);
 	assertOperationPrompts(f.prompts, 3);
+});
+
+test("Git helper approval reasons require an otherwise matching active rule", async (t) => {
+	const f = await fixture(t);
+	f.ctx.hasUI = false;
+	await writeFile(join(f.target.gitDir, "config"), "[core]\n\tfsmonitor = monitor-fixture\n");
+	const source = "git -C repo status";
+	const helperReason = "configured Git helpers require the current trusted worktree";
+	const result = await f.run(source);
+	assert.equal(result?.block, true);
+	assert.ok(result?.reason.includes(helperReason), result?.reason);
+
+	for (const command of ["git -C repo push", "git -C repo status --unknown", "git -C repo diff --ext-diff"]) {
+		const blocked = await f.run(command);
+		assert.equal(blocked?.block, true, command);
+		assert.match(blocked?.reason ?? "", /Approval required: no matching Bash allow rule/, command);
+		assert.ok(!blocked?.reason.includes(helperReason), command);
+	}
+	const withoutStatusRule = { ...f.config, allowRules: f.config.allowRules.filter((entry) => entry.cliRule?.id !== "git.status") };
+	assert.match((await confirmShell(f.ctx, source, [], [], withoutStatusRule))?.reason ?? "",
+		/Approval required: no matching Bash allow rule/);
+	assert.match((await confirmShell(f.ctx, source, [], [], f.config,
+		undefined, undefined, undefined, undefined, [], undefined, new Set(["default"])))?.reason ?? "",
+		/Approval required: no matching Bash allow rule/);
+
+	f.allow.push(rule("git status"));
+	assert.equal(await f.run(source), undefined);
+	f.deny.push(rule("git status", "deny"));
+	assert.match((await f.run(source))?.reason ?? "", /denied by/);
+	f.deny.length = 0;
+	f.sessionDenyTargets.push(f.target);
+	assert.match((await f.run(source))?.reason ?? "", /Git target denied/);
+	assert.deepEqual(f.prompts, []);
+});
+
+test("Git helper approval reasons use exact current trusted worktree identity", async (t) => {
+	const f = await fixture(t);
+	await writeFile(join(f.target.gitDir, "config"), "[core]\n\tfsmonitor = monitor-fixture\n");
+	const source = "git -C repo status";
+	for (const trustedGitTarget of [undefined, { gitDir: f.target.gitDir },
+		{ ...f.target, workTree: f.root }, { ...f.target, gitDir: join(f.root, "other.git") }]) {
+		const result = await confirmShell({ ...f.ctx, hasUI: false, isProjectTrusted: () => true }, source, [], [],
+			{ ...f.config, trustedGitTarget });
+		assert.equal(result?.block, true);
+		assert.match(result?.reason ?? "", /configured Git helpers require the current trusted worktree/);
+	}
+	const config = { ...f.config, trustedGitTarget: f.target };
+	assert.equal(await confirmShell({ ...f.ctx, hasUI: false, isProjectTrusted: () => true }, source, [], [], config), undefined);
+	for (const isProjectTrusted of [undefined, () => false]) {
+		const result = await confirmShell({ ...f.ctx, hasUI: false, isProjectTrusted }, source, [], [], config);
+		assert.equal(result?.block, true);
+		assert.match(result?.reason ?? "", /configured Git helpers require the current trusted worktree/);
+	}
+});
+
+test("Git approval reasons survive manual approval and history export", async (t) => {
+	const f = await fixture(t);
+	await writeFile(join(f.target.gitDir, "config"), "[core]\n\tfsmonitor = monitor-fixture\n");
+	for (const [source, reason] of [
+		["git -C missing status", "Git target could not be resolved"],
+		["git -C repo status", "configured Git helpers require the current trusted worktree for an otherwise matching rule"],
+		["git -C repo push", "no matching Bash allow rule"],
+	]) {
+		const history = captureBashDecision({ toolCallId: "git-approval" }, source);
+		f.answers.push("Allow once");
+		assert.equal(await confirmShell(f.ctx, source, [], [], f.config,
+			undefined, undefined, undefined, undefined, [], history), undefined);
+		const exported = JSON.parse(buildBashHistoryExport({
+			sessionManager: { getBranch: () => [{ type: "custom", customType: "tool-guard:bash-decision", data: history.record }] },
+		} as any, {}));
+		assert.equal(exported.records.length, 1);
+		assert.equal(exported.records[0].command, source);
+		assert.equal(exported.records[0].outcome, "allowed");
+		assert.equal(exported.records[0].items[0].approvalReason, reason);
+		assert.equal(exported.records[0].items[0].decision, "approved-once");
+		assert.ok(f.prompts.at(-1)?.title.includes(`Approval required: ${reason}`));
+	}
+	assertOperationPrompts(f.prompts, 3);
+});
+
+test("Git diagnostics retain existing syntax reasons", async (t) => {
+	const f = await fixture(t);
+	f.ctx.hasUI = false;
+	await writeFile(join(f.target.gitDir, "config"), "[core]\n\tfsmonitor = monitor-fixture\n");
+	for (const [source, reason] of [
+		['git -C "$REPO" status', "command arguments use unresolved shell expansion"],
+		["MODE=fixture git -C repo status", "inline shell environment assignment"],
+		["git -C repo status > output", "writes via shell redirection"],
+	]) {
+		const result = await f.run(source);
+		assert.equal(result?.block, true, source);
+		assert.ok(result?.reason.includes(`Approval required: ${reason}`), result?.reason);
+	}
 });
 
 test("normalized command denies do not match unresolved Git targets", async (t) => {

@@ -1,25 +1,26 @@
-import type { BashAssignmentFacts, CliCommandFacts } from "./bash-cli-rule.ts";
+import { isCliRuleBlockedOnlyByGitHelpers, type BashAssignmentFacts, type CliCommandFacts } from "./bash-cli-rule.ts";
 import type { BashArgumentCommand } from "./bash-argument-rules.ts";
 import { matchingBashRule } from "./rule-utils.ts";
 import { systemSetForRule } from "./system-policy.ts";
-import type { BashAnalysis, BashAnalysisEvaluation, BashCommandRisk, BashRule, BashRuleDecision, GitTarget, LoadedConfigState } from "./types.ts";
+import type { BashAnalysis, BashAnalysisEvaluation, BashCommandRisk, BashRule, EvaluatedBashCommand, LoadedConfigState } from "./types.ts";
 
-function bashRuleDecisionForCommand(
+function evaluateCommandRules(
 	item: BashCommandRisk,
 	sessionAllowRules: BashRule[],
 	sessionDenyRules: BashRule[],
 	config: LoadedConfigState,
 	pausedSystemSets: ReadonlySet<string> | undefined,
-	gitTarget: GitTarget | undefined,
+	allowedOnce: boolean,
 	argumentCommand: BashArgumentCommand | undefined,
 	facts?: CliCommandFacts,
 	assignmentFacts?: BashAssignmentFacts,
-): BashRuleDecision | undefined {
+): Pick<EvaluatedBashCommand, "reason" | "ruleDecision"> {
 	const denyRules = [...sessionDenyRules, ...config.denyRules];
-	const { command, originalCommand, redirectedCommand, denyCommands = [] } = item;
+	const { command, originalCommand, redirectedCommand, denyCommands = [], reason, git } = item;
+	const gitTarget = git?.target;
 	for (const text of new Set([command, originalCommand, redirectedCommand, ...denyCommands])) {
 		const deny = text === undefined ? undefined : matchingBashRule(text, denyRules);
-		if (deny) return { type: "deny", rule: deny };
+		if (deny) return { reason, ruleDecision: { type: "deny", rule: deny } };
 	}
 	const current = config.trustedGitTarget;
 	const isCurrentTrustedGitTarget = current?.workTree !== undefined && gitTarget !== undefined &&
@@ -29,9 +30,17 @@ function bashRuleDecisionForCommand(
 		return !set || (!pausedSystemSets?.has(set) && (set !== "git-workflow" || isCurrentTrustedGitTarget));
 	});
 	const gitFacts: CliCommandFacts | undefined = facts && isCurrentTrustedGitTarget ? { ...facts, gitTargetIsCurrentTrusted: true } : facts;
-	const allow = matchingBashRule(command, [...sessionAllowRules, ...availableAllows], argumentCommand, gitFacts, assignmentFacts, redirectedCommand);
-	if (allow) return { type: "allow", rule: allow };
-	return undefined;
+	const allowRules = [...sessionAllowRules, ...availableAllows];
+	const allow = matchingBashRule(command, allowRules, argumentCommand, gitFacts, assignmentFacts, redirectedCommand);
+	if (allow) return { reason, ruleDecision: { type: "allow", rule: allow } };
+	if (!allowedOnce && git && reason === "no matching Bash allow rule") {
+		if (!gitTarget) return { reason: "Git target could not be resolved" };
+		if (!isCurrentTrustedGitTarget && facts?.gitTargetResolved && !facts.gitExternalHelpersAbsent && allowRules.some(({ cliRule }) =>
+			cliRule && "bashCommand" in cliRule && isCliRuleBlockedOnlyByGitHelpers(cliRule, facts))) {
+			return { reason: "configured Git helpers require the current trusted worktree for an otherwise matching rule" };
+		}
+	}
+	return { reason };
 }
 
 export function evaluateBashAnalysis(
@@ -43,16 +52,19 @@ export function evaluateBashAnalysis(
 	argumentCommands?: ReadonlyMap<string, BashArgumentCommand | undefined>,
 	pausedSystemSets?: ReadonlySet<string>,
 ): BashAnalysisEvaluation {
-	const commands = analysis.commands.map((item, index) => ({
-		...item,
-		index,
-		allowedOnce: allowedOnceIndexes.has(index),
-		ruleDecision: bashRuleDecisionForCommand(
-			item, sessionAllowRules, sessionDenyRules, config, pausedSystemSets, item.git?.target,
-			argumentCommands?.get(item.command), analysis.parserAvailable ? item.cliFacts : undefined,
-			analysis.parserAvailable ? item.assignmentFacts : undefined,
-		),
-	}));
+	const commands = analysis.commands.map((item, index) => {
+		const allowedOnce = allowedOnceIndexes.has(index);
+		return {
+			...item,
+			index,
+			allowedOnce,
+			...evaluateCommandRules(
+				item, sessionAllowRules, sessionDenyRules, config, pausedSystemSets, allowedOnce,
+				argumentCommands?.get(item.command), analysis.parserAvailable ? item.cliFacts : undefined,
+				analysis.parserAvailable ? item.assignmentFacts : undefined,
+			),
+		};
+	});
 	const denied = commands.find((item) => item.ruleDecision?.type === "deny");
 	const pendingDangerous = commands.filter((item) => !item.allowedOnce && item.ruleDecision === undefined);
 	return { commands, denied, pendingDangerous };

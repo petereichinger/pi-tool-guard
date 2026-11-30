@@ -214,6 +214,21 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 }
 
 export function matchesCliRule(rule: CliRuleSpec, facts: CliCommandFacts): boolean {
+	return !failsGitHelperCheck(rule, facts) && matchesCliRuleOtherwise(rule, facts);
+}
+
+export function isCliRuleBlockedOnlyByGitHelpers(rule: CliRuleSpec, facts: CliCommandFacts): boolean {
+	return failsGitHelperCheck(rule, facts) && matchesCliRuleOtherwise(rule, facts);
+}
+
+function failsGitHelperCheck(rule: CliRuleSpec, facts: CliCommandFacts): boolean {
+	const helperPolicy = rule.bashCommand.gitExternalHelpers;
+	const allowsConfiguredHelpers = facts.gitTargetIsCurrentTrusted && (helperPolicy === "absent-or-trusted" ||
+		(helperPolicy === "absent-or-trusted-defaults" && facts.gitOnlyStandardHelpers));
+	return Boolean(helperPolicy && !facts.gitExternalHelpersAbsent && !allowsConfiguredHelpers);
+}
+
+function matchesCliRuleOtherwise(rule: CliRuleSpec, facts: CliCommandFacts): boolean {
 	// Bash can disable brace expansion; the same rule must cover either argument vector.
 	return matchesCliInvocation(rule, facts) && (!facts.withoutBraceExpansion ||
 		matchesCliInvocation(rule, { ...facts, absolutePathGlobIndexes: undefined, relativePathGlobIndexes: undefined, ...facts.withoutBraceExpansion }));
@@ -223,11 +238,7 @@ function matchesCliInvocation(rule: CliRuleSpec, facts: CliCommandFacts): boolea
 	if (!rule.bashCommand.executable.includes(facts.executable) ||
 		!["none", "read", "discard"].includes(facts.redirects) || !Array.isArray(facts.argv) ||
 		!Array.from(facts.argv).every((value) => typeof value === "string" && !value.includes("\0"))) return false;
-	const helperPolicy = rule.bashCommand.gitExternalHelpers;
-	const allowsConfiguredHelpers = facts.gitTargetIsCurrentTrusted && (helperPolicy === "absent-or-trusted" ||
-		(helperPolicy === "absent-or-trusted-defaults" && facts.gitOnlyStandardHelpers));
 	if ((rule.bashCommand.gitTarget && !facts.gitTargetResolved) ||
-		(helperPolicy && !facts.gitExternalHelpersAbsent && !allowsConfiguredHelpers) ||
 		(rule.bashCommand.cwdDestination && facts.cwdDestination !== rule.bashCommand.cwdDestination) ||
 		(rule.bashCommand.envAbsent && (!facts.envKeys || rule.bashCommand.envAbsent.some((name) => facts.envKeys!.has(name))))) return false;
 	const { options, operands, terminator, shortClusters, prefix = [], leadingOptionPattern, leadingOperands = [], allowOptionLikeOperands } = rule.bashCommand.arguments;

@@ -35,6 +35,7 @@ const inspections = [
 	["git show -s --format=%s v0.29.0", "git.show"],
 	["git tag --sort=-version:refname", "git.tag-list"],
 	["git ls-tree -l --full-name HEAD", "git.ls-tree"],
+	["git blame -L 10,20 README.md", "git.blame"],
 ] as const;
 
 test("named Git inspections match existing bounded System rules", async () => {
@@ -57,6 +58,27 @@ test("named Git inspections match existing bounded System rules", async () => {
 		"git log --reverse --name-only -4", "git log --no-patch HEAD", "git show --patch HEAD",
 		"git show --numstat HEAD", "git ls-tree -d HEAD dir",
 	]) assert.equal(await run(source), undefined, source);
+});
+
+test("git blame accepts literal ranges and read-only inspection options", async () => {
+	const { run } = await fixture("blame");
+	for (const source of [
+		"git blame README.md", "git blame HEAD -- 'file with spaces'", "git blame -L10,20 -- -file",
+		"git blame -L 10 README.md", "git blame -L ,20 README.md", "git blame -L 10, README.md",
+		"git blame -L 10,+3 -L20,-2 README.md", "git blame -L '/^start/,/^end$/' -L '^:section' -- README.md",
+		`git blame ${Array.from({ length: 24 }, (_, i) => `-L${i + 1},${i + 1}`).join(" ")} -- README.md`,
+		"git blame -wfn --line-porcelain -- README.md", "git blame --reverse HEAD~1..HEAD -- README.md",
+		"git blame -M20 -C -C30 -C --abbrev=12 --diff-algorithm=histogram README.md",
+		"git blame --first-parent --no-textconv --ignore-rev=HEAD~2 --ignore-rev HEAD~3 -- README.md",
+		"git blame --ignore-revs-file '' --ignore-revs-file .git-blame-ignore-revs README.md",
+		"git blame --contents=working-copy -- README.md", "git blame -S revisions -- README.md",
+	]) assert.equal(await run(source), undefined, source);
+	for (const source of [
+		"git blame -L", "git blame -L10,20", "git blame -L '' -- README.md", "git blame -L -- README.md",
+		"git blame -L $RANGE -- README.md", "git blame -Cbad README.md", "git blame --contents -- README.md",
+		"git blame --output=output README.md", "git blame --textconv README.md", "git blame --ext-diff README.md",
+		"git -C missing blame -L 10,20 -- README.md",
+	]) assert.equal((await run(source))?.block, true, source);
 });
 
 test("diff patch flags retain target checks and allow configured helpers in the trusted worktree", async () => {

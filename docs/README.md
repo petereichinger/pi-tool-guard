@@ -8,6 +8,7 @@
   - [Bash decision history](implemented/bash-decision-history.md): approval reasons, Git-specific diagnostics, and export.
 - [Planned](planned/): proposals and unfinished work. These notes do not describe current behavior.
   - [Manual review of System Bash rules](planned/manalyzer.md)
+  - [Bash `for` loop analysis](planned/bash-for-loops.md)
   - [System rule indexing](planned/system-rule-indexing.md)
   - [On-demand tool advisor](planned/tool-advisor.md)
 

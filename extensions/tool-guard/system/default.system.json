@@ -438,12 +438,11 @@
         "executable": ["command"],
         "redirects": "read-or-discard",
         "arguments": {
-          "options": [],
-          "prefix": ["-v"],
+          "options": [{ "names": ["-p"], "takes": "none" }],
+          "leadingOptionPattern": "-(?:v|pv|vp)",
           "operands": {
             "type": "known-value",
-            "min": 0,
-            "max": 16
+            "min": 0
           },
           "terminator": "--",
           "unknownOptions": "no-match"
@@ -457,13 +456,42 @@
         "executable": ["command"],
         "redirects": "read-or-discard",
         "arguments": {
-          "options": [],
-          "prefix": ["-V"],
+          "options": [{ "names": ["-p"], "takes": "none" }],
+          "leadingOptionPattern": "-(?:V|pV|Vp)",
           "operands": {
             "type": "known-value",
-            "min": 0,
-            "max": 16
+            "min": 0
           },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "command.default-path-short-lookup",
+      "description": "Look up shell commands using the default PATH",
+      "bashCommand": {
+        "executable": ["command"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["-p", "-v"],
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "command.default-path-verbose-lookup",
+      "description": "Describe shell command resolution using the default PATH",
+      "bashCommand": {
+        "executable": ["command"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["-p", "-V"],
+          "operands": { "type": "known-value", "min": 0 },
           "terminator": "--",
           "unknownOptions": "no-match"
         }
@@ -1865,15 +1893,42 @@
         "gitTarget": "resolved",
         "arguments": {
           "options": [
-            { "takes": "none", "names": ["--line-porcelain"] },
-            { "takes": "none", "names": ["--porcelain", "-p"] },
-            { "takes": "none", "names": ["-w"] },
-            { "takes": "none", "names": ["--no-progress"] }
+            { "names": ["-L"], "takes": "token", "attached": true, "valuePattern": "[\\s\\S]+", "maxOccurrences": "unlimited" },
+            { "names": ["--line-porcelain"], "takes": "none" },
+            { "names": ["--porcelain", "-p"], "takes": "none" },
+            { "names": ["-f", "--show-name"], "takes": "none" },
+            { "names": ["-n", "--show-number"], "takes": "none" },
+            { "names": ["-e", "--show-email"], "takes": "none" },
+            { "names": ["-b"], "takes": "none" },
+            { "names": ["-c"], "takes": "none" },
+            { "names": ["-t"], "takes": "none" },
+            { "names": ["-l"], "takes": "none" },
+            { "names": ["-s"], "takes": "none" },
+            { "names": ["-w"], "takes": "none" },
+            { "names": ["--incremental"], "takes": "none" },
+            { "names": ["--show-stats"], "takes": "none" },
+            { "names": ["--score-debug"], "takes": "none" },
+            { "names": ["--color-lines"], "takes": "none" },
+            { "names": ["--color-by-age"], "takes": "none" },
+            { "names": ["--progress", "--no-progress"], "takes": "none" },
+            { "names": ["--root"], "takes": "none" },
+            { "names": ["--first-parent"], "takes": "none" },
+            { "names": ["--reverse"], "takes": "none" },
+            { "names": ["--no-textconv"], "takes": "none" },
+            { "names": ["--abbrev"], "takes": "unsigned-integer", "attached": true, "optionalValue": true },
+            { "names": ["--diff-algorithm"], "takes": "token", "attached": true, "valuePattern": "default|myers|minimal|patience|histogram" },
+            { "names": ["-M"], "takes": "unsigned-integer", "attached": true, "optionalValue": true },
+            { "names": ["-C"], "takes": "unsigned-integer", "attached": true, "optionalValue": true, "maxOccurrences": 3 },
+            { "names": ["--ignore-rev"], "takes": "token", "attached": true, "valuePattern": "[\\s\\S]+", "maxOccurrences": "unlimited" },
+            { "names": ["--ignore-revs-file"], "takes": "token", "attached": true, "maxOccurrences": "unlimited" },
+            { "names": ["--contents"], "takes": "token", "attached": true, "valuePattern": "[\\s\\S]+" },
+            { "names": ["-S"], "takes": "token", "attached": true, "valuePattern": "[\\s\\S]+" }
           ],
           "prefix": ["blame"],
+          "shortClusters": true,
           "operands": {
             "type": "known-value",
-            "min": 0
+            "min": 1
           },
           "terminator": "--",
           "unknownOptions": "no-match"

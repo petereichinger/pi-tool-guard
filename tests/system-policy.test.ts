@@ -322,10 +322,18 @@ test("path and text utilities allow narrow stdout forms", async () => {
 
 test("command lookup forms do not approve command execution", async () => {
 	const config = await loadConfigs(ctx);
-	for (const source of ["command -v git od", "command -V -- man"]) {
+	for (const source of [
+		"command -v git od", "command -V -- man", "command -v git >/dev/null 2>&1",
+		"command -pv git", "command -vp git", "command -v -p git", "command -p -v git",
+		"command -pV git", "command -Vp git", "command -V -p git", "command -p -V git",
+		`command -v ${"git ".repeat(20)}od`,
+	]) {
 		assert.equal(await check(source, config), undefined, source);
 	}
-	for (const source of ["command git status", "command -p git status", "command -- git status", "command -v git > output"]) {
+	for (const source of [
+		"command git status", "command -p git status", "command -- git status", "command -p -- -v git",
+		"command git -v", "command -p git -v", "command -v git > output", "command -v $TOOL",
+	]) {
 		assert.equal((await check(source, config))?.block, true, source);
 	}
 });

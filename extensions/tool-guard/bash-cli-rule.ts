@@ -35,7 +35,7 @@ export type CliRuleSpec = {
 			leadingOptionPattern?: string;
 			leadingOperands?: string[];
 			allowOptionLikeOperands?: true;
-			options: ({ names: string[]; maxOccurrences?: number } & ({ takes: "none" } | { takes: OptionValue; attached?: true; numericShorthand?: true; valuePattern?: string }))[];
+			options: ({ names: string[]; maxOccurrences?: number | "unlimited" } & ({ takes: "none" } | { takes: OptionValue; attached?: true; optionalValue?: true; numericShorthand?: true; valuePattern?: string }))[];
 			shortClusters?: true;
 			operands: { type: "known-value"; min: number; max?: number; valuePattern?: string; absolutePathGlobs?: true; relativePathGlobs?: true | "after-operand" };
 			terminator: "--";
@@ -158,10 +158,11 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 	let hasNumericShorthand = false;
 	const options: CliRuleSpec["bashCommand"]["arguments"]["options"] = [];
 	for (const option of args.options) {
-		if (!record(option) || !keys(option, ["names", "takes"], ["attached", "numericShorthand", "valuePattern", "maxOccurrences"]) || !Array.isArray(option.names) || option.names.length === 0 ||
-			(Object.hasOwn(option, "maxOccurrences") && (!bound(option.maxOccurrences) || option.maxOccurrences < 1)) ||
+		if (!record(option) || !keys(option, ["names", "takes"], ["attached", "optionalValue", "numericShorthand", "valuePattern", "maxOccurrences"]) || !Array.isArray(option.names) || option.names.length === 0 ||
+			(Object.hasOwn(option, "maxOccurrences") && option.maxOccurrences !== "unlimited" && (!bound(option.maxOccurrences) || option.maxOccurrences < 1)) ||
 			(option.takes !== "none" && !valueTypes.includes(option.takes as OptionValue)) ||
 			(Object.hasOwn(option, "attached") && (option.attached !== true || option.takes === "none")) ||
+			(Object.hasOwn(option, "optionalValue") && (option.optionalValue !== true || option.attached !== true)) ||
 			(Object.hasOwn(option, "numericShorthand") && (option.numericShorthand !== true || option.takes !== "unsigned-integer" || hasNumericShorthand)) ||
 			(Object.hasOwn(option, "valuePattern") && (option.takes === "none" || !validPattern(option.valuePattern)))) return invalid();
 		hasNumericShorthand ||= option.numericShorthand === true;
@@ -171,10 +172,12 @@ export function compileCliRule(entry: unknown): CliRuleSpec {
 					!(option.takes === "none" && /^--[A-Za-z0-9][A-Za-z0-9-]*=[^\s\0]+(?![\s\S])/.test(name)))) return invalid();
 			names.add(name);
 		}
-		const common = { names: [...option.names], ...(typeof option.maxOccurrences === "number" ? { maxOccurrences: option.maxOccurrences } : {}) };
+		const common: { names: string[]; maxOccurrences?: number | "unlimited" } = { names: [...option.names] };
+		if (typeof option.maxOccurrences === "number" || option.maxOccurrences === "unlimited") common.maxOccurrences = option.maxOccurrences;
 		options.push(option.takes === "none"
 			? { ...common, takes: "none" }
 			: { ...common, takes: option.takes as OptionValue, ...(option.attached === true ? { attached: true } : {}),
+				...(option.optionalValue === true ? { optionalValue: true } : {}),
 				...(option.numericShorthand === true ? { numericShorthand: true } : {}),
 				...(typeof option.valuePattern === "string" ? { valuePattern: option.valuePattern } : {}) });
 	}
@@ -261,8 +264,10 @@ function matchesCliInvocation(rule: CliRuleSpec, facts: CliCommandFacts): boolea
 	const operandPattern = operands.valuePattern === undefined ? undefined : fullMatchRegex(operands.valuePattern);
 	const occurrences = new Map<number, number>();
 	const takeOption = (index: number) => {
+		const max = options[index]!.maxOccurrences ?? 1;
+		if (max === "unlimited") return true;
 		const count = (occurrences.get(index) ?? 0) + 1;
-		if (count > (options[index]!.maxOccurrences ?? 1)) return false;
+		if (count > max) return false;
 		occurrences.set(index, count);
 		return true;
 	};
@@ -284,7 +289,7 @@ function matchesCliInvocation(rule: CliRuleSpec, facts: CliCommandFacts): boolea
 			if (optionIndex >= 0) {
 				if (!takeOption(optionIndex)) return false;
 				const option = options[optionIndex];
-				if (option.takes !== "none") {
+				if (option.takes !== "none" && !option.optionalValue) {
 					const argument = literal(++index);
 					if (argument === undefined || !matchesValue(option.takes, argument, option.valuePattern)) return false;
 				}

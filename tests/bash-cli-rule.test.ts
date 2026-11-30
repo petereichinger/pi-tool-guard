@@ -142,6 +142,22 @@ test("numeric shorthand is opt-in, shares its option's value pattern and counts 
 	}
 });
 
+test("optional attached values do not consume the next option or operand", () => {
+	const input = spec();
+	input.bashCommand.arguments.options[2] = {
+		names: ["-n", "--lines"], takes: "unsigned-integer", attached: true, optionalValue: true, maxOccurrences: "unlimited",
+	};
+	const rule = compileCliRule(input);
+	assert.deepEqual(rule, input);
+	check(rule, true, [["-n", "--brief"], ["--lines", "file"], ["-n", "--lines=2", "-n3", "--lines"]]);
+	check(rule, false, [["-n", "--unknown"], ["--lines="], ["-nX"], ["-n", "file", "extra", "overflow"]]);
+	for (const change of [{ attached: undefined }, { optionalValue: false }, { maxOccurrences: "any" }]) {
+		const invalid = structuredClone(input);
+		Object.assign(invalid.bashCommand.arguments.options[2], change);
+		assert.throws(() => compileCliRule(invalid), /Invalid Bash CLI rule/);
+	}
+});
+
 test("attached parsing does not invent aliases or enable other numeric options", () => {
 	const input = spec();
 	input.bashCommand.arguments.options = [

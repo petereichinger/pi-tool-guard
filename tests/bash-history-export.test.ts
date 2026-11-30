@@ -107,6 +107,19 @@ test("malformed records are skipped and unknown properties cannot escape", () =>
 	assert.ok(!result.includes("SECRET"));
 });
 
+test("history preserves legacy regex and new invocation rule kinds", () => {
+	const items = ["regex", "invocation"].map((kind, index) => ({
+		index, command: "fixture check", decision: "allowed-rule", rule: { scope: "session", kind },
+	}));
+	const { ctx } = runtime([
+		decision("legacy", true, { items: items.map(({ command, ...item }) => item) }),
+		captured("structured", "fixture check", { items }),
+	]);
+	const { records } = JSON.parse(buildBashHistoryExport(ctx, {}));
+	assert.equal(records.length, 2);
+	for (const record of records) assert.deepEqual(record.items.map(({ rule }: any) => rule.kind), ["regex", "invocation"]);
+});
+
 test("limits are uncapped and only explicit pagination slices filtered records", () => {
 	const { ctx } = runtime(Array.from({ length: 25 }, (_, i) => decision(String(i), i % 2 === 0)));
 	const full = JSON.parse(buildBashHistoryExport(ctx, {}));

@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { invocation, invocationFromCommand } from "./fixtures/bash-rules.ts";
 import type { BashRule, GitTarget, LoadedConfigState } from "../extensions/tool-guard/types.ts";
 import { SESSION_SYSTEM_SETS_ENTRY_TYPE } from "../extensions/tool-guard/constants.ts";
 
@@ -86,7 +87,7 @@ test("default System set preserves stable shipped rule IDs", async () => {
 		"file.inspect", "du.measure", "df.measure", "cut.select", "cmp.compare", "comm.compare", "sort.print", "uniq.print", "diff.compare",
 		"less.help", "less.version", "more.help", "more.version", "grep.search", "jq.filter", "rg.search", "rg.search-no-config", "ag.search",
 		"realpath.resolve", "readlink.inspect", "basename.print", "dirname.print", "tr.translate", "paste.merge", "nl.number",
-		"sha256sum.compute", "od.dump", "man.locate", "help.print", "dirs.print", "umask.print",
+		"sha256sum.compute", "cksum.compute", "od.dump", "man.locate", "help.print", "dirs.print", "umask.print",
 		"find.paths", "find.print", "sed.select-lines", "awk.print", "git.status", "git.diff", "git.log", "git.show", "git.rev-parse",
 		"git.rev-list", "git.ls-files", "git.ls-tree", "git.grep", "git.worktree-list", "git.check-ignore", "git.blame", "git.branch-list", "git.tag-list", "git.remote-list", "shell.assign-local",
 	];
@@ -189,7 +190,7 @@ test("pausing git-workflow retains read-only decisions and explicit user allows"
 	const paused = new Set(["git-workflow"]);
 	for (const command of mutations) await assertBlocked(await f.run(command, config, paused), command);
 	for (const command of ["pwd", "git status", "git diff -- README.md other.md"]) assert.equal(await f.run(command, config, paused), undefined, command);
-	f.allow.push(compileStoredBashRule("^git add README\\.md$", "session", "allow"));
+	f.allow.push(compileStoredBashRule(invocation("git", "add", "README.md"), "session", "allow"));
 	assert.equal(await f.run(mutations[0], config, paused), undefined);
 	paused.clear();
 	assert.equal(await f.run("git add -A", config, paused), undefined);
@@ -316,7 +317,7 @@ test("System enabled false disables both sets while explicit user allows still w
 	assert.deepEqual(config.errors, []);
 	assert.deepEqual(config.allowRules, []);
 	for (const command of ["pwd", "git status", ...mutations]) await assertBlocked(await f.run(command, config), command);
-	f.allow.push(compileStoredBashRule("^git add README\\.md$", "session", "allow"));
+	f.allow.push(compileStoredBashRule(invocation("git", "add", "README.md"), "session", "allow"));
 	assert.equal(await f.run("git add README.md", config), undefined);
 });
 
@@ -336,14 +337,14 @@ test("per-rule disables continue to apply to default and workflow sets", async (
 
 test("set disable and restore persist globally and preserve existing per-rule disables", async (t) => {
 	const f = await fixture(t);
-	await f.saveGlobal({ bash: { system: { disabled: ["pwd.print"] }, deny: ["^git push$"] }, write: { allowDirectories: [] } });
+	await f.saveGlobal({ bash: { system: { disabled: ["pwd.print"] }, deny: [invocation("git", "push")] }, write: { allowDirectories: [] } });
 	assert.equal(typeof configStore.setSystemPolicySetEnabled, "function");
 	await configStore.setSystemPolicySetEnabled(f.ctx, "disable", "git-workflow");
 	await configStore.setSystemPolicySetEnabled(f.ctx, "disable", "git-workflow");
 	let saved = JSON.parse(await readFile(globalPath, "utf8"));
 	assert.deepEqual(saved.bash.system.disabledSets, ["git-workflow"]);
 	assert.deepEqual(saved.bash.system.disabled, ["pwd.print"]);
-	assert.deepEqual(saved.bash.deny, ["^git push$"]);
+	assert.deepEqual(saved.bash.deny, [invocation("git", "push")]);
 	for (const command of mutations) await assertBlocked(await f.run(command), command);
 	await configStore.setSystemPolicySetEnabled(f.ctx, "restore", "git-workflow");
 	saved = JSON.parse(await readFile(globalPath, "utf8"));
@@ -357,11 +358,11 @@ test("session and global command denies override automatic workflow approvals wi
 	const f = await fixture(t);
 	await writeFile(join(f.target.gitDir, "config"), "[core]\n\tfsmonitor = custom-monitor\n");
 	const raw = `git -C '${f.target.workTree}' add README.md`;
-	for (const source of ["^git add README\\.md$", "^git -C "]) {
+	for (const entry of [invocation("git", "add", "README.md"), await invocationFromCommand(raw)]) {
 		for (const scope of ["session", "global"] as const) {
 			f.deny.splice(0);
-			await f.saveGlobal(scope === "global" ? { bash: { deny: [source] } } : {});
-			if (scope === "session") f.deny.push(compileStoredBashRule(source, scope, "deny"));
+			await f.saveGlobal(scope === "global" ? { bash: { deny: [entry] } } : {});
+			if (scope === "session") f.deny.push(compileStoredBashRule(entry, scope, "deny"));
 			for (const command of [raw, `git status && ${raw}`, `unknown-command; ${raw}`]) {
 				const result = await f.run(command);
 				assert.equal(result?.block, true, command);

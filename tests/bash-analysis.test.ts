@@ -116,7 +116,6 @@ test("CLI facts do not guess unknown contexts or compound wrapper semantics", as
 		"fd *.txt", 'fd "$TARGET"', "MODE=value fd .", "export HOME=/tmp; fd .", "value=$(pwd); fd .",
 		"{ fd .; }", "(fd .)", "fd . | (cat)", "! fd .", "if true; then fd .; fi", "for x in a; do fd .; done",
 		"fd . > $TARGET", "fd . <<< text", "fd . <<EOF\ntext\nEOF", "fd . >", "fd . <> file", "fd $(pwd)",
-		"ssh host 'fd .'",
 	]) {
 		const analysis = await analyzeBash(command, cwd);
 		assert.ok(analysis.commands.length > 0, command);

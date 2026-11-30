@@ -6,7 +6,6 @@ import { physicalShellPath as physicalPath, shellDirectory as directory } from "
 
 export type GitInvocationAnalysis = {
 	command: string;
-	commandWithRedirects?: string;
 	target?: { gitDir: string; workTree?: string };
 	error?: string;
 };
@@ -341,7 +340,6 @@ export async function analyzeGitInvocation(
 		const format = (nodes: any[]) => nodes.map((child) => sameShellNode(child, name) ? "git" : child.text).join(" ");
 		return {
 			command: format(commandNodes.filter((child) => child.type !== "file_redirect" || !separateRedirects?.has(child.startIndex))),
-			...(separateRedirects ? { commandWithRedirects: format(commandNodes) } : {}),
 			target: workTree === undefined ? { gitDir } : { gitDir, workTree },
 		};
 	} catch (error: any) {

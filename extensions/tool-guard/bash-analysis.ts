@@ -325,7 +325,7 @@ function commandArgumentNodes(node: any): any[] {
  * not as local shell commands, so separate the transport (through the host)
  * and reconstruct the remote command explicitly.
  */
-function sshCommandParts(node: any, env: NodeJS.ProcessEnv): { transport: string; remote: string } | undefined {
+function sshCommandParts(node: any, env: NodeJS.ProcessEnv): { transport: string; transportArgc: number; remote: string } | undefined {
 	if (getCommandName(node) !== "ssh") return undefined;
 	const args = commandArgumentNodes(node);
 	let destinationNode: any | undefined;
@@ -350,6 +350,7 @@ function sshCommandParts(node: any, env: NodeJS.ProcessEnv): { transport: string
 	}
 	if (!destinationNode || consumeOptionValue || index >= args.length) return undefined;
 
+	const transportArgc = index;
 	const remoteArgs: string[] = [];
 	for (; index < args.length; index += 1) {
 		const value = staticShellWord(args[index].text, env);
@@ -359,7 +360,7 @@ function sshCommandParts(node: any, env: NodeJS.ProcessEnv): { transport: string
 	const remote = remoteArgs.join(" ").trim();
 	if (!remote) return undefined;
 	const transportEnd = destinationNode.endIndex - node.startIndex;
-	return { transport: node.text.slice(0, transportEnd).trim(), remote };
+	return { transport: node.text.slice(0, transportEnd).trim(), transportArgc, remote };
 }
 
 async function risksForParsedCommand(command: string, parser: any, depth = 0, cwd?: string, separateWrites = false, startupEnv?: NodeJS.ProcessEnv): Promise<BashCommandRisk[]> {
@@ -374,7 +375,7 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 	const workspace = cwd ? await shellDirectory(cwd).catch(() => undefined) : undefined;
 	const separateRedirects = new Set<number>();
 	const separatedLists = new Set<number>();
-	const trailingWrites = new Map<number, { endIndex: number; redirects: string[]; writes: BashWriteRedirect[] }>();
+	const trailingWrites = new Map<number, { endIndex: number; writes: BashWriteRedirect[] }>();
 	const readWriteRedirects = async (owner: any, redirects: any[], context: BashCommandContext) => {
 		const writes: BashWriteRedirect[] = [];
 		const removed: any[] = [];
@@ -401,7 +402,6 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 		const previous = trailingWrites.get(ending.lastStage);
 		trailingWrites.set(ending.lastStage, {
 			endIndex: Math.max(previous?.endIndex ?? 0, owner.endIndex),
-			redirects: [...redirects.map((redirect) => redirect.text), ...(previous?.redirects ?? [])],
 			writes: [...writes, ...(previous?.writes ?? [])],
 		});
 	}
@@ -414,17 +414,20 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 			: { writes: [], removed: [] };
 		let risk = riskForCommand(node, context?.env ?? {});
 		const rawCommand = risk.command;
-		if (removed.length) {
-			for (const redirect of removed) separateRedirects.add(redirect.startIndex);
-			risk = { ...risk, command: withoutRedirects(segmentNode, removed), originalCommand: rawCommand, redirectedCommand: rawCommand };
+		const detached = !sshParts && simpleCommandContext(node, context, separatedLists)
+			? [...removed, ...directFileRedirects(node, segmentNode).filter(isBashStderrToStdoutRedirect)] : removed;
+		if (detached.length) {
+			for (const redirect of detached) separateRedirects.add(redirect.startIndex);
+			risk = { ...risk, command: withoutRedirects(segmentNode, detached), originalCommand: rawCommand };
 		}
 		let facts = cliCommandFacts(node, context, separateRedirects, separatedLists);
 		if (facts?.withoutBraceExpansion && risk.reason === "command arguments use unresolved shell expansion") {
 			risk.reason = "no matching Bash allow rule";
 		}
 		if (risk.name === "git") {
+			if (facts) risk.originalCliFacts = facts;
 			const details: GitAnalysisDetails = {};
-			const git = await analyzeGitInvocation(node, context?.cwd, context?.env ?? {}, details, removed.length ? separateRedirects : undefined);
+			const git = await analyzeGitInvocation(node, context?.cwd, context?.env ?? {}, details, detached.length ? separateRedirects : undefined);
 			if (facts && git.target) {
 				const normalized = parser.parse(git.command);
 				try {
@@ -442,9 +445,8 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 					normalized.delete?.();
 				}
 			}
-			risk = { ...risk, command: git.target || !removed.length ? git.command : risk.command, originalCommand: rawCommand,
-				git: { target: git.target, error: git.error },
-				...(git.commandWithRedirects ? { redirectedCommand: git.commandWithRedirects } : {}) };
+			risk = { ...risk, command: git.target || !detached.length ? git.command : risk.command, originalCommand: rawCommand,
+				git: { target: git.target, error: git.error } };
 		}
 		const destination = cdDestinations.get(node.startIndex);
 		if (destination) {
@@ -457,10 +459,6 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 		const trailing = trailingWrites.get(node.startIndex);
 		if (trailing) {
 			risk.originalCommand = command.slice(segmentNode.startIndex, trailing.endIndex).trim();
-			risk.denyCommands = [rawCommand, ...trailing.redirects];
-			if (risk.git?.target) {
-				risk.denyCommands.push(`${risk.redirectedCommand ?? risk.command} ${trailing.redirects.join(" ")}`);
-			}
 		}
 		if (writes.length || trailing) {
 			risk.writeRedirects = [...writes, ...(trailing?.writes ?? [])];
@@ -468,7 +466,8 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 				risk.reason = "no matching Bash allow rule";
 			}
 		}
-		if (sshParts) risk = { ...risk, command: sshParts.transport };
+		if (sshParts) risk = { ...risk, command: sshParts.transport,
+			...(facts ? { cliFacts: { ...facts, argv: facts.argv.slice(0, sshParts.transportArgc) } } : {}) };
 		else {
 			if (segmentNode.type === "redirected_statement") representedRedirects.add(redirectStatementKey(segmentNode));
 			if (facts) risk = { ...risk, cliFacts: facts };

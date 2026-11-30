@@ -2,8 +2,9 @@ import { LEGACY_SESSION_RULES_ENTRY_TYPE, SESSION_RULES_ENTRY_TYPE, SESSION_SYST
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { bundledSystemPolicySets } from "./system-policy.ts";
 import { compileStoredBashRules, storedBashRule } from "./rule-utils.ts";
+import { legacyBashRules } from "./bash-rule-migration.ts";
 import { canonicalizeGitTarget, compileStoredGitDenyTargets } from "./config-store.ts";
-import type { BashRule, GitTarget, LoadedSessionRuleState, PermissionConfig, StoredWriteDirectoryRule, StoredWritePathRule } from "./types.ts";
+import type { BashRule, GitTarget, LegacyBashRule, LoadedSessionRuleState, PermissionConfig, StoredWriteDirectoryRule, StoredWritePathRule } from "./types.ts";
 import { compileStoredWritePathRules, compileWritePathRule } from "./write-path-rules.ts";
 
 function normalizeConfig(value: unknown): PermissionConfig {
@@ -58,6 +59,7 @@ export function loadSessionRules(ctx: any): LoadedSessionRuleState {
 	const writeAllowPaths = compileStoredWritePathRules(config.write?.allowPaths, "session", "session tool-guard entry");
 	const gitDeny = compileStoredGitDenyTargets(config.git?.denyTargets, "session tool-guard entry");
 	return {
+		legacyBashRules: legacyBashRules(config),
 		allowRules: allow.rules,
 		denyRules: deny.rules,
 		writeAllowDirectories: writeAllowDirectories.directories,
@@ -80,17 +82,14 @@ export function persistedSessionRules(
 	writeAllowDirectories: string[],
 	gitDenyTargets: GitTarget[] = [],
 	writeAllowPaths: readonly StoredWritePathRule[] = [],
+	legacyRules: readonly LegacyBashRule[] = [],
 ): PermissionConfig {
+	const bash = { allow: allowRules.map(storedBashRule), deny: denyRules.map(storedBashRule) };
+	for (const { list, index, entry } of legacyRules) bash[list].splice(index, 0, entry);
 	return {
 		version: 1,
 		git: { denyTargets: gitDenyTargets.map(canonicalizeGitTarget) },
-		bash: {
-			allow: allowRules.map(storedBashRule),
-			deny: denyRules.map((rule) => {
-				if (rule.argumentPattern !== undefined || rule.cliRule !== undefined) throw new Error("structured argument rules are only supported in allow lists");
-				return storedBashRule(rule);
-			}),
-		},
+		bash,
 		write: {
 			allowDirectories: writeAllowDirectories.map((path) => ({ path })),
 			allowPaths: writeAllowPaths.map((entry) => {

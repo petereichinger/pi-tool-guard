@@ -4,7 +4,7 @@ import { parseBashArgumentCommand } from "./bash-argument-rules.ts";
 import { editShellAllowRuleTui } from "./shell-rule-tui.ts";
 import { editShellAllowRule } from "./shell-rule-ui.ts";
 import { literalControls } from "./rule-editor-tui.ts";
-import { formatDisplayedBashCommand, scopeLabels } from "./rule-utils.ts";
+import { compileStoredBashRule, exactInvocationRule, formatDisplayedBashCommand, matchingBashRule, scopeLabels } from "./rule-utils.ts";
 import { compileWritePathRule, exactWriteGlob, exactWriteRegex, matchesWritePathRule } from "./write-path-rules.ts";
 import { editWriteAllowRuleTui } from "./write-rule-tui.ts";
 import type {
@@ -155,6 +155,20 @@ export async function selectBashDecision(
 	config: LoadedConfigState,
 	setUpdate?: BashSetUpdate,
 ): Promise<BashDialogDecision | undefined> {
+	const targetCommand = evaluation.commands.find((item) => item.index === targetIndex);
+	const canSave = (item: BashAnalysisEvaluation["commands"][number] | undefined) => {
+		if (!analysis.parserAvailable || !item) return false;
+		try {
+			const entry = exactInvocationRule(item.cliFacts);
+			if (!entry) return false;
+			const rule = compileStoredBashRule(entry, "session", "allow");
+			return matchingBashRule([rule], undefined, item.cliFacts, item.assignmentFacts) !== undefined;
+		} catch {
+			return false;
+		}
+	};
+	const canSaveTarget = canSave(targetCommand);
+	const canSaveBatch = evaluation.pendingDangerous.length > 1 && evaluation.pendingDangerous.every(canSave);
 	const pendingIndexes = new Set(evaluation.pendingDangerous.map((item) => item.index));
 	const commandLines = evaluation.commands.length === 0
 		? [themed(ctx, "muted", " No executable commands detected")]
@@ -176,18 +190,17 @@ export async function selectBashDecision(
 		"",
 		...commandLines,
 		"",
-		evaluation.pendingDangerous.length > 1
-			? "Session approval saves the highlighted command. For all pending commands, open Save allow rule…"
-			: "Session approval saves the highlighted command.",
+		canSaveTarget
+			? `Session approval saves the highlighted command.${canSaveBatch ? " For all pending commands, open Save allow rule…" : ""}`
+			: "The highlighted command cannot be safely saved as an exact rule. Allow once does not save rules.",
 		...(evaluation.commands.some(({ writeRedirects }) => writeRedirects?.length) ? ["File redirects are checked separately."] : []),
 		...parserLines,
 	].join("\n");
-	const targetCommand = evaluation.commands.find((item) => item.index === targetIndex);
 	while (true) {
 		const action = await selectAction(ctx, title, [
-			{ label: "Allow for this session", value: "session" },
+			canSaveTarget ? { label: "Allow for this session", value: "session" } : { label: "Allow once", value: "once" },
 			{ label: "Save allow rule…", value: "save" },
-			{ label: "Allow once", value: "once" },
+			...(canSaveTarget ? [{ label: "Allow once", value: "once" }] : []),
 			{ label: "Deny", value: "deny" },
 		]);
 		if (action === "session") return { type: "save", scope: "session", mode: "exact" };
@@ -214,7 +227,7 @@ export async function selectBashDecision(
 		}
 		scopes.push("global");
 		const editRule = ctx.mode === "tui" ? editShellAllowRuleTui : editShellAllowRule;
-		const decision = await editRule(ctx.ui, targetCommand.command, argumentCommand, scopes, evaluation.pendingDangerous.length > 1, update);
+		const decision = await editRule(ctx.ui, targetCommand.command, argumentCommand, scopes, canSaveBatch, update);
 		if (decision) return decision;
 	}
 }

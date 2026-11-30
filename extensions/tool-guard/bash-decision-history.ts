@@ -12,7 +12,7 @@ export const BASH_DECISION_OUTCOMES = [
 ] as const;
 export const BASH_ITEM_DECISIONS = ["allowed-rule", "denied-rule", "pending", "approved-once", "denied-git-target", "denied-directory", "denied-builtin"] as const;
 export const BASH_MANUAL_ACTIONS = ["allow-once", "save-rule", "update-rule", "deny"] as const;
-export const BASH_RULE_KINDS = ["regex", "arguments", "declarative", "git-target", "directory", "builtin"] as const;
+export const BASH_RULE_KINDS = ["regex", "invocation", "arguments", "declarative", "git-target", "directory", "builtin"] as const;
 
 export type BashDecisionOutcome = typeof BASH_DECISION_OUTCOMES[number];
 type ItemDecision = typeof BASH_ITEM_DECISIONS[number];
@@ -42,7 +42,7 @@ export type BashDecisionRecord = {
 };
 
 function reference(rule: BashRule): BashDecisionRule {
-	const kind = rule.cliRule ? "declarative" : rule.argumentPattern ? "arguments" : "regex";
+	const kind = rule.cliRule ? "declarative" : rule.argumentPattern ? "arguments" : "invocation";
 	return rule.scope === "system" ? { scope: rule.scope, kind, id: rule.cliRule.id } : { scope: rule.scope, kind };
 }
 

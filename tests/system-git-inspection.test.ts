@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { invocationFromCommand } from "./fixtures/bash-rules.ts";
 
 const root = await mkdtemp(join(tmpdir(), "guard-git-inspection-"));
 process.env.PI_CODING_AGENT_DIR = join(root, "agent");
@@ -30,6 +31,8 @@ const inspections = [
 	["git branch --show-current", "git.branch-list"],
 	["git log --decorate", "git.log"],
 	["git status --ignored --no-renames", "git.status"],
+	["git status --porcelain=v2 -z", "git.status"],
+	["git diff --unified=0", "git.diff"],
 	["git log --graph --oneline -4", "git.log"],
 	["git show --name-status HEAD", "git.show"],
 	["git show -s --format=%s v0.29.0", "git.show"],
@@ -50,13 +53,13 @@ test("named Git inspections match existing bounded System rules", async () => {
 		assert.equal(await run(`${source} 2>/dev/null`), undefined, source);
 		assert.equal(await run(`${source} | wc -l`), undefined, source);
 		assert.equal(await run(`${source} 2>&1 | wc -l`), undefined, source);
-		const deny = compileStoredBashRule(`^${source}$`, "session", "deny");
+		const deny = compileStoredBashRule(await invocationFromCommand(source), "session", "deny");
 		assert.match((await confirmShell(ctx, source, [], [deny], config))?.reason ?? "", /denied by/);
 		const disabled = { ...config, allowRules: config.allowRules.filter((entry) => entry !== rule) };
 		assert.equal((await confirmShell(ctx, source, [], [], disabled))?.block, true, id);
 	}
 	for (const source of [
-		"git show --oneline --stat HEAD", "git log --decorate --oneline -4 HEAD",
+		"git diff --unified=0 -- README.md", "git show --oneline --stat HEAD", "git log --decorate --oneline -4 HEAD",
 		"git log --reverse --name-only -4", "git log --no-patch HEAD", "git show --patch HEAD",
 		"git show --numstat HEAD", "git ls-tree -d HEAD dir",
 		"git worktree list", "git worktree list --verbose", "git -C . worktree list -v",
@@ -94,7 +97,7 @@ test("diff patch flags retain target checks and allow configured helpers in the 
 	const { ctx, config, gitDir, run } = await fixture("diff-flags");
 	const source = "git diff --patch -w --exit-code -- README.md";
 	assert.equal(await run(source), undefined);
-	const deny = compileStoredBashRule("^git diff --patch ", "session", "deny");
+	const deny = compileStoredBashRule(await invocationFromCommand(source), "session", "deny");
 	assert.match((await confirmShell(ctx, source, [], [deny], config))?.reason ?? "", /denied by/);
 	for (const disallowed of [
 		source + " > output", "git diff --patch --output=output", "git diff --patch --ext-diff",
@@ -131,6 +134,10 @@ test("Git inspection additions do not approve writes, execution options, or foll
 		"GIT_PAGER=helper git log --decorate",
 		"git log --format='%h %s'",
 		"git status --ignored=unknown", "git status --ignored README.md",
+		"git status --porcelain=v3", "git status --porcelain v2", "git status --porcelain --porcelain=v2",
+		"git status --porcelain=v2 README.md", "git -C missing status --porcelain=v2",
+		"git diff --unified=1", "git diff --unified 0", "git diff --unified=0 --unified=0",
+		"git diff --unified=0 --output=output", "git diff --unified=0 --ext-diff", "git -C missing diff --unified=0",
 		"git log --graph --show-signature", "git show --patch --textconv",
 		"git ls-tree -dl HEAD", "git ls-tree --full-name --format='%(objectname)' HEAD",
 		"git for-each-ref", "git check-ignore --verbose $PATHNAME", "git check-ignore --index-file=list README.md",

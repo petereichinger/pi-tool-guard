@@ -7,7 +7,8 @@ import { parseBashArgumentCommand } from "../extensions/tool-guard/bash-argument
 import { confirmShell } from "../extensions/tool-guard/bash-confirm.ts";
 import { addPersistentRule, invalidateConfigCache, loadConfigs } from "../extensions/tool-guard/config-store.ts";
 import { recognizeGhGraphqlRequest } from "../extensions/tool-guard/gh-graphql-rule.ts";
-import { addRule, compileStoredBashRule, matchingBashRule, storedBashRule } from "../extensions/tool-guard/rule-utils.ts";
+import { compileStoredBashRule, matchingBashRule, storedBashRule } from "../extensions/tool-guard/rule-utils.ts";
+import { invocationFromCommand } from "./fixtures/bash-rules.ts";
 import type { BashRule } from "../extensions/tool-guard/types.ts";
 
 const query = "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){title author{login}}}}";
@@ -25,7 +26,7 @@ async function pattern() {
 }
 
 async function matches(rule: BashRule, source: string) {
-	return matchingBashRule(source, [rule], await parseBashArgumentCommand(source)) === rule;
+	return matchingBashRule([rule], await parseBashArgumentCommand(source)) === rule;
 }
 
 test("GraphQL rules pin the request and normalize only query formatting", async () => {
@@ -133,8 +134,7 @@ test("GraphQL structured rules roundtrip through config and cannot override a de
 		assert.deepEqual(config.directory.errors, []);
 		assert.equal(await confirmShell(ctx, otherNumber, [], [], config), undefined);
 		assert.match((await confirmShell(ctx, otherNumber.replace("title", "body"), [], [], config))!.reason, /no UI/);
-		const deny: BashRule[] = [];
-		addRule("number=13311", deny, "session", "deny");
+		const deny = [compileStoredBashRule(await invocationFromCommand(otherNumber), "session", "deny")];
 		assert.match((await confirmShell(ctx, otherNumber, [], deny, config))!.reason, /denied by session deny rule/);
 		assert.throws(() => compileStoredBashRule({ argumentPattern }, "session", "deny"), /only supported in allow/);
 		assert.throws(() => compileStoredBashRule({ argumentPattern: { ...argumentPattern, query: "mutation {something}" } }, "session", "allow"), /Invalid GitHub GraphQL query/);

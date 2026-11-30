@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { LegacyBashRule, StoredBashRule } from "../extensions/tool-guard/types.ts";
 
 const { default: toolGuard } = await import("../extensions/tool-guard/main.ts");
 const { registerGuardCommands } = await import("../extensions/tool-guard/commands.ts");
@@ -29,7 +30,9 @@ test("Tool Guard registers only /guard and /yolo and overrides Bash without expo
 	assert.equal((await commands.get("guard")?.getArgumentCompletions?.("ex"))?.[0]?.value, "export");
 });
 
-async function fixture(t: TestContext, options: { trusted?: boolean; allow?: string[]; deny?: string[] } = {}) {
+const invocation = (executable: string, ...argv: string[]) => ({ bashInvocation: { executable, argv } });
+
+async function fixture(t: TestContext, options: { trusted?: boolean; allow?: StoredBashRule[]; deny?: StoredBashRule[]; legacy?: LegacyBashRule[] } = {}) {
 	const cwd = await mkdtemp(join(tmpdir(), "guard-browser-"));
 	const previous = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = join(cwd, "agent");
@@ -46,8 +49,18 @@ async function fixture(t: TestContext, options: { trusted?: boolean; allow?: str
 	let saves = 0;
 	const pausedSystemSets = new Set<string>();
 	let command!: Command;
+	const legacy = options.legacy ?? [];
 	registerGuardCommands({ registerCommand: (_name: string, value: Command) => { command = value; } } as ExtensionAPI, {
 		bashAllowRules: allow, bashDenyRules: deny, writeAllowDirectories: [], writeAllowPaths: [], gitDenyTargets: [],
+		legacyBashRules: legacy,
+		applySessionBashMigration: (entries, replacements) => {
+			assert.deepEqual(entries, legacy);
+			replacements.forEach((entry, index) => {
+				if (entry !== undefined) (entries[index]!.list === "allow" ? allow : deny).push(compileStoredBashRule(entry, "session", entries[index]!.list));
+			});
+			legacy.splice(0);
+			saves++;
+		},
 		saveSessionRules: () => { saves++; }, getSessionRuleErrors: () => [],
 		pausedSystemSets,
 		setSystemSetPaused: (id, paused) => { if (paused) pausedSystemSets.add(id); else pausedSystemSets.delete(id); },
@@ -84,15 +97,16 @@ async function fixture(t: TestContext, options: { trusted?: boolean; allow?: str
 }
 
 test("browse scopes and inspect details without saving", async (t) => {
-	const f = await fixture(t, { trusted: false, allow: ["^npm test$"], deny: ["^sudo\\b"] });
+	const f = await fixture(t, { trusted: false, allow: [invocation("npm", "test")], deny: [invocation("sudo")] });
 	f.screens.push((press, render) => {
 		assert.match(render(), /\[All\].*Session.*Directory.*Repo.*Global.*System/);
 		const list = press("right");
 		assert.match(list, /\[Session\]/);
-		assert.match(list, /Allow · Exact · npm test/);
-		assert.match(list, /Deny · Regex/);
+		assert.match(list, /Allow · Exact · "npm" "test"/);
+		assert.match(list, /Deny · Exact/);
+		assert.doesNotMatch(list, /Regex/);
 		const details = press("enter");
-		assert.match(details, /\^npm test\$/);
+		assert.match(details, /"executable": "npm"/);
 		assert.match(details, /Enter Remove/);
 		press("esc");
 		assert.match(press("right"), /untrusted project/);
@@ -104,7 +118,7 @@ test("browse scopes and inspect details without saving", async (t) => {
 });
 
 test("removing a session deny needs confirmation and warns about matching allows", async (t) => {
-	const f = await fixture(t, { deny: ["^sudo\\b"] });
+	const f = await fixture(t, { deny: [invocation("sudo")] });
 	f.screens.push((press) => { press("right"); press("enter"); press("enter"); },
 		(press) => { press("enter"); press("enter"); },
 		(press, render) => { assert.match(render(), /No session rules/); press("esc"); });
@@ -119,14 +133,14 @@ test("removing a session deny needs confirmation and warns about matching allows
 
 test("remove the selected persistent entry without changing unrelated settings", async (t) => {
 	const f = await fixture(t);
-	const config = { bash: { allow: ["^first$", "^second$"] }, metadata: { keep: true } };
+	const config = { bash: { allow: [invocation("first"), invocation("second")] }, metadata: { keep: true } };
 	await writeFile(f.globalPath, JSON.stringify(config));
 	f.screens.push((press) => { press("left"); press("left"); press("down"); press("enter"); press("enter"); },
 		(press, render) => { assert.match(render(), /first/); assert.doesNotMatch(render(), /second/); press("esc"); });
 	f.confirmations.push((title, message) => { assert.equal(title, "Remove rule?"); assert.ok(message.includes(f.globalPath)); return true; });
 	await f.run();
 	const saved = JSON.parse(await readFile(f.globalPath, "utf8"));
-	assert.deepEqual(saved.bash.allow, ["^first$"]);
+	assert.deepEqual(saved.bash.allow, [invocation("first")]);
 	assert.deepEqual(saved.metadata, config.metadata);
 });
 
@@ -149,14 +163,14 @@ test("browse and remove a write path rule without removing a legacy folder rule"
 
 test("do not remove a stale row after the config changes", async (t) => {
 	const f = await fixture(t);
-	await writeFile(f.globalPath, JSON.stringify({ bash: { deny: ["^first$"] } }));
+	await writeFile(f.globalPath, JSON.stringify({ bash: { deny: [invocation("first")] } }));
 	f.screens.push((press) => { press("left"); press("left"); press("enter"); press("enter"); }, (press) => { press("esc"); });
 	f.confirmations.push(async () => {
-		await writeFile(f.globalPath, JSON.stringify({ bash: { deny: ["^different$"] } }));
+		await writeFile(f.globalPath, JSON.stringify({ bash: { deny: [invocation("different")] } }));
 		return true;
 	});
 	await f.run();
-	assert.deepEqual(JSON.parse(await readFile(f.globalPath, "utf8")).bash.deny, ["^different$"]);
+	assert.deepEqual(JSON.parse(await readFile(f.globalPath, "utf8")).bash.deny, [invocation("different")]);
 	assert.match(f.notices.join("\n"), /rules changed/);
 });
 
@@ -305,4 +319,75 @@ test("restoring one System rule from an entirely disabled scope does not restore
 	await f.run();
 	const config = await loadConfigs(f.context);
 	assert.deepEqual(config.allowRules.flatMap((rule) => rule.scope === "system" ? [rule.cliRule.id] : []), ["pwd.print"]);
+});
+
+test("All shows migration status, scope tabs alone expose review, and System has no migration control", async (t) => {
+	const legacy: LegacyBashRule[] = [{ source: "^npm test$", entry: "^npm test$", list: "allow", index: 0 }];
+	const f = await fixture(t, { legacy, trusted: false });
+	const raw = JSON.stringify({ bash: { allow: ["^ls$", "^pwd$"] } });
+	await writeFile(f.globalPath, raw);
+	f.screens.push((press, render) => {
+		assert.match(render(), /Session: 1 pending/);
+		assert.match(render(), /Directory: unavailable/);
+		assert.match(render(), /Global: 2 pending/);
+		assert.doesNotMatch(render(), /legacy rule\(s\)/);
+		assert.doesNotMatch(press("left"), /Bash migration/);
+		press("right");
+		assert.match(press("right"), /Bash migration · 1 legacy rule\(s\)/);
+		assert.match(press("enter"), /Enter Review migration/);
+		press("enter");
+	}, (press, render) => {
+		assert.match(render(), /Bash migration · Session/);
+		assert.doesNotMatch(render(), /Global/);
+		press("esc");
+	}, (press) => { press("esc"); });
+	await f.run();
+	assert.equal(f.saves(), 0);
+	assert.equal(await readFile(f.globalPath, "utf8"), raw);
+	assert.equal(legacy.length, 1);
+});
+
+test("session migration applies only the selected scope", async (t) => {
+	const legacy: LegacyBashRule[] = [{ source: "^npm test$", entry: "^npm test$", list: "allow", index: 0 }];
+	const f = await fixture(t, { legacy });
+	const raw = JSON.stringify({ bash: { allow: ["^ls$"] } });
+	await writeFile(f.globalPath, raw);
+	f.screens.push((press) => { press("right"); press("enter"); press("enter"); }, (press) => {
+		press("enter"); press("esc"); press("down"); press("enter");
+	}, (press, render) => {
+		assert.match(render(), /Allow · Exact · "npm" "test"/);
+		assert.doesNotMatch(render(), /Bash migration/);
+		press("esc");
+	});
+	f.confirmations.push((title) => { assert.equal(title, "Apply Session Bash migration?"); return true; });
+	await f.run();
+	assert.equal(f.saves(), 1);
+	assert.deepEqual(legacy, []);
+	assert.equal(await readFile(f.globalPath, "utf8"), raw);
+});
+
+test("persistent migration reviews and applies a whole scope without changing unrelated fields", async (t) => {
+	const f = await fixture(t);
+	const config = { bash: { allow: [invocation("pwd"), "^npm test$"], deny: ["^sudo\\b"] }, metadata: { keep: true } };
+	await writeFile(f.globalPath, JSON.stringify(config));
+	f.screens.push((press) => { press("left"); press("left"); press("enter"); press("enter"); }, (press, render) => {
+		assert.match(render(), /Bash migration · Global/);
+		assert.match(render(), /Allow #2/);
+		assert.match(render(), /Deny #1/);
+		press("enter"); press("esc"); press("down");
+		assert.match(press("enter"), /After: REMOVE rule/);
+		press("esc"); press("down"); press("enter");
+	}, (press, render) => {
+		assert.doesNotMatch(render(), /legacy rule\(s\)/);
+		assert.match(render(), /"npm" "test"/);
+		press("esc");
+	});
+	f.confirmations.push((title) => { assert.equal(title, "Remove legacy Bash denies?"); return true; },
+		(title) => { assert.equal(title, "Apply Global Bash migration?"); return true; });
+	await f.run();
+	const saved = JSON.parse(await readFile(f.globalPath, "utf8"));
+	assert.deepEqual(saved.bash.allow, [invocation("pwd"), invocation("npm", "test")]);
+	assert.deepEqual(saved.bash.deny, []);
+	assert.deepEqual(saved.metadata, config.metadata);
+	assert.equal(f.saves(), 0);
 });

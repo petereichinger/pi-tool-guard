@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { parseBashArgumentCommand } from "../extensions/tool-guard/bash-argument-rules.ts";
+import { invocation } from "./fixtures/bash-rules.ts";
 import type { BashRule } from "../extensions/tool-guard/types.ts";
 
 const root = await mkdtemp(join(tmpdir(), "guard-fd-policy-"));
@@ -56,7 +58,7 @@ test("System rules check both expanded and literal brace operands without changi
 		"uniq {input,output}", "cut -b {1,2} input", "cat {a,b} > output", "cat {a,b} | wc -l > output",
 		"fd . {path,--exec}", "cat {a,b}*", "cat {a,{b,c}}", "cat {1..4}", "set +B; cat {a,b}",
 	]) assert.equal((await check(source, config))?.block, true, source);
-	const deny = compileStoredBashRule("^cat \\{a,b\\}$", "session", "deny");
+	const deny = compileStoredBashRule((await readSystemPolicy()).find(({ id }) => id === "cat.read")!, "session", "deny");
 	assert.match((await confirmShell(ctx, "cat {a,b}", [], [deny], config))?.reason ?? "", /denied by/);
 });
 
@@ -104,7 +106,7 @@ test("System rules copy to every user scope and enable independently without hid
 	await setSystemPolicyEnabled(ctx, "restore", "pwd.print");
 	config = await loadConfigs(ctx);
 	assert.equal(await check("pwd", config), undefined);
-	const deny = compileStoredBashRule("^fd ", "session", "deny");
+	const deny = compileStoredBashRule(rule, "session", "deny");
 	assert.match((await confirmShell(ctx, `pwd && ${fd}`, [], [deny], config))!.reason, /denied by session deny rule/);
 	assert.deepEqual(JSON.parse(await readFile(globalPath, "utf8")).bash.allow, []);
 });
@@ -156,7 +158,7 @@ test("listing and file readers use narrow System rules in normal mode", async ()
 			const disabled = await loadConfigs(ctx);
 			assert.equal((await check(accepted[0], disabled))?.block, true, id);
 		}
-		const deny = compileStoredBashRule("^cat ", "session", "deny");
+		const deny = compileStoredBashRule(invocation("cat", "README.md"), "session", "deny");
 		assert.match((await confirmShell(ctx, "ls && cat README.md", [], [deny], config))!.reason, /denied by session deny rule/);
 	} finally {
 		await rm(globalPath, { force: true });
@@ -178,7 +180,7 @@ test("git log accepts a standalone numeric count under the existing System rule"
 	for (const source of ["git log -4x", "git log -4 -5", "git log -4 -n 5", "git log -4 --unknown", "git log -4 > output", "git -C .. log -4"]) {
 		assert.equal((await run(source))?.block, true, source);
 	}
-	const deny = compileStoredBashRule("^git log -4$", "session", "deny");
+	const deny = compileStoredBashRule(invocation("git", "log", "-4"), "session", "deny");
 	assert.match((await run("git log -4", [deny]))!.reason, /denied by session deny rule/);
 	await writeFile(join(gitDir, "config"), "[log]\n\tshowSignature = true\n");
 	assert.equal(await run("git log -4"), undefined);
@@ -203,8 +205,8 @@ test("simple pipelines match per stage while preserving redirect, deny, and cont
 	]) {
 		assert.equal((await check(source, config))?.block, true, source);
 	}
-	for (const source of ["^head ", "^wc "]) {
-		const deny = compileStoredBashRule(source, "session", "deny");
+	for (const entry of [invocation("head", "-n20", "README.md"), invocation("wc", "-l")]) {
+		const deny = compileStoredBashRule(entry, "session", "deny");
 		const result = await confirmShell(ctx, "head -n20 README.md | wc -l", [], [deny], config);
 		assert.match(result!.reason, /denied by session deny rule/);
 	}
@@ -212,7 +214,7 @@ test("simple pipelines match per stage while preserving redirect, deny, and cont
 
 test("set option listing and pipefail use exact independent System rules", async () => {
 	const config = await loadConfigs(ctx);
-	const session = [compileStoredBashRule("^npm test$", "session", "allow")];
+	const session = [compileStoredBashRule(invocation("npm", "test"), "session", "allow")];
 	const source = "set -o pipefail; npm test | tail -n 12";
 	assert.equal(await check(source, config, session), undefined);
 	assert.equal(await check("set -o pipefail && npm test | tail -n 12", config, session), undefined);
@@ -226,8 +228,13 @@ test("set option listing and pipefail use exact independent System rules", async
 	for (const command of ["set -o --", "set -o pipefail --", "set -o pipefail extra", "set +o pipefail", "set -opipefail", "set -o allexport", "set -o > output"]) {
 		assert.equal((await check(command, config))?.block, true, command);
 	}
-	const allowSet = compileStoredBashRule("^set ", "session", "allow");
-	for (const set of ["set -o allexport", "set -a -o pipefail", "set -o pipefail -- other", "set -o $OPTION"]) {
+	for (const set of ["set -o allexport", "set -a -o pipefail", "set -o pipefail -- other", 'set -o "$OPTION"']) {
+		const parsed = await parseBashArgumentCommand(set);
+		assert.ok(parsed);
+		const allowSet = compileStoredBashRule({ argumentPattern: {
+			executable: parsed.executable, arguments: parsed.arguments.map(({ raw, value }, index) =>
+				index === 0 ? { kind: "regex", source: value } : { kind: "exact", raw }),
+		} }, "session", "allow");
 		const blocked = await check(`${set}; npm test | tail -n 12`, config, [allowSet, session[0]!]);
 		assert.equal(blocked?.block, true, set);
 		assert.match(blocked!.reason, /⚠️ \| tail -n 12/, set);
@@ -271,7 +278,7 @@ test("manual-reviewed Bash builtins allow display forms but not state changes", 
 	for (const source of ["help $(pwd)", "builtin umask", "command -p printf example", "pushd .", "popd"]) {
 		assert.equal((await check(source, config))?.block, true, source);
 	}
-	const deny = compileStoredBashRule("^umask -S$", "session", "deny");
+	const deny = compileStoredBashRule(invocation("umask", "-S"), "session", "deny");
 	assert.match((await confirmShell(ctx, "umask -S", [], [deny], config))?.reason ?? "", /denied by session deny rule/);
 });
 
@@ -302,8 +309,22 @@ test("manual-reviewed System variants keep option, operand, and redirect limits"
 			assert.equal((await check(source, config))?.block, true, source);
 		}
 	}
-	const deny = compileStoredBashRule("^df -H", "session", "deny");
+	const deny = compileStoredBashRule(invocation("df", "-H", "--total"), "session", "deny");
 	assert.match((await confirmShell(ctx, "df -H --total", [], [deny], config))!.reason, /denied by session deny rule/);
+});
+
+test("grep file selection accepts literal attached patterns within the option limit", async () => {
+	const config = await loadConfigs(ctx);
+	for (const source of [
+		"grep -rn --include='*.ts' --include='*.js' --exclude='*.min.js' --exclude-dir=.git needle .",
+		"egrep -r --exclude-dir=node_modules --exclude-dir=vendor needle .",
+		`grep -r ${"--include='*.ts' ".repeat(16)}needle .`,
+	]) assert.equal(await check(source, config), undefined, source);
+	for (const source of [
+		"grep -r --include= needle .", "grep -r --include '*.ts' needle .", "grep -r --include=*.ts needle .",
+		"grep -r --exclude-from=patterns needle .", "grep -r --exclude-dir=$DIR needle .",
+		"grep -r --include='*.ts' needle . > output", `grep -r ${"--include='*.ts' ".repeat(17)}needle .`,
+	]) assert.equal((await check(source, config))?.block, true, source);
 });
 
 test("path and text utilities allow narrow stdout forms", async () => {
@@ -349,9 +370,11 @@ test("checksum and byte inspection do not approve manifests or write redirects",
 	for (const source of [
 		"sha256sum -b -- input -name", "sha256sum --zero a b", "sha256sum --tag input",
 		"cat input | sha256sum", "od -An -tx1 -N16 input", "od --skip-bytes=2 --format=c --read-bytes 8 input",
+		"cksum input", "cksum -- 'input file' -name", "cat input | cksum", "cksum - < input",
 	]) assert.equal(await check(source, config), undefined, source);
 	for (const source of [
 		"sha256sum -c manifest", "sha256sum --check manifest", "sha256sum -b input > output",
+		"cksum -c manifest", "cksum --check manifest", "cksum --algorithm=sha2 input", "cksum input > output", "cksum $FILE",
 		"od -N-1 input", "od -N1k input", "od -t", "od -tx3 input", "od -tx1 input > output",
 	]) assert.equal((await check(source, config))?.block, true, source);
 });
@@ -422,7 +445,7 @@ test("jq filters accept common flags, stdin, known input files, and bounded rela
 		"jq . input > output", "jq . > \"$TARGET\"", "cat input | jq . >> output",
 	]) assert.equal((await check(source, config))?.block, true, source);
 
-	const deny = compileStoredBashRule("^jq ", "session", "deny");
+	const deny = compileStoredBashRule(invocation("jq", "."), "session", "deny");
 	assert.match((await confirmShell(ctx, "jq .", [], [deny], config))?.reason ?? "", /denied by/);
 });
 
@@ -546,7 +569,7 @@ test("ls allows long ISO timestamps and relative globs that cannot expand to opt
 		`${command} > output`, `${command} | head -n 1 > output`,
 		"cat bash-history-*.json",
 	]) assert.equal((await check(source, config))?.block, true, source);
-	const deny = compileStoredBashRule("^ls -lt", "session", "deny");
+	const deny = compileStoredBashRule((await readSystemPolicy()).find(({ id }) => id === "ls.list")!, "session", "deny");
 	assert.match((await confirmShell(ctx, command, [], [deny], config))!.reason, /denied by session deny rule/);
 });
 
@@ -628,7 +651,7 @@ test("global prototype disables carry over to System overrides", async () => {
 });
 
 test("invalid global overrides disable shipped rules without discarding valid denies", async () => {
-	await writeFile(globalPath, JSON.stringify({ bash: { system: { enabled: "false" }, deny: ["^pwd$"] } }));
+	await writeFile(globalPath, JSON.stringify({ bash: { system: { enabled: "false" }, deny: [invocation("pwd")] } }));
 	invalidateConfigCache();
 	const config = await loadConfigs(ctx);
 	assert.match(config.errors.join("\n"), /enabled must be a boolean/);
@@ -639,11 +662,14 @@ test("invalid global overrides disable shipped rules without discarding valid de
 test("CLI rules reject unsupported schema and allow matching a different executable without new code", async () => {
 	const entry = (await readSystemPolicy()).find(({ id }) => id === "fd.search")!;
 	for (const change of [
-		{ id: "bad id" }, { source: ".*" }, { extra: true },
+		{ id: "bad id" }, { extra: true },
 		{ bashCommand: { ...entry.bashCommand, redirects: "any" } },
 		{ bashCommand: { ...entry.bashCommand, arguments: { ...entry.bashCommand.arguments, options: [{ names: ["-x", "-x"], takes: "none" }] } } },
 	]) assert.throws(() => compileStoredBashRule({ ...entry, ...change }, "session", "allow"), /Invalid Bash CLI rule/);
-	assert.throws(() => compileStoredBashRule(entry, "global", "deny"), /only supported in allow/);
+	assert.throws(() => compileStoredBashRule({ ...entry, source: ".*" }, "session", "allow"), /require migration/);
+	const deny = compileStoredBashRule(entry, "global", "deny");
+	assert.equal(deny.list, "deny");
+	assert.deepEqual(deny.cliRule, entry);
 	const rule = compileStoredBashRule({ ...entry, id: "fixture.search", bashCommand: { ...entry.bashCommand, executable: ["fixture-search"] } }, "session", "allow");
 	const config = await loadConfigs(ctx);
 	assert.equal(await check("fixture-search -d 2 .", config, [rule]), undefined);

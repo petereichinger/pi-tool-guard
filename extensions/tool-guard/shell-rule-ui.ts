@@ -3,12 +3,11 @@ import { canMakeFlagOptional } from "./bash-argument-groups.ts";
 import { suggestArgumentSets } from "./bash-argument-sets.ts";
 import { recognizeGhGraphqlRequest } from "./gh-graphql-rule.ts";
 import { escapeRegExp } from "./regex.ts";
-import { exactRuleSource, updateRuleLabel } from "./rule-utils.ts";
+import { updateRuleLabel } from "./rule-utils.ts";
 import { createShellRuleUpdateDraft } from "./shell-rule-update.ts";
 import type { BashDialogDecision, BashRuleScope, BashSetUpdate } from "./types.ts";
 
 const permission = { blockedKind: "permission" } as const;
-const fullRegex = "Advanced: Full-command regex…";
 const saveBatch = "Allow all pending for this session (exact commands)";
 
 type ShellRuleUI = {
@@ -156,35 +155,27 @@ export async function editShellAllowRule(
 		choices.set(index, choice);
 	};
 	let scope: BashRuleScope = "session";
-	let commandRegex: string | undefined;
-	let draftRegex = exactRuleSource(command);
 	const heading = `Save Bash allow rule\n\nCommand: ${command}`;
 	const argumentHint = parsed ? `Executable: ${parsed.executable} (fixed)`
-		: "No editable Bash arguments. You can save the exact command or use a full-command regex.";
+		: "No editable Bash arguments. Exact approval requires a statically resolved invocation.";
 
 	while (true) {
 		const numberRow = graphql && `PR variable: number=${graphql.number} (Int)  [${anyPrNumber ? "Any number" : "Exact"}]`;
-		const rows = commandRegex !== undefined ? [] : graphql ? [
+		const rows = graphql ? [
 			`Host: ${graphql.host}  [Exact]`, `Repository: ${graphql.owner}/${graphql.repo}  [Exact]`,
 			`Query: ${graphql.query}  [Exact]`, numberRow!,
 		] : (parsed?.arguments.map(({ raw }, index) =>
 			`Argument ${index + 1}: ${raw}  [${optionalFlags.has(index) ? "Optional · Exact" : argumentLabel(choices.get(index))}]`) ?? []);
 		const scopeRow = `Scope: ${scope}`;
-		const regexRow = commandRegex === undefined ? fullRegex : `Full-command regex: ${displayRegex(commandRegex)}`;
-		const useExact = parsed ? "Use argument rules" : "Use exact command";
-		const hint = commandRegex === undefined ? argumentHint : "This regex applies to the complete command text.";
-		const selected = await ui.select(`${heading}\n\n${hint}`, [
+		const selected = await ui.select(`${heading}\n\n${argumentHint}`, [
 			...rows,
-			...(commandRegex !== undefined ? [regexRow, useExact] : []),
 			scopeRow, "Save & allow",
-			...(commandRegex === undefined ? [regexRow] : []),
 			...(canSaveBatch ? [saveBatch] : []),
 			"Cancel",
 		], permission);
 		if (!selected || selected === "Cancel") return undefined;
 		if (selected === saveBatch && canSaveBatch) return { type: "allow-session" };
 		if (selected === "Save & allow") {
-			if (commandRegex !== undefined) return { type: "save", scope, mode: "regex", source: commandRegex };
 			if (graphql) return { type: "save", scope, mode: "graphql", pattern: { ...graphql, number: anyPrNumber ? null : graphql.number } };
 			if (parsed && optionalFlags.size) {
 				const groups = [...optionalFlags].map((start) => ({ start, end: start + 1, min: 0, max: 1,
@@ -199,19 +190,6 @@ export async function editShellAllowRule(
 			scope = scopes.find((item) => item === next) ?? scope;
 			continue;
 		}
-		if (selected === useExact) {
-			commandRegex = undefined;
-			continue;
-		}
-		if (selected === regexRow) {
-			const source = await editPattern(ui, `Bash full-command regex\n\nCommand: ${command}`, draftRegex, (input) => {
-				if (!input.trim()) throw new Error("Enter a regex that matches the current command.");
-				if (!new RegExp(input).test(command)) throw new Error("The regex must match the current command.");
-			});
-			if (source !== undefined) commandRegex = draftRegex = source;
-			continue;
-		}
-
 		if (graphql) {
 			if (selected === numberRow) {
 				const mode = await ui.select(numberRow, ["Exact", "Any number", "Back"], permission);

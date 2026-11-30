@@ -6,12 +6,12 @@ import { evaluateBashAnalysis } from "./bash-evaluation.ts";
 import { bashDirectoryAllows, deniedBashDirectory, nextBashDirectoryApproval } from "./bash-directory-confirm.ts";
 import { confirmBashWrites, type BashWritePolicy } from "./bash-write-confirm.ts";
 import type { BashDecisionCapture, BashDecisionOutcome } from "./bash-decision-history.ts";
-import { addExactRule, compileStoredBashRule, exactRuleSource, formatDisplayedBashCommand, matchingBashRule, ruleLabel } from "./rule-utils.ts";
+import { compileStoredBashRule, exactInvocationRule, formatDisplayedBashCommand, matchingBashRule, ruleLabel } from "./rule-utils.ts";
 import type { DirectoryPolicy } from "./directory-policy.ts";
 import { realpathOrResolve } from "./path-policy.ts";
 import type { PermissionRequestRunner } from "./permission-queue.ts";
 import { selectBashDecision } from "./ui.ts";
-import type { BashRule, BashSetUpdate, GitTarget, LoadedConfigState } from "./types.ts";
+import type { BashRule, BashSetUpdate, GitTarget, LegacyBashRule, LoadedConfigState } from "./types.ts";
 
 const runImmediately: PermissionRequestRunner = (request) => request();
 
@@ -29,7 +29,7 @@ export async function confirmShell(
 	history?: BashDecisionCapture,
 	pausedSystemSets?: ReadonlySet<string>,
 	writePolicy?: BashWritePolicy,
-	options?: { startupEnv?: NodeJS.ProcessEnv; directory?: DirectoryPolicy },
+	options?: { startupEnv?: NodeJS.ProcessEnv; directory?: DirectoryPolicy; legacySessionRules?: readonly LegacyBashRule[] },
 ) {
 	const allow = (outcome: "allowed" | "bypassed") => {
 		history?.finish(outcome);
@@ -49,6 +49,19 @@ export async function confirmShell(
 
 		const allowedOnceIndexes = new Set<number>();
 		const approvedDirectoryIndexes = new Set<number>();
+		const saveSessionRules = (rules: BashRule[]) => {
+			const previous = [...bashAllowRules];
+			bashAllowRules.push(...rules);
+			try { onSessionRulesChanged(); }
+			catch (error) {
+				bashAllowRules.splice(0, bashAllowRules.length, ...previous);
+				try { onSessionRulesChanged(); }
+				catch (rollbackError) {
+					throw new AggregateError([error, rollbackError], "Session rule save failed; rollback failed", { cause: error });
+				}
+				throw error;
+			}
+		};
 		const argumentCommands = new Map<string, BashArgumentCommand | undefined>();
 		const getArgumentCommand = async (candidate: string) => {
 			if (!analysis.parserAvailable) return undefined;
@@ -57,6 +70,11 @@ export async function confirmShell(
 		};
 		while (true) {
 			if (isBypassed()) return allow("bypassed");
+			const incomplete = [["session", options?.legacySessionRules], ["directory", activeConfig.directory?.legacyBashRules],
+				["repo", activeConfig.repo?.legacyBashRules], ["global", activeConfig.global?.legacyBashRules]] as const;
+			const pendingDenies = incomplete.filter(([, rules]) => rules?.some(({ list }) => list === "deny"));
+			if (pendingDenies.length) return block("blocked-rule-error",
+				`Bash is blocked until legacy deny rules are migrated in /guard (${pendingDenies.map(([scope]) => scope).join(", ")}).`);
 			if ([...bashAllowRules, ...activeConfig.allowRules].some((rule) => rule.argumentPattern !== undefined)) {
 				for (const item of analysis.commands) {
 					await getArgumentCommand(item.command);
@@ -174,10 +192,22 @@ export async function confirmShell(
 				continue;
 			}
 			if (decision.type === "allow-session") {
-				for (const pending of evaluation.pendingDangerous) {
-					addExactRule(pending.command, bashAllowRules, "session", "allow");
+				try {
+					const rules = evaluation.pendingDangerous.map((pending) => {
+						const entry = exactInvocationRule(pending.cliFacts);
+						if (!entry) throw new Error(`This sub-command cannot be safely saved: ${pending.command}`);
+						const rule = compileStoredBashRule(entry, "session", "allow");
+						if (!matchingBashRule([rule], undefined, pending.cliFacts, pending.assignmentFacts)) {
+							throw new Error(`The allow rule does not match this sub-command: ${pending.command}`);
+						}
+						return rule;
+					});
+					saveSessionRules(rules);
+				} catch (error) {
+					const reason = `Could not save session rules: ${error instanceof Error ? error.message : String(error)}`;
+					ctx.ui.notify(reason, "error");
+					return block("blocked-rule-error", reason);
 				}
-				onSessionRulesChanged();
 				history?.act("save-rule", evaluation.pendingDangerous.map(({ index }) => index), "session");
 				ctx.ui.notify("Added exact Bash session allow rules for all pending commands.", "info");
 				continue;
@@ -204,25 +234,21 @@ export async function confirmShell(
 				continue;
 			}
 
-			const entry = decision.mode === "exact" ? exactRuleSource(target.command)
-				: decision.mode === "regex" ? decision.source : decision.pattern;
-
 			try {
-				const metadata = { scope: decision.scope, list: "allow" as const };
-				const rule: BashRule = typeof entry === "string"
-					? { ...metadata, source: entry, regex: new RegExp(entry) }
-					: "kind" in entry
-						? compileStoredBashRule({ argumentPattern: entry }, decision.scope, "allow")
-						: { ...metadata, argumentPattern: compileBashArgumentPattern(entry) };
-				const argumentCommand = typeof entry === "string" ? undefined : await getArgumentCommand(target.command);
-				if (!matchingBashRule(target.command, [rule], argumentCommand)) {
+				const invocation = decision.mode === "exact" ? exactInvocationRule(target.cliFacts) : undefined;
+				const entry = decision.mode === "exact" ? invocation : { argumentPattern: decision.pattern };
+				if (!entry) throw new Error("This sub-command cannot be safely saved. Use Allow once instead.");
+				const rule = compileStoredBashRule(entry, decision.scope, "allow");
+				const argumentCommand = decision.mode === "exact" ? undefined : await getArgumentCommand(target.command);
+				if (!matchingBashRule([rule], argumentCommand, target.cliFacts, target.assignmentFacts)) {
 					return block("blocked-rule-error", `The allow rule does not match this sub-command: ${target.command}`);
 				}
 				if (decision.scope === "session") {
-					bashAllowRules.push(rule);
-					onSessionRulesChanged();
-				} else {
-					await addPersistentRule(ctx, decision.scope, "allow", entry);
+					saveSessionRules([rule]);
+				} else if (invocation) {
+					await addPersistentRule(ctx, decision.scope, "allow", invocation);
+				} else if (decision.mode !== "exact") {
+					await addPersistentRule(ctx, decision.scope, "allow", decision.pattern);
 				}
 				history?.act("save-rule", [target.index], decision.scope);
 				if (decision.scope !== "session") activeConfig = await loadConfigs(ctx);

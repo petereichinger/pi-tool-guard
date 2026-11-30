@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { invocation } from "./fixtures/bash-rules.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import toolGuard from "../extensions/tool-guard.ts";
 import { buildBashHistoryExport } from "../extensions/tool-guard/bash-history-export.ts";
@@ -207,7 +208,7 @@ test("a global folder decision made for a write also covers Bash cd and redirect
 test("saving a directory deny from cd blocks later Bash and file mutations without a prompt", async (t) => {
 	const f = await fixture(t);
 	const initial: Entry = { type: "custom", customType: SESSION_RULES_ENTRY_TYPE, data: {
-		bash: { allow: ["^cd "] }, write: { allowDirectories: [f.root] },
+		bash: { allow: [invocation("cd", "../outside")] }, write: { allowDirectories: [f.root] },
 	} };
 	const guard = await f.start();
 	guard.selectUsing((options, title) => {
@@ -266,7 +267,10 @@ test("the controlled launcher allows a second pipeline, but delegated or replace
 
 test("shell-state builtin denies beat exact command approvals", async (t) => {
 	const f = await fixture(t);
-	const guard = await f.start([{ type: "custom", customType: SESSION_RULES_ENTRY_TYPE, data: { bash: { allow: [".*"] } } }]);
+	const guard = await f.start([sessionEntry({ bash: { allow: [
+		invocation("source", "startup"), invocation(".", "startup"), invocation("builtin", "eval", "true"),
+		invocation("command", "shopt", "-s", "lastpipe"), invocation("bash", "script.sh"),
+	] } })]);
 	for (const command of ["source startup", ". startup", "builtin eval true", "command shopt -s lastpipe"]) {
 		assert.match((await guard.bash(command))?.reason ?? "", /Bash builtin denied/);
 	}
@@ -377,10 +381,10 @@ test("Bash applies existing folder, glob, and regex write rules without requirin
 	assert.match((await guard.bash("custom-tool > allowed.txt"))?.reason, /no UI.*potentially harmful/s);
 });
 
-test("existing redirect-specific Bash regex allows do not authorize the file", async (t) => {
+test("structured Bash command allows do not authorize the output file", async (t) => {
 	const f = await fixture(t);
 	const command = "custom-tool > ../outside/report";
-	const guard = await f.start([sessionEntry({ bash: { allow: ["^custom-tool > \\.\\./outside/report$"] } })]);
+	const guard = await f.start([sessionEntry({ bash: { allow: [{ bashInvocation: { executable: "custom-tool", argv: [] } }] } })]);
 	guard.selectUsing(() => "Deny");
 	assert.match((await guard.bash(command))?.reason, /redirect blocked by user/);
 	assert.equal(guard.selections.length, 1);
@@ -469,12 +473,12 @@ test("raw, normalized, pipeline redirect, and Git-target denies precede every pr
 	execFileSync("git", ["init", "-q", f.cwd]);
 	const cwd = await realpath(f.cwd);
 	const cases = [
-		[{ bash: { deny: ["^git -C \\. status >"] } }, "git -C . status > ../outside/report", /denied by/],
-		[{ bash: { deny: ["^git status >"] } }, "git -C . status > ../outside/report", /denied by/],
-		[{ bash: { deny: ["^wc -l >"] } }, "custom-tool | wc -l > ../outside/report", /denied by/],
-		[{ bash: { deny: ["^wc -l > report 2>/dev/null$"] } }, "pwd | wc -l > report 2>/dev/null", /denied by/],
-		[{ bash: { deny: ["^git -C \\. status$"] } }, "pwd | git -C . status > report", /denied by/],
-		[{ bash: { deny: ["^> \\.\\./outside/report$"] } }, "custom-tool | wc -l > ../outside/report", /denied by/],
+		[{ bash: { deny: [invocation("git", "-C", ".", "status")] } }, "git -C . status > ../outside/report", /denied by/],
+		[{ bash: { deny: [invocation("git", "status")] } }, "git -C . status > ../outside/report", /denied by/],
+		[{ bash: { deny: [invocation("wc", "-l")] } }, "custom-tool | wc -l > ../outside/report", /denied by/],
+		[{ bash: { deny: [invocation("wc", "-l")] } }, "pwd | wc -l > report 2>/dev/null", /denied by/],
+		[{ bash: { deny: [invocation("git", "-C", ".", "status")] } }, "pwd | git -C . status > report", /denied by/],
+		[{ bash: { deny: ["^> \\.\\./outside/report$"] } }, "custom-tool | wc -l > ../outside/report", /legacy deny rules are migrated/],
 		[{ git: { denyTargets: [{ gitDir: join(cwd, ".git"), workTree: cwd }] } }, "git status > ../outside/report", /Git target denied/],
 	] as const;
 	for (const [rule, command, reason] of cases) {

@@ -97,7 +97,7 @@ test("reopened session exports the exact pipeline and maps a one-time approval t
 
 test("a saved session rule remains distinct from the user blocking the rest of the pipeline", async (t) => {
 	const r = start(t);
-	r.choices.push("Allow for this session", "Deny");
+	r.choices.push("Save allow rule…", "Save & allow", "Deny");
 	assert.equal((await r.call("blocked", "pwd | custom-alpha PRIVATE_FIRST | custom-beta PRIVATE_SECOND"))?.block, true);
 	const { records } = await r.exportReport();
 	assert.equal(records[0].outcome, "denied-user");
@@ -105,7 +105,7 @@ test("a saved session rule remains distinct from the user blocking the rest of t
 		{ type: "save-rule", scope: "session", indexes: [1] }, { type: "deny", indexes: [2] },
 	]);
 	assert.deepEqual(records[0].items.slice(1), [
-		{ index: 1, command: "custom-alpha PRIVATE_FIRST", decision: "allowed-rule", rule: { scope: "session", kind: "regex" }, approvalReason: "no matching Bash allow rule" },
+		{ index: 1, command: "custom-alpha PRIVATE_FIRST", decision: "allowed-rule", rule: { scope: "session", kind: "invocation" }, approvalReason: "no matching Bash allow rule" },
 		{ index: 2, command: "custom-beta PRIVATE_SECOND", decision: "pending", approvalReason: "no matching Bash allow rule" },
 	]);
 });

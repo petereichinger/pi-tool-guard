@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { confirmShell } from "./bash-confirm.ts";
+import { applyBashMigration, legacyBashRules as findLegacyRules } from "./bash-rule-migration.ts";
+import { compileStoredBashRules } from "./rule-utils.ts";
 import { BASH_HISTORY_ENTRY_TYPE, captureBashDecision, type BashDecisionSource } from "./bash-decision-history.ts";
 import { installControlledBash, usesControlledBash } from "./bash-launch.ts";
 import { registerGuardCommands } from "./commands.ts";
@@ -12,12 +14,12 @@ import { canonicalizeForPolicy, realpathOrResolve, stripAtPrefix } from "./path-
 import { createPermissionRequestRunner } from "./permission-queue.ts";
 import { persistedSessionRules, loadPausedSystemSets, loadSessionRules } from "./session-rules.ts";
 import { confirmFileMutation } from "./ui.ts";
-import type { BashRule, BashRuleScope, GitTarget, LoadedConfigState, StoredWritePathRule, WritePathRule } from "./types.ts";
+import type { BashRule, BashRuleScope, GitTarget, LegacyBashRule, LoadedConfigState, StoredWritePathRule, WritePathRule } from "./types.ts";
 import { compileWritePathRule, matchesWritePathRule } from "./write-path-rules.ts";
 import { registerYoloMode } from "./yolo-mode.ts";
 
 const POLICY_PROMPT =
-	"\n\nPermission policy active: dedicated read/list/search tools are ungated. The starting workspace and scoped allowed directories permit resolved Bash cd targets and guarded writes; unknown or unapproved targets require confirmation unless a file-only write rule allows the write. Global directory denies override these approvals for the Bash working directory, resolved cd and Git targets, and guarded writes. Supported Bash output redirects are checked independently from command approval. Bash calls are parsed and evaluated per subcommand; recognized source, dot, eval, and shopt calls are blocked. Explicit command and Git target denies override approvals. Git command matching uses the normalized command when available; command denies check both original and normalized text. System rules cover bounded command forms, including routine Git writes in the current trusted worktree when enabled. Tool Guard is not a sandbox and cannot see all filesystem effects of Bash commands.";
+	"\n\nPermission policy active: dedicated read/list/search tools are ungated. The starting workspace and scoped allowed directories permit resolved Bash cd targets and guarded writes; unknown or unapproved targets require confirmation unless a file-only write rule allows the write. Global directory denies override these approvals for the Bash working directory, resolved cd and Git targets, and guarded writes. Supported Bash output redirects are checked independently from command approval. Bash calls are parsed and evaluated per subcommand; recognized source, dot, eval, and shopt calls are blocked. Explicit command and Git target denies override approvals. Git command allows use normalized arguments when available; command denies check original and normalized arguments. System rules cover bounded command forms, including routine Git writes in the current trusted worktree when enabled. Tool Guard is not a sandbox and cannot see all filesystem effects of Bash commands.";
 const STRICT_PROMPT =
 	" Potentially harmful or unclassified commands require approval unless they match an active allow rule.";
 const YOLO_PROMPT =
@@ -26,6 +28,7 @@ const YOLO_PROMPT =
 export default function toolGuard(pi: ExtensionAPI) {
 	const bashAllowRules: BashRule[] = [];
 	const bashDenyRules: BashRule[] = [];
+	const legacyBashRules: LegacyBashRule[] = [];
 	const writeAllowDirectories: string[] = [];
 	const writeAllowPaths: WritePathRule[] = [];
 	const gitDenyTargets: GitTarget[] = [];
@@ -37,8 +40,11 @@ export default function toolGuard(pi: ExtensionAPI) {
 		invalidateConfigCache();
 		return loadConfigs(ctx);
 	};
+	const sessionSnapshot = () => persistedSessionRules(bashAllowRules, bashDenyRules, writeAllowDirectories, gitDenyTargets, writeAllowPaths, legacyBashRules);
 	const saveSessionRules = () => {
-		pi.appendEntry(SESSION_RULES_ENTRY_TYPE, persistedSessionRules(bashAllowRules, bashDenyRules, writeAllowDirectories, gitDenyTargets, writeAllowPaths));
+		const snapshot = sessionSnapshot();
+		pi.appendEntry(SESSION_RULES_ENTRY_TYPE, snapshot);
+		legacyBashRules.splice(0, legacyBashRules.length, ...findLegacyRules(snapshot));
 		sessionRuleErrors = [];
 	};
 
@@ -76,6 +82,17 @@ export default function toolGuard(pi: ExtensionAPI) {
 		writeAllowDirectories,
 		writeAllowPaths,
 		gitDenyTargets,
+		legacyBashRules,
+		applySessionBashMigration(legacy, replacements) {
+			const next = applyBashMigration(sessionSnapshot(), "session", legacy, replacements);
+			const allow = compileStoredBashRules(next.bash?.allow, "session", "allow", "Session rule snapshot");
+			const deny = compileStoredBashRules(next.bash?.deny, "session", "deny", "Session rule snapshot");
+			pi.appendEntry(SESSION_RULES_ENTRY_TYPE, next);
+			bashAllowRules.splice(0, bashAllowRules.length, ...allow.rules);
+			bashDenyRules.splice(0, bashDenyRules.length, ...deny.rules);
+			legacyBashRules.length = 0;
+			sessionRuleErrors = [...allow.errors, ...deny.errors];
+		},
 		saveSessionRules,
 		getSessionRuleErrors: () => sessionRuleErrors,
 		pausedSystemSets,
@@ -98,6 +115,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 		);
 		replaceSessionRules(session.allowRules, session.denyRules, writeAllowDirectoryRules, session.gitDenyTargets);
 		writeAllowPaths.splice(0, writeAllowPaths.length, ...(session.writeAllowPaths ?? []));
+		legacyBashRules.splice(0, legacyBashRules.length, ...(session.legacyBashRules ?? []));
 		sessionRuleErrors = session.errors;
 		const config = await loadConfigs(ctx);
 		const warnings = [...sessionRuleErrors, ...config.errors];
@@ -134,7 +152,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 				history,
 				pausedSystemSets,
 				{ allows: allowsWritePath, save: (scope, entry) => addWriteAllowPath(ctx, scope, entry) },
-				{ startupEnv, directory: directoryPolicy(ctx) },
+				{ startupEnv, directory: directoryPolicy(ctx), legacySessionRules: legacyBashRules },
 			);
 		} finally {
 			if (history) {

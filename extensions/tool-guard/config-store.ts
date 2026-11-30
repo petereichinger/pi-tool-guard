@@ -10,11 +10,13 @@ import { compileStoredWritePathRules, compileWritePathRule } from "./write-path-
 import type { BashDeclarativeRuleSpec } from "./bash-cli-rule.ts";
 import type { BashArgumentPattern } from "./bash-argument-rules.ts";
 import { compileStoredBashRule, compileStoredBashRules, storedBashRule } from "./rule-utils.ts";
+import { applyBashMigration, legacyBashRules } from "./bash-rule-migration.ts";
 import type {
 	BashRule,
 	BashRuleList,
 	BashRuleScope,
 	GitTarget,
+	LegacyBashRule,
 	LoadedConfigFile,
 	LoadedConfigState,
 	PermissionConfig,
@@ -92,6 +94,7 @@ function normalizeConfig(value: unknown): PermissionConfig {
 	if (Array.isArray(config.bashAllowRules) && config.bash.allow.length === 0) {
 		config.bash.allow = config.bashAllowRules;
 	}
+	delete config.bashAllowRules;
 	return config;
 }
 
@@ -193,6 +196,7 @@ async function compileConfigFile(
 		path,
 		scope,
 		config,
+		legacyBashRules: legacyBashRules(config),
 		allowRules: allow.rules,
 		denyRules: deny.rules,
 		writeAllowDirectories: writeAllowDirectories.rules,
@@ -328,9 +332,8 @@ async function saveConfigFile(path: string, config: PermissionConfig) {
 	await configStore.write(path, config);
 }
 
-export async function addPersistentRule(ctx: any, scope: PersistentBashRuleScope, list: BashRuleList, sourceOrPattern: string | StructuredBashPattern | BashDeclarativeRuleSpec) {
-	const entry = typeof sourceOrPattern === "string" ? { source: sourceOrPattern }
-		: "bashCommand" in sourceOrPattern || "bashAssignment" in sourceOrPattern ? sourceOrPattern : { argumentPattern: sourceOrPattern };
+export async function addPersistentRule(ctx: any, scope: PersistentBashRuleScope, list: BashRuleList, spec: StructuredBashPattern | BashDeclarativeRuleSpec | { bashInvocation: unknown; description?: unknown }) {
+	const entry = "bashCommand" in spec || "bashAssignment" in spec || "bashInvocation" in spec ? spec : { argumentPattern: spec };
 	const rule = compileStoredBashRule(entry, scope, list);
 	const file = await loadWritableConfig(ctx, scope);
 	file.config.bash ??= { allow: [], deny: [] };
@@ -338,6 +341,19 @@ export async function addPersistentRule(ctx: any, scope: PersistentBashRuleScope
 	file.config.bash.deny ??= [];
 	file.config.bash[list]!.push(storedBashRule(rule));
 	await saveConfigFile(file.path, file.config);
+}
+
+export async function applyPersistentBashMigration(
+	ctx: any,
+	expected: LoadedConfigFile,
+	legacy: LegacyBashRule[],
+	replacements: (StoredBashRule | undefined)[],
+): Promise<void> {
+	const file = await loadWritableConfig(ctx, expected.scope);
+	if ((file.sourcePath ?? file.path) !== expected.path || !isDeepStrictEqual(file.config.bash, expected.config.bash)) {
+		throw new Error("The Bash policy changed while the migration was open");
+	}
+	await saveConfigFile(file.path, applyBashMigration(file.config, expected.scope, legacy, replacements));
 }
 
 export async function setSystemPolicyEnabled(ctx: any, action: "disable" | "restore", target: string): Promise<void> {
@@ -416,8 +432,9 @@ export async function updateBashAllowRule(
 	if (rule.list !== "allow") throw new Error("Only Bash allow rules can be updated");
 	if (rule.scope === "system") throw new Error("System rules are read-only");
 	const original = storedBashRule(rule);
-	const replacement = { ...(typeof original === "string" ? {} : original), argumentPattern: pattern };
-	delete replacement.source;
+	const replacement = { ...(typeof original === "string" ? {} : original),
+		...(rule.description === undefined ? {} : { description: rule.description }), argumentPattern: pattern };
+	delete replacement.bashInvocation;
 	const compiled = compileStoredBashRule(replacement, destination, "allow");
 	const updated = storedBashRule(compiled);
 	invalidateConfigCache();

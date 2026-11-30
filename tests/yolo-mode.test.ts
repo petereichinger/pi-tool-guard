@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { invocation } from "./fixtures/bash-rules.ts";
 import toolGuard from "../extensions/tool-guard/main.ts";
 import {
 	registerYoloMode,
@@ -441,7 +442,7 @@ test("delegated shell authorization uses the same deny and allow rules as ordina
 	assert.match((await authorize(command))!, /no UI is available/);
 	const config = join(process.env.PI_CODING_AGENT_DIR, "extensions", "tool-guard.json");
 	mkdirSync(dirname(config), { recursive: true });
-	const rule = `^${command}$`;
+	const rule = invocation("delegated-tool", "inspect");
 	writeFileSync(config, JSON.stringify({ bash: { allow: [rule] } }));
 	assert.equal(await authorize(command), null);
 	writeFileSync(config, JSON.stringify({ bash: { allow: [rule], deny: [rule] } }));

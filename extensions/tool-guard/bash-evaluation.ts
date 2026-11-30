@@ -16,12 +16,8 @@ function evaluateCommandRules(
 	assignmentFacts?: BashAssignmentFacts,
 ): Pick<EvaluatedBashCommand, "reason" | "ruleDecision"> {
 	const denyRules = [...sessionDenyRules, ...config.denyRules];
-	const { command, originalCommand, redirectedCommand, denyCommands = [], reason, git } = item;
+	const { originalCliFacts, reason, git } = item;
 	const gitTarget = git?.target;
-	for (const text of new Set([command, originalCommand, redirectedCommand, ...denyCommands])) {
-		const deny = text === undefined ? undefined : matchingBashRule(text, denyRules);
-		if (deny) return { reason, ruleDecision: { type: "deny", rule: deny } };
-	}
 	const current = config.trustedGitTarget;
 	const isCurrentTrustedGitTarget = current?.workTree !== undefined && gitTarget !== undefined &&
 		gitTarget.gitDir === current.gitDir && gitTarget.workTree === current.workTree;
@@ -30,8 +26,18 @@ function evaluateCommandRules(
 		return !set || (!pausedSystemSets?.has(set) && (set !== "git-workflow" || isCurrentTrustedGitTarget));
 	});
 	const gitFacts: CliCommandFacts | undefined = facts && isCurrentTrustedGitTarget ? { ...facts, gitTargetIsCurrentTrusted: true } : facts;
+	for (const argv of [originalCliFacts, gitFacts]) {
+		const deny = argv && matchingBashRule(denyRules, undefined, { ...argv, redirects: "none" });
+		if (deny) return { reason, ruleDecision: { type: "deny", rule: deny } };
+	}
+	const unresolvedDeny = (!gitFacts || gitFacts.absolutePathGlobIndexes?.size || gitFacts.relativePathGlobIndexes?.size) && denyRules.find((rule) => {
+		const executable = rule.invocation ? [rule.invocation.executable]
+			: rule.cliRule && "bashCommand" in rule.cliRule ? rule.cliRule.bashCommand.executable : [];
+		return executable.includes(item.name) || (["dynamic", "unknown"].includes(item.name) && executable.length > 0);
+	});
+	if (unresolvedDeny) return { reason: "Cannot rule out an explicit deny for unresolved arguments", ruleDecision: { type: "deny", rule: unresolvedDeny } };
 	const allowRules = [...sessionAllowRules, ...availableAllows];
-	const allow = matchingBashRule(command, allowRules, argumentCommand, gitFacts, assignmentFacts, redirectedCommand);
+	const allow = matchingBashRule(allowRules, argumentCommand, gitFacts, assignmentFacts);
 	if (allow) return { reason, ruleDecision: { type: "allow", rule: allow } };
 	if (!allowedOnce && git && reason === "no matching Bash allow rule") {
 		if (!gitTarget) return { reason: "Git target could not be resolved" };

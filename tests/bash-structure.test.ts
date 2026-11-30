@@ -72,8 +72,9 @@ test("unsupported shell constructs produce approval items without CLI facts", as
 	assert.deepEqual((await analyzeBash("# comment")).commands, []);
 });
 
-test("SSH transport and remote commands are separate and not given local CLI facts", async () => {
-	const analysis = await analyzeBash("ssh host 'widget check; rm file'");
+test("SSH transport has only local arguments; remote commands have no local CLI facts", async () => {
+	const analysis = await analyzeBash("ssh -p 2222 host 'widget check; rm file'");
 	assert.deepEqual(analysis.commands.map(({ name }) => name), ["ssh", "widget", "rm"]);
-	assert.ok(analysis.commands.every(({ cliFacts }) => cliFacts === undefined));
+	assert.deepEqual(analysis.commands[0]?.cliFacts?.argv, ["-p", "2222", "host"]);
+	assert.ok(analysis.commands.slice(1).every(({ cliFacts }) => cliFacts === undefined));
 });

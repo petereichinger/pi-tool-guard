@@ -3,7 +3,7 @@ import test, { type TestContext } from "node:test";
 import { analyzeBash } from "../extensions/tool-guard/bash-analysis.ts";
 import { evaluateBashAnalysis } from "../extensions/tool-guard/bash-evaluation.ts";
 import { compileStoredBashRule } from "../extensions/tool-guard/rule-utils.ts";
-import { loadSystemPolicy } from "../extensions/tool-guard/system-policy.ts";
+import { readSystemPolicy, loadSystemPolicy } from "../extensions/tool-guard/system-policy.ts";
 import type { BashRule, LoadedConfigState, PermissionConfig } from "../extensions/tool-guard/types.ts";
 
 const assignmentRuleId = "shell.assign-local";
@@ -97,7 +97,7 @@ test("status captures appear once between the original commands", async (t) => {
 	cleanEnvironment(t);
 	const source = 'npm test > /tmp/test.log 2>&1; result=$?; rg --no-config test /tmp/test.log; type_result=$?; test "$result" -eq 0 && test "$type_result" -eq 0';
 	const result = await evaluate(source);
-	assert.deepEqual(result.commands.map(({ command, splitter }) => [command, splitter]), [
+	assert.deepEqual(result.commands.map(({ command, originalCommand, splitter }) => [originalCommand ?? command, splitter]), [
 		["npm test > /tmp/test.log 2>&1", undefined], ["result=$?", ";"],
 		["rg --no-config test /tmp/test.log", ";"], ["type_result=$?", ";"],
 		['test "$result" -eq 0', ";"], ['test "$type_result" -eq 0', "&&"],
@@ -180,17 +180,14 @@ test("ordinary commands after assignments retain independent rule decisions", as
 	assert.deepEqual(result.pendingDangerous.map(({ command }) => command), ["some-project-tool check"]);
 });
 
-test("denies override assignment System rules, explicit allows, and allow-once", async (t) => {
+test("assignment declarative rules remain allow-only", async (t) => {
 	cleanEnvironment(t);
-	const source = "guard_assignment_value=literal";
-	const allow = compileStoredBashRule("^guard_assignment_value=literal$", "session", "allow");
-	const deny = compileStoredBashRule("^guard_assignment_value=", "session", "deny");
-	for (const options of [{ deny: [deny] }, { deny: [deny], allow: [allow], allowedOnce: new Set([0]) }]) {
-		const result = await evaluate(source, options);
-		assert.equal(result.denied?.command, source);
-		assert.equal(result.denied?.ruleDecision?.type, "deny");
-		assert.equal(result.denied?.ruleDecision?.rule, deny);
-	}
+	const entry = (await readSystemPolicy()).find(({ id }) => id === assignmentRuleId)!;
+	assert.throws(() => compileStoredBashRule(entry, "session", "deny"), /deny must match a Bash command/);
+	const allow = compileStoredBashRule(entry, "session", "allow");
+	const result = await evaluate("guard_assignment_value=literal", { allow: [allow] });
+	assert.equal(result.commands[0].ruleDecision?.rule, allow);
+	assert.deepEqual(result.pendingDangerous, []);
 });
 
 test("disabling shell.assign-local or all System rules removes assignment approval", async (t) => {
@@ -204,7 +201,8 @@ test("disabling shell.assign-local or all System rules removes assignment approv
 		const disabled = await evaluate(source, { system });
 		assert.deepEqual(disabled.pendingDangerous.map(({ command }) => command), [source]);
 		assert.equal(disabled.commands[0].ruleDecision, undefined);
-		const allow = compileStoredBashRule("^guard_assignment_value=literal$", "session", "allow");
+		const entry = (await readSystemPolicy()).find(({ id }) => id === assignmentRuleId)!;
+		const allow = compileStoredBashRule(entry, "session", "allow");
 		const explicit = await evaluate(source, { system, allow: [allow] });
 		assert.deepEqual(explicit.pendingDangerous, []);
 		assert.equal(explicit.commands[0].ruleDecision?.rule, allow);

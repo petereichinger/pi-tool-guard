@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { invocation } from "./fixtures/bash-rules.ts";
 import type { BashArgumentPattern } from "../extensions/tool-guard/bash-argument-rules.ts";
 import type { PersistentBashRuleScope } from "../extensions/tool-guard/types.ts";
 
@@ -29,7 +30,7 @@ for (const scope of ["directory", "repo", "global"] as PersistentBashRuleScope[]
 				: join(root, "agent", "extensions", "tool-guard.json");
 		const original = { argumentPattern: previousPattern, description: "Keep this", extra: { owner: "test" } };
 		const invalid = { argumentPattern: {} };
-		const config = { version: 1, extraConfig: true, write: { allowDirectories: [] }, bash: { allow: [invalid, "^before$", original, "^after$"], deny: ["^blocked$"] } };
+		const config = { version: 1, extraConfig: true, write: { allowDirectories: [] }, bash: { allow: [invalid, invocation("before"), original, invocation("after")], deny: [invocation("blocked")] } };
 		await writeFile(path, JSON.stringify(config));
 		const ctx = { cwd, isProjectTrusted: () => true };
 		invalidateConfigCache();
@@ -38,26 +39,27 @@ for (const scope of ["directory", "repo", "global"] as PersistentBashRuleScope[]
 		await updateBashAllowRule(ctx, rule, pattern, scope, [], () => {});
 		assert.deepEqual(JSON.parse(await readFile(path, "utf8")), {
 			...config,
-			bash: { ...config.bash, allow: [invalid, "^before$", { ...original, argumentPattern: pattern }, "^after$"] },
+			bash: { ...config.bash, allow: [invalid, invocation("before"), { ...original, argumentPattern: pattern }, invocation("after")] },
 		});
 		const reloaded = await loadConfigs(ctx);
 		assert.deepEqual(reloaded[scope]!.allowRules[1].argumentPattern?.pattern, pattern);
 	});
 }
 
-test("converts legacy strings and regex objects without retaining source", async () => {
+test("legacy strings and regex objects require migration rather than a normal rule update", async () => {
 	const cwd = join(root, "legacy");
 	const path = join(cwd, ".pi", "tool-guard.json");
 	await mkdir(join(cwd, ".pi"), { recursive: true });
 	const ctx = { cwd, isProjectTrusted: () => true };
 	for (const original of ["^review-tool 123$", { source: "^review-tool 123$", description: "Keep", extra: 42 }]) {
-		await writeFile(path, JSON.stringify({ bash: { allow: [original] } }));
+		const content = JSON.stringify({ bash: { allow: [original] } });
+		await writeFile(path, content);
 		invalidateConfigCache();
-		const rule = (await loadConfigs(ctx)).directory.allowRules[0];
-		await updateBashAllowRule(ctx, rule, pattern, "directory", [], () => {});
-		assert.deepEqual(JSON.parse(await readFile(path, "utf8")).bash.allow, [
-			typeof original === "string" ? { argumentPattern: pattern } : { description: "Keep", extra: 42, argumentPattern: pattern },
-		]);
+		const loaded = (await loadConfigs(ctx)).directory;
+		assert.deepEqual(loaded.allowRules, []);
+		assert.deepEqual(loaded.legacyBashRules?.map(({ entry }) => entry), [original]);
+		assert.equal(await readFile(path, "utf8"), content);
+		assert.throws(() => compileStoredBashRule(original, "directory", "allow"), /require migration/);
 	}
 });
 
@@ -73,7 +75,7 @@ test("rejects stale rules, invalid patterns, and deny rules without writing", as
 	await writeFile(path, changed);
 	await assert.rejects(updateBashAllowRule(ctx, rule, pattern, "directory", [], () => {}), /no longer exists or has changed/);
 	await assert.rejects(updateBashAllowRule(ctx, rule, {} as BashArgumentPattern, "directory", [], () => {}), /Invalid Bash argument pattern/);
-	await assert.rejects(updateBashAllowRule(ctx, compileStoredBashRule("^test$", "directory", "deny"), pattern, "directory", [], () => {}), /Only Bash allow/);
+	await assert.rejects(updateBashAllowRule(ctx, compileStoredBashRule(invocation("test"), "directory", "deny"), pattern, "directory", [], () => {}), /Only Bash allow/);
 	assert.equal(await readFile(path, "utf8"), changed);
 	await assert.rejects(updateBashAllowRule({ ...ctx, isProjectTrusted: () => false }, rule, pattern, "directory", [], () => {}), /untrusted project/);
 	assert.equal(await readFile(path, "utf8"), changed);

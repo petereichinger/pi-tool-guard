@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { compileStoredBashRule } from "../extensions/tool-guard/rule-utils.ts";
+import { invocation } from "./fixtures/bash-rules.ts";
 import { confirmShell } from "../extensions/tool-guard/bash-confirm.ts";
 import type { PermissionRequestRunner } from "../extensions/tool-guard/permission-queue.ts";
 import type { LoadedConfigState } from "../extensions/tool-guard/types.ts";
@@ -17,7 +19,7 @@ test("queued Bash permission requests recheck YOLO before rules and approval", a
 		{ cwd: process.cwd(), hasUI: false },
 		"remove-pending-files",
 		[],
-		[{ source: ".*", regex: /.*/, scope: "session", list: "deny" }],
+		[compileStoredBashRule(invocation("remove-pending-files"), "session", "deny")],
 		config,
 		undefined,
 		runPermissionRequest,

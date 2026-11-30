@@ -5,6 +5,8 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { invocation } from "./fixtures/bash-rules.ts";
+import { loadSessionRules } from "../extensions/tool-guard/session-rules.ts";
 import type { BashArgumentPattern } from "../extensions/tool-guard/bash-argument-rules.ts";
 import type { BashRule, BashRuleScope, StoredBashRule } from "../extensions/tool-guard/types.ts";
 
@@ -17,6 +19,9 @@ const previousPattern: BashArgumentPattern = { executable: "review-tool", argume
 const pattern: BashArgumentPattern = { executable: "review-tool", arguments: [{ kind: "number" }] };
 const original = { argumentPattern: previousPattern, description: "Keep description", extra: { owner: "test", nested: [1, true] } };
 const updated = { ...original, argumentPattern: pattern };
+const beforeRule = invocation("before");
+const afterRule = invocation("after");
+const otherRule = invocation("other");
 let fixtureId = 0;
 
 async function fixture(source: BashRuleScope, entries: StoredBashRule[] = [original]) {
@@ -27,18 +32,20 @@ async function fixture(source: BashRuleScope, entries: StoredBashRule[] = [origi
 		global: join(root, "agent", "extensions", "tool-guard.json"),
 	};
 	const config = (allow: StoredBashRule[]) => ({
-		version: 1, extraConfig: { preserve: true }, bash: { allow, deny: ["^blocked$"] },
+		version: 1, extraConfig: { preserve: true }, bash: { allow, deny: [invocation("blocked")] },
 		write: { allowDirectories: ["/keep"] }, git: { denyTargets: [{ gitDir: "/keep/repo.git" }] },
 	});
 	for (const [scope, path] of Object.entries(paths)) {
 		await mkdir(dirname(path), { recursive: true });
-		await writeFile(path, JSON.stringify(config(scope === source ? ["^before$", ...entries, "^after$"] : ["^other$"])));
+		await writeFile(path, JSON.stringify(config(scope === source ? [beforeRule, ...entries, afterRule] : [otherRule])));
 	}
 	const ctx = { cwd, isProjectTrusted: () => true };
 	invalidateConfigCache();
 	const loaded = await loadConfigs(ctx);
-	const sessionRules: BashRule[] = (source === "session" ? ["^before$", ...entries, "^after$"] : ["^other$"])
-		.map((entry) => compileStoredBashRule(entry, "session", "allow"));
+	const sessionRules: BashRule[] = loadSessionRules({ sessionManager: { getEntries: () => [{
+		type: "custom", customType: "tool-guard-session-rules",
+		data: { bash: { allow: source === "session" ? [beforeRule, ...entries, afterRule] : [otherRule] } },
+	}] } }).allowRules;
 	const rule = source === "session" ? sessionRules[1] : loaded[source]!.allowRules[1];
 	const events: StoredBashRule[][] = [];
 	const changed = () => { events.push(sessionRules.map(storedBashRule)); };
@@ -66,9 +73,9 @@ for (const source of scopes) {
 			const untouchedSession = f.sessionRules[0];
 			await updateBashAllowRule(f.ctx, f.rule, pattern, destination, f.sessionRules, f.changed);
 			for (const scope of scopes) {
-				const expected = source === destination && scope === source ? ["^before$", updated, "^after$"]
-					: scope === source ? ["^before$", "^after$"]
-						: scope === destination ? ["^other$", updated] : ["^other$"];
+				const expected = source === destination && scope === source ? [beforeRule, updated, afterRule]
+					: scope === source ? [beforeRule, afterRule]
+						: scope === destination ? [otherRule, updated] : [otherRule];
 				assert.deepEqual(await f.allow(scope), expected);
 				if (scope !== "session") assert.deepEqual(JSON.parse(await readFile(f.paths[scope], "utf8")), f.config(expected));
 			}
@@ -99,7 +106,7 @@ for (const scope of scopes) {
 		const f = await fixture(source);
 		const duplicate = { argumentPattern: pattern, description: "Destination metadata wins", extra: 99 };
 		if (scope === "session") f.sessionRules.push(compileStoredBashRule(duplicate, "session", "allow"));
-		else await writeFile(f.paths[scope], JSON.stringify(f.config(["^other$", duplicate])));
+		else await writeFile(f.paths[scope], JSON.stringify(f.config([otherRule, duplicate])));
 		const before = await f.snapshot();
 		await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, scope, f.sessionRules, f.changed), /already contains/);
 		assert.deepEqual(await f.snapshot(), before);
@@ -114,12 +121,22 @@ for (const scope of scopes) {
 	});
 }
 
-test("converts session regex rules and preserves their complete stored metadata", async () => {
+test("updates exact invocation rules to argument rules without retaining the invocation", async () => {
+	for (const scope of scopes) {
+		const entry = { ...invocation("review-tool", "123"), description: "Keep" };
+		const f = await fixture(scope, [entry]);
+		await updateBashAllowRule(f.ctx, f.rule, pattern, scope, f.sessionRules, f.changed);
+		assert.deepEqual((await f.allow(scope))[1], { argumentPattern: pattern, description: "Keep" });
+	}
+});
+
+test("legacy session rules stay outside the normal rule-update list with metadata intact", () => {
 	for (const entry of ["^review-tool 123$", { source: "^review-tool 123$", description: "Keep", extra: [1, 2] }]) {
-		const f = await fixture("session", [entry]);
-		await updateBashAllowRule(f.ctx, f.rule, pattern, "directory", f.sessionRules, f.changed);
-		assert.deepEqual((await f.allow("directory"))[1], typeof entry === "string"
-			? { argumentPattern: pattern } : { description: "Keep", extra: [1, 2], argumentPattern: pattern });
+		const loaded = loadSessionRules({ sessionManager: { getEntries: () => [{
+			type: "custom", customType: "tool-guard-session-rules", data: { bash: { allow: [entry] } },
+		}] } });
+		assert.deepEqual(loaded.allowRules, []);
+		assert.deepEqual(loaded.legacyBashRules?.map(({ entry }) => entry), [entry]);
 	}
 });
 
@@ -127,7 +144,7 @@ test("rejects invalid patterns, deny rules, unavailable and untrusted destinatio
 	const f = await fixture("session");
 	const before = await f.snapshot();
 	await assert.rejects(updateBashAllowRule(f.ctx, f.rule, {} as BashArgumentPattern, "directory", f.sessionRules, f.changed), /Invalid Bash argument pattern/);
-	await assert.rejects(updateBashAllowRule(f.ctx, compileStoredBashRule("^blocked$", "session", "deny"), pattern, "directory", f.sessionRules, f.changed), /Only Bash allow/);
+	await assert.rejects(updateBashAllowRule(f.ctx, compileStoredBashRule(invocation("blocked"), "session", "deny"), pattern, "directory", f.sessionRules, f.changed), /Only Bash allow/);
 	await assert.rejects(updateBashAllowRule({ ...f.ctx, isProjectTrusted: () => false }, f.rule, pattern, "directory", f.sessionRules, f.changed), /untrusted project/);
 	await rm(join(f.ctx.cwd, ".git"), { recursive: true });
 	await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, "repo", f.sessionRules, f.changed), /repo scope is unavailable/);
@@ -199,7 +216,7 @@ for (const source of scopes) {
 			const before = await f.snapshot();
 			let destinationAttempted = false;
 			const failDestination = async () => {
-				assert.deepEqual(await f.allow(source), ["^before$", "^after$"]);
+				assert.deepEqual(await f.allow(source), [beforeRule, afterRule]);
 				destinationAttempted = true;
 				throw new Error("destination save failed");
 			};
@@ -207,7 +224,7 @@ for (const source of scopes) {
 			const changed = () => {
 				f.changed();
 				if (destination === "session" && sessionCalls++ === 0) {
-					assert.deepEqual(JSON.parse(readFileSync(f.paths[source as Exclude<BashRuleScope, "session">], "utf8")).bash.allow, ["^before$", "^after$"]);
+					assert.deepEqual(JSON.parse(readFileSync(f.paths[source as Exclude<BashRuleScope, "session">], "utf8")).bash.allow, [beforeRule, afterRule]);
 					destinationAttempted = true;
 					throw new Error("destination save failed");
 				}
@@ -257,8 +274,8 @@ test("reports persistent rollback failure explicitly and leaves the source remov
 		assert.deepEqual(error.errors.map((cause: Error) => cause.message), ["destination failed", "restore failed"]);
 		return true;
 	});
-	assert.deepEqual(await f.allow("directory"), ["^before$", "^after$"]);
-	assert.deepEqual(await f.allow("repo"), ["^other$"]);
+	assert.deepEqual(await f.allow("directory"), [beforeRule, afterRule]);
+	assert.deepEqual(await f.allow("repo"), [otherRule]);
 });
 
 for (const scope of ["directory", "repo", "global"] as const) {
@@ -279,7 +296,9 @@ test("keeps a legacy allow list empty after moving its last rule out", async () 
 	await updateBashAllowRule(f.ctx, rule, pattern, "session", f.sessionRules, f.changed);
 	const loaded = await loadConfigs(f.ctx);
 	assert.deepEqual(loaded.directory.allowRules, []);
-	assert.deepEqual(JSON.parse(await readFile(f.paths.directory, "utf8")).bashAllowRules, []);
+	const saved = JSON.parse(await readFile(f.paths.directory, "utf8"));
+	assert.equal(saved.bashAllowRules, undefined);
+	assert.deepEqual(saved.bash.allow, []);
 	assert.deepEqual((await f.allow("session"))[1], updated);
 });
 
@@ -287,8 +306,8 @@ test("preserves invalid and unrelated source entries during a move", async () =>
 	const invalid = { argumentPattern: {} };
 	const f = await fixture("directory", [original, invalid]);
 	await updateBashAllowRule(f.ctx, f.rule, pattern, "repo", f.sessionRules, f.changed);
-	assert.deepEqual(await f.allow("directory"), ["^before$", invalid, "^after$"]);
-	assert.deepEqual(await f.allow("repo"), ["^other$", updated]);
+	assert.deepEqual(await f.allow("directory"), [beforeRule, invalid, afterRule]);
+	assert.deepEqual(await f.allow("repo"), [otherRule, updated]);
 });
 
 test("reports failure to restore a session source after a destination failure", async (t) => {
@@ -305,8 +324,8 @@ test("reports failure to restore a session source after a destination failure", 
 		assert.deepEqual(error.errors.map((cause: Error) => cause.message), ["destination save failed", "session restore failed"]);
 		return true;
 	});
-	assert.deepEqual(await f.allow("session"), ["^before$", "^after$"]);
-	assert.deepEqual(await f.allow("directory"), ["^other$"]);
+	assert.deepEqual(await f.allow("session"), [beforeRule, afterRule]);
+	assert.deepEqual(await f.allow("directory"), [otherRule]);
 });
 
 test("reports session rollback failure explicitly", async () => {
@@ -319,5 +338,5 @@ test("reports session rollback failure explicitly", async () => {
 		assert.equal(error.errors.length, 2);
 		return true;
 	});
-	assert.deepEqual(await f.allow("session"), ["^before$", original, "^after$"]);
+	assert.deepEqual(await f.allow("session"), [beforeRule, original, afterRule]);
 });

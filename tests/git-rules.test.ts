@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { SESSION_RULES_ENTRY_TYPE, LEGACY_SESSION_RULES_ENTRY_TYPE } from "../extensions/tool-guard/constants.ts";
-import type { BashRule } from "../extensions/tool-guard/types.ts";
+import { compileStoredBashRule, storedBashRule } from "../extensions/tool-guard/rule-utils.ts";
+import { invocation } from "./fixtures/bash-rules.ts";
 
 const root = await realpath(await mkdtemp(join(tmpdir(), "guard-git-rules-")));
 const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -27,15 +28,15 @@ const target = { gitDir: join(root, "repo", ".git"), workTree: join(root, "repo"
 const bare = { gitDir: join(root, "bare.git") };
 
 test("session Git denies round-trip independently of shell and write rules", () => {
-	const allow: BashRule = { source: "^git push$", regex: /^git push$/, scope: "session", list: "allow" };
-	const deny: BashRule = { source: "^git reset", regex: /^git reset/, scope: "session", list: "deny" };
+	const allow = compileStoredBashRule(invocation("git", "push"), "session", "allow");
+	const deny = compileStoredBashRule(invocation("git", "reset"), "session", "deny");
 	const stored = persistedSessionRules([allow], [deny], [root], [target, bare]);
 	assert.deepEqual(stored.git, { denyTargets: [target, bare] });
 	const loaded = load(JSON.parse(JSON.stringify(stored)));
 	assert.deepEqual(loaded.gitDenyTargets, [target, bare]);
 	assert.equal("gitAllowTargets" in loaded, false);
-	assert.deepEqual(loaded.allowRules.map((rule) => rule.source), [allow.source]);
-	assert.deepEqual(loaded.denyRules.map((rule) => rule.source), [deny.source]);
+	assert.deepEqual(loaded.allowRules.map(storedBashRule), [storedBashRule(allow)]);
+	assert.deepEqual(loaded.denyRules.map(storedBashRule), [storedBashRule(deny)]);
 	assert.deepEqual(loaded.writeAllowDirectories, [root]);
 	assert.deepEqual(loaded.errors, []);
 	assert.deepEqual(persistedSessionRules([], [], []).git, { denyTargets: [] });
@@ -43,13 +44,13 @@ test("session Git denies round-trip independently of shell and write rules", () 
 
 test("session snapshots ignore legacy Git allows without validating or persisting them", () => {
 	for (const allowTargets of [[target, bare], [null, {}, { gitDir: "relative" }], "invalid"]) {
-		const loaded = load({ git: { allowTargets, denyTargets: [target] }, bash: { allow: ["^ok$"] } });
+		const loaded = load({ git: { allowTargets, denyTargets: [target] }, bash: { allow: [invocation("ok")] } });
 		assert.equal("gitAllowTargets" in loaded, false);
 		assert.deepEqual(loaded.gitDenyTargets, [target]);
 		assert.deepEqual(loaded.errors, []);
 		const stored = persistedSessionRules(loaded.allowRules, loaded.denyRules, loaded.writeAllowDirectories, loaded.gitDenyTargets);
 		assert.deepEqual(stored.git, { denyTargets: [target] });
-		assert.deepEqual(stored.bash?.allow, ["^ok$"]);
+		assert.deepEqual(stored.bash?.allow, [invocation("ok")]);
 	}
 });
 
@@ -61,7 +62,8 @@ test("session rules use the latest recognized entry and support old entries with
 	] } });
 	assert.deepEqual(loaded.gitDenyTargets, []);
 	assert.equal("gitAllowTargets" in loaded, false);
-	assert.equal(loaded.allowRules[0].source, "^old$");
+	assert.deepEqual(loaded.allowRules, []);
+	assert.deepEqual(loaded.legacyBashRules, [{ list: "allow", index: 0, entry: "^old$", source: "^old$" }]);
 	assert.deepEqual(loaded.errors, []);
 	const empty = loadSessionRules({ sessionManager: { getEntries: () => [] } });
 	assert.deepEqual(empty.gitDenyTargets, []);
@@ -107,7 +109,7 @@ test("normal persistent rule writes remove legacy Git allows, not config loads",
 		await mkdir(join(cwd, ".pi"), { recursive: true });
 		const path = join(cwd, ".pi", "tool-guard.json");
 		const config = { version: 1, metadata: { owner: "fixture", tags: ["keep"] },
-			bash: { allow: ["^npm test$"], deny: ["^rm"] }, write: { allowDirectories: [root] },
+			bash: { allow: [invocation("npm", "test")], deny: [invocation("rm")] }, write: { allowDirectories: [root] },
 			git: { allowTargets, denyTargets: [target, bare], metadata: { keep: true } } };
 		const original = JSON.stringify(config);
 		await writeFile(path, original);
@@ -119,7 +121,7 @@ test("normal persistent rule writes remove legacy Git allows, not config loads",
 		assert.equal("gitAllowTargets" in loaded.directory, false);
 		assert.deepEqual(loaded.gitDenyTargets, [target, bare]);
 		assert.deepEqual(loaded.errors, []);
-		await addPersistentRule(ctx, "directory", "allow", "^git push$");
+		await addPersistentRule(ctx, "directory", "allow", invocation("git", "push"));
 		const stored = JSON.parse(await readFile(path, "utf8"));
 		assert.deepEqual(stored.git, { denyTargets: [target, bare], metadata: { keep: true } });
 		assert.deepEqual(stored.metadata, config.metadata);

@@ -7,12 +7,12 @@ import { confirmShell } from "../extensions/tool-guard/bash-confirm.ts";
 import { captureBashDecision } from "../extensions/tool-guard/bash-decision-history.ts";
 import { buildBashHistoryExport } from "../extensions/tool-guard/bash-history-export.ts";
 import { loadSystemPolicy } from "../extensions/tool-guard/system-policy.ts";
-import { exactRuleSource } from "../extensions/tool-guard/rule-utils.ts";
+import { compileStoredBashRule, storedBashRule } from "../extensions/tool-guard/rule-utils.ts";
+import { invocation, invocationFromCommand } from "./fixtures/bash-rules.ts";
 import type { BashRule, GitTarget, LoadedConfigState } from "../extensions/tool-guard/types.ts";
 
-function rule(command: string, list: "allow" | "deny" = "allow"): BashRule {
-	const source = exactRuleSource(command);
-	return { source, regex: new RegExp(source), scope: "session", list };
+async function rule(command: string, list: "allow" | "deny" = "allow"): Promise<BashRule> {
+	return compileStoredBashRule(await invocationFromCommand(command), "session", list);
 }
 
 async function fixture(t: any) {
@@ -131,7 +131,7 @@ test("external commands and Git operations use only ordinary command prompts", a
 	assert.equal(await f.run(command), undefined);
 	assertOperationPrompts(f.prompts, 1);
 	assert.ok(f.prompts[0].title.includes("gh stack view"));
-	f.allow.push(rule("gh stack view"));
+	f.allow.push(await rule("gh stack view"));
 	f.ctx.hasUI = false;
 	assert.equal(await f.run(command), undefined);
 	f.sessionDenyTargets.push(other);
@@ -167,7 +167,7 @@ test("normalized command allow rules apply across resolved repositories", async 
 	const f = await fixture(t);
 	await f.repository("other");
 	f.ctx.hasUI = false;
-	f.allow.push(rule("git push"));
+	f.allow.push(await rule("git push"));
 	assert.equal(await f.run("git -C repo push && git -C other push"), undefined);
 	assert.deepEqual(f.prompts, []);
 });
@@ -180,7 +180,7 @@ test("legacy Git target allows are not consulted", async (t) => {
 	f.ctx.hasUI = false;
 	assert.equal(await f.run("git -C repo status"), undefined);
 	assert.match((await f.run("git -C repo push"))?.reason ?? "", /no UI.*potentially harmful/);
-	f.allow.push(rule("git push"));
+	f.allow.push(await rule("git push"));
 	assert.equal(await f.run("git -C repo push"), undefined);
 	f.sessionDenyTargets.push(f.target);
 	assert.match((await f.run("git -C repo push"))?.reason ?? "", /Git target denied/);
@@ -192,7 +192,7 @@ test("session and persistent Git target denies override command allows before an
 		const f = await fixture(t);
 		const other = await f.repository("other");
 		f.ctx.cwd = f.target.workTree!;
-		f.allow.push(rule("git push"));
+		f.allow.push(await rule("git push"));
 		if (scope === "session") f.sessionDenyTargets.push(other);
 		else f.config.gitDenyTargets = [other];
 		const otherGit = `git -C '${other.workTree!.replaceAll("\\", "/")}'`;
@@ -208,10 +208,10 @@ test("session and persistent Git target denies override command allows before an
 test("raw and normalized command denies precede operation prompts even in compound commands", async (t) => {
 	for (const scope of ["session", "persistent"]) {
 		const f = await fixture(t);
-		f.allow.push(rule("git push"));
+		f.allow.push(await rule("git push"));
 		for (const denied of ["git -C repo push", "git push"]) {
 			const rules = scope === "session" ? f.deny : f.config.denyRules;
-			rules.splice(0, rules.length, rule(denied, "deny"));
+			rules.splice(0, rules.length, await rule(denied, "deny"));
 			for (const command of ["git -C repo push", "unknown-command; git -C repo push", "git -C repo status && git -C repo push"]) {
 				const result = await f.run(command);
 				assert.equal(result?.block, true);
@@ -252,9 +252,7 @@ test("saving a normalized command rule reuses it without target prompts", async 
 	f.answers.push("Save allow rule…", "Save & allow");
 	assert.equal(await f.run("git -C repo push"), undefined);
 	assert.equal(f.allow.length, 1);
-	assert.ok(f.allow[0].regex);
-	assert.equal(f.allow[0].regex.test("git push"), true);
-	assert.equal(f.allow[0].regex.test("git -C repo push"), false);
+	assert.deepEqual(storedBashRule(f.allow[0]), invocation("git", "push"));
 	assert.equal(f.prompts.length, 2);
 	assertOperationPrompts(f.prompts.slice(0, 1), 1);
 	await f.repository("other");
@@ -268,14 +266,14 @@ test("non-UI Git requests fail closed only when ordinary operation approval is n
 	f.ctx.hasUI = false;
 	assert.match((await f.run("git -C repo push"))?.reason ?? "", /no UI.*potentially harmful/);
 	assert.equal(await f.run("git -C repo status"), undefined);
-	f.allow.push(rule("git push"));
+	f.allow.push(await rule("git push"));
 	assert.equal(await f.run("git -C repo push"), undefined);
 	assert.deepEqual(f.prompts, []);
 });
 
 test("unknown Git targets use the ordinary command prompt without normalization", async (t) => {
 	const f = await fixture(t);
-	f.allow.push(rule("git status"), rule("git push"));
+	f.allow.push(await rule("git status"), await rule("git push"));
 	for (const command of ['git -C "$REPO" status', 'git -C "$REPO" push', "git -C missing status"]) {
 		f.ctx.hasUI = false;
 		const reason = (await f.run(command))?.reason ?? "";
@@ -289,12 +287,8 @@ test("unknown Git targets use the ordinary command prompt without normalization"
 		assert.ok(f.prompts.at(-1)!.title.includes(command));
 	}
 	assertOperationPrompts(f.prompts, 3);
-	const command = 'git -C "$REPO" status';
-	f.allow.push(rule(command));
 	f.ctx.hasUI = false;
-	assert.equal(await f.run(command), undefined);
-	f.deny.push(rule(command, "deny"));
-	assert.match((await f.run(command))?.reason ?? "", /denied by/);
+	assert.match((await f.run('git -C "$REPO" status'))?.reason ?? "", /unresolved shell expansion/);
 	assertOperationPrompts(f.prompts, 3);
 });
 
@@ -321,9 +315,9 @@ test("Git helper approval reasons require an otherwise matching active rule", as
 		undefined, undefined, undefined, undefined, [], undefined, new Set(["default"])))?.reason ?? "",
 		/Approval required: no matching Bash allow rule/);
 
-	f.allow.push(rule("git status"));
+	f.allow.push(await rule("git status"));
 	assert.equal(await f.run(source), undefined);
-	f.deny.push(rule("git status", "deny"));
+	f.deny.push(await rule("git status", "deny"));
 	assert.match((await f.run(source))?.reason ?? "", /denied by/);
 	f.deny.length = 0;
 	f.sessionDenyTargets.push(f.target);
@@ -391,12 +385,13 @@ test("Git diagnostics retain existing syntax reasons", async (t) => {
 	}
 });
 
-test("normalized command denies do not match unresolved Git targets", async (t) => {
+test("command denies fail closed when unresolved Git arguments could match", async (t) => {
 	const f = await fixture(t);
-	f.deny.push(rule("git status", "deny"));
-	f.answers.push("Allow once");
-	assert.equal(await f.run('git -C "$REPO" status'), undefined);
-	assertOperationPrompts(f.prompts, 1);
+	f.deny.push(await rule("git status", "deny"));
+	const result = await f.run('git -C "$REPO" status');
+	assert.equal(result?.block, true);
+	assert.match(result?.reason ?? "", /denied by/);
+	assert.deepEqual(f.prompts, []);
 });
 
 test("queued Git requests resolve targets again before session and persistent deny checks", async (t) => {
@@ -404,7 +399,7 @@ test("queued Git requests resolve targets again before session and persistent de
 		const f = await fixture(t);
 		const other = await f.repository("other");
 		const redirected = { gitDir: other.gitDir, workTree: f.target.workTree };
-		f.allow.push(rule("git push"));
+		f.allow.push(await rule("git push"));
 		f.ctx.hasUI = false;
 		if (scope === "session") f.sessionDenyTargets.push(redirected);
 		else f.config.gitDenyTargets = [redirected];
@@ -423,7 +418,7 @@ test("queued Git requests resolve targets again before session and persistent de
 
 test("queued Git requests reload persistent target denies before operation approval", async (t) => {
 	const f = await fixture(t);
-	f.allow.push(rule("git push"));
+	f.allow.push(await rule("git push"));
 	let reloaded = false;
 	const result = await confirmShell(f.ctx, "git -C repo push", f.allow, f.deny, f.config,
 		undefined, undefined, async () => {

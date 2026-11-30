@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { analyzeBash } from "../extensions/tool-guard/bash-analysis.ts";
+import { compileStoredBashRule, exactInvocationRule, matchingBashRule } from "../extensions/tool-guard/rule-utils.ts";
 import { confirmShell } from "../extensions/tool-guard/bash-confirm.ts";
 import { compileBashArgumentPattern, createBashArgumentPattern, parseBashArgumentCommand, type BashArgumentChoice } from "../extensions/tool-guard/bash-argument-rules.ts";
 import { suggestArgumentSets } from "../extensions/tool-guard/bash-argument-sets.ts";
@@ -7,6 +9,13 @@ import { createPermissionRequestRunner } from "../extensions/tool-guard/permissi
 import type { BashRule, LoadedConfigState } from "../extensions/tool-guard/types.ts";
 
 const config = { allowRules: [], denyRules: [] } as unknown as LoadedConfigState;
+
+async function exactRule(command: string, list: "allow" | "deny" = "deny", cwd = process.cwd()) {
+	const facts = (await analyzeBash(command, cwd)).commands[0]?.cliFacts;
+	const entry = exactInvocationRule(facts);
+	assert.ok(entry);
+	return compileStoredBashRule(entry, "session", list);
+}
 
 function savedArgumentPattern(rule: BashRule) {
 	assert.ok(rule.argumentPattern && "pattern" in rule.argumentPattern);
@@ -50,7 +59,7 @@ test("recognized field sets update one session rule only after explicit approval
 	assert.equal(changes, 1);
 	assert.equal(rules.length, 1);
 	action = "Update rule · Session";
-	const deny: BashRule = { scope: "session", list: "deny", source: "title", regex: /title/ };
+	const deny = await exactRule(`gh pr view 13310 ${changed}`);
 	assert.equal((await run(changed, [deny]))?.block, true);
 	assert.equal(prompts.length, 5);
 	assert.equal(await run(changed), undefined);
@@ -89,7 +98,7 @@ for (const scenario of ["changed option layout", "ambiguous rules", "ambiguous s
 					if (prompts === 1) return "Save allow rule…";
 					if (prompts === 2) {
 						assert.ok(options.includes("Save & allow"));
-						assert.ok(options.includes("Advanced: Full-command regex…"));
+						assert.equal(options.some((option) => /full-command regex/i.test(option)), false);
 						assert.equal(options.some((label) => /Update rule|Move and update rule/.test(label)), false);
 						return "Cancel";
 					}
@@ -150,7 +159,7 @@ test("edited set update persists the changed numeric condition through real conf
 		"gh pr view 999 --json title --repo org/repo --jq '{title}'",
 		"gh pr view 999 --json unknown --repo org/repo --jq '{state}'",
 	]) assert.equal((await check(next))?.block, true, next);
-	assert.equal((await check(command, [{ scope: "session", list: "deny", source: "title", regex: /title/ }]))?.block, true);
+	assert.equal((await check(command, [await exactRule(command)]))?.block, true);
 });
 
 test("similar PR rules require review and an explicit numeric edit before updating in place", async () => {
@@ -256,9 +265,11 @@ test("Bash session approval saves exact commands", async () => {
 	for (const [index, rule] of allowRules.entries()) {
 		assert.equal(rule.scope, "session");
 		assert.equal(rule.list, "allow");
-		assert.ok(rule.regex);
-		assert.ok(rule.regex.test(expected[index]!));
-		assert.equal(rule.regex.test(`${expected[index]} extra`), false);
+		assert.ok(rule.invocation);
+		const original = (await analyzeBash(expected[index]!, process.cwd())).commands[0]!;
+		const extended = (await analyzeBash(`${expected[index]} extra`, process.cwd())).commands[0]!;
+		assert.ok(matchingBashRule([rule], undefined, original.cliFacts));
+		assert.equal(matchingBashRule([rule], undefined, extended.cliFacts), undefined);
 	}
 	assert.equal(await confirmShell(ctx, command, allowRules, [], config), undefined);
 	assert.equal(prompts, 2);
@@ -279,7 +290,9 @@ test("default session approval remembers only the highlighted sub-command", asyn
 	}, "npm install foo; npm test", rules, [], config);
 	assert.equal(result, undefined);
 	assert.equal(prompts, 2);
-	assert.deepEqual(rules.map((rule) => rule.source), ["^npm install foo$"]);
+	assert.deepEqual(rules.map((rule) => rule.invocation), [
+		{ executable: "npm", argv: ["install", "foo"] },
+	]);
 });
 
 test("allow once does not remember pending commands", async () => {
@@ -346,7 +359,7 @@ test("argument editor saves a numeric and a path choice without broadening the r
 		"review-tool --limit 456 -- docs/topic.md --extra",
 		"review-tool --limit 456 -- docs/topic.md > output",
 	]) assert.equal((await check(next))?.block, true, next);
-	const denied = await check(match, [{ source: "subdir", regex: /subdir/, scope: "session", list: "deny" }]);
+	const denied = await check(match, [await exactRule(match, "deny", cwd)]);
 	assert.match(denied?.reason ?? "", /denied by/);
 });
 
@@ -503,47 +516,124 @@ for (const expansion of ['"$tmp"', '"${tmp}"']) {
 	});
 }
 
-for (const save of [false, true]) {
-	test(`advanced full-command regex is ${save ? "committed only by Save & allow" : "discarded on cancel"}`, async () => {
-		const rules: BashRule[] = [];
+test("whole-command regex creation is not offered", async () => {
+	const rules: BashRule[] = [];
+	const responses = ["Save allow rule…", "Save & allow"];
+	assert.equal(await confirmShell({
+		cwd: process.cwd(), hasUI: true,
+		ui: {
+			select: async (_title: string, options: string[]) => {
+				assert.equal(options.some((option) => /full-command regex/i.test(option)), false);
+				const response = responses.shift()!;
+				assert.ok(options.includes(response));
+				return response;
+			},
+			editor: async () => { assert.fail("Exact approval must not open a regex editor"); },
+			notify: () => {},
+		},
+	}, "review-tool inspect", rules, [], config), undefined);
+	assert.deepEqual(rules[0]?.invocation, { executable: "review-tool", argv: ["inspect"] });
+});
+
+for (const command of ["review-tool inspect", "review-tool inspect; review-tool update"]) {
+	test(`session saves roll back when persistence fails: ${command}`, async () => {
+		const previous: BashRule = { scope: "session", list: "allow", invocation: { executable: "other-tool", argv: [] } };
+		const rules = [previous];
 		let changes = 0;
-		let edited = false;
-		const responses = ["Save allow rule…", "Advanced: Full-command regex…", ...(save ? ["Save & allow"] : ["Cancel", "Deny"])];
 		const result = await confirmShell({
 			cwd: process.cwd(), hasUI: true,
-			ui: {
-				select: async (_title: string, options: string[]) => {
-					assert.deepEqual(rules, []);
-					assert.equal(changes, 0);
-					const response = responses.shift()!;
-					assert.ok(options.includes(response));
-					if (edited && response !== "Deny") assert.ok(options.includes("Full-command regex: /^review-tool .+$/"));
-					return response;
-				},
-				editor: async (title: string, prefill: string) => {
-					assert.match(title, /^Bash full-command regex\n\nCommand: review-tool inspect$/);
-					assert.equal(prefill, "^review-tool inspect$");
-					edited = true;
-					return "^review-tool .+$";
-				},
-				notify: () => {},
-			},
-		}, "review-tool inspect", rules, [], config, () => changes++);
-		assert.equal(edited, true);
-		assert.deepEqual(responses, []);
-		assert.equal(result?.block, save ? undefined : true);
-		assert.equal(changes, save ? 1 : 0);
-		assert.equal(rules.length, save ? 1 : 0);
-		if (save) {
-			assert.ok(rules[0]!.regex);
-			assert.equal(rules[0]!.source, "^review-tool .+$");
-		}
+			ui: { select: async () => "Allow for this session", notify: () => {} },
+		}, command, rules, [], config, () => {
+			if (++changes === 1) throw new Error("Session storage failed");
+		});
+		assert.equal(result?.block, true);
+		assert.match(result?.reason ?? "", /Session storage failed/);
+		assert.deepEqual(rules, [previous]);
+		assert.equal(changes, 2);
 	});
 }
 
+test("an unsavable highlighted command defaults to Allow once and saves no rules", async () => {
+	const rules: BashRule[] = [];
+	let changes = 0;
+	assert.equal(await confirmShell({
+		cwd: process.cwd(), hasUI: true,
+		ui: {
+			select: async (_title: string, options: string[]) => {
+				assert.deepEqual(options, ["Allow once", "Save allow rule…", "Deny"]);
+				return options[0];
+			},
+			notify: () => {},
+		},
+	}, "ENV=value review-tool update; review-tool inspect", rules, [], config, () => changes++), undefined);
+	assert.deepEqual(rules, []);
+	assert.equal(changes, 0);
+});
+
+test("session invocation approval ignores quote spelling and literal stderr duplication", async () => {
+	const rules: BashRule[] = [];
+	let prompts = 0;
+	const ctx = { cwd: process.cwd(), hasUI: true, ui: {
+		select: async () => { prompts++; return "Allow for this session"; }, notify: () => {},
+	} };
+	assert.equal(await confirmShell(ctx, "npm test", rules, [], config), undefined);
+	assert.equal(await confirmShell({ ...ctx, hasUI: false }, 'npm "test" 2>&1', rules, [], config), undefined);
+	assert.equal((await confirmShell({ ...ctx, hasUI: false }, "npm test -- extra", rules, [], config))?.block, true);
+	assert.equal((await confirmShell({ ...ctx, hasUI: false }, "npm test 2>&3", rules, [], config))?.block, true);
+	assert.equal(prompts, 1);
+	assert.deepEqual(rules[0]?.invocation, { executable: "npm", argv: ["test"] });
+});
+
+test("session invocation approval leaves output redirects for separate file approval", async () => {
+	const rules: BashRule[] = [];
+	let prompts = 0;
+	const result = await confirmShell({
+		cwd: process.cwd(), hasUI: true,
+		ui: {
+			select: async (title: string, options: string[]) => {
+				if (++prompts === 1) {
+					assert.match(title, /File redirects are checked separately/);
+					assert.equal(options[0], "Allow for this session");
+					return options[0];
+				}
+				assert.ok(options.includes("Deny"));
+				return "Deny";
+			},
+			notify: () => {},
+		},
+	}, "review-tool inspect > guard-redirect-test.txt", rules, [], config,
+		undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+		{ allows: () => false, save: async () => { assert.fail("File permission must not be saved"); } });
+	assert.equal(result?.block, true);
+	assert.match(result?.reason ?? "", /Bash redirect blocked by user/);
+	assert.equal(prompts, 2);
+	assert.deepEqual(rules[0]?.invocation, { executable: "review-tool", argv: ["inspect"] });
+});
+
+test("an unsupported persistent exact save blocks instead of allowing once", async () => {
+	const rules: BashRule[] = [];
+	const responses = ["Save allow rule…", "Scope: session", "global", "Save & allow"];
+	const result = await confirmShell({
+		cwd: process.cwd(), hasUI: true,
+		ui: {
+			select: async (_title: string, options: string[]) => {
+				const response = responses.shift()!;
+				assert.ok(options.includes(response));
+				return response;
+			},
+			notify: () => {},
+		},
+	}, "ENV=value review-tool inspect", rules, [], config);
+	assert.equal(result?.block, true);
+	assert.match(result?.reason ?? "", /cannot be safely saved/);
+	assert.deepEqual(rules, []);
+	assert.deepEqual(responses, []);
+});
+
 test("a permission request reloads persistent rules before prompting", async () => {
 	const refreshedConfig = {
-		allowRules: [{ source: "^reload-tool inspect$", regex: /^reload-tool inspect$/, scope: "global", list: "allow" }],
+		...config,
+		allowRules: [{ invocation: { executable: "reload-tool", argv: ["inspect"] }, scope: "global", list: "allow" }],
 		denyRules: [],
 	} as unknown as LoadedConfigState;
 	const result = await confirmShell(

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { invocation } from "./fixtures/bash-rules.ts";
 import type { BashRule } from "../extensions/tool-guard/types.ts";
 
 const root = await realpath(await mkdtemp(join(tmpdir(), "pi-tool-guard-config-")));
@@ -52,22 +53,22 @@ test("loads trusted scopes in directory, repo, global order and gates untrusted 
 	await mkdir(join(cwd, ".pi"), { recursive: true });
 	await writeFile(
 		join(agentDir, "extensions", "tool-guard.json"),
-		JSON.stringify({ version: 1, bash: { allow: ["^global$"] } }),
+		JSON.stringify({ version: 1, bash: { allow: [invocation("global")] } }),
 	);
 	await writeFile(
 		join(repository, ".git", "pi-tool-guard.json"),
-		JSON.stringify({ version: 1, bash: { allow: ["^repo$"] } }),
+		JSON.stringify({ version: 1, bash: { allow: [invocation("repo")] } }),
 	);
 	await writeFile(
 		join(cwd, ".pi", "tool-guard.json"),
-		JSON.stringify({ version: 1, bash: { allow: ["^directory$"] } }),
+		JSON.stringify({ version: 1, bash: { allow: [invocation("directory")] } }),
 	);
 
 	const trustedContext = { cwd, isProjectTrusted: () => true };
 	const trusted = await loadConfigs(trustedContext);
 	assert.deepEqual(
-		trusted.allowRules.filter((rule) => rule.scope !== "system").map((rule) => rule.source),
-		["^directory$", "^repo$", "^global$"],
+		trusted.allowRules.filter((rule) => rule.scope !== "system").map((rule) => rule.invocation?.executable),
+		["directory", "repo", "global"],
 	);
 	assert.equal(
 		trusted.repoLocation?.configPath,
@@ -77,8 +78,8 @@ test("loads trusted scopes in directory, repo, global order and gates untrusted 
 	invalidateConfigCache();
 	const untrusted = await loadConfigs({ cwd, isProjectTrusted: () => false });
 	assert.deepEqual(
-		untrusted.allowRules.filter((rule) => rule.scope !== "system").map((rule) => rule.source),
-		["^global$"],
+		untrusted.allowRules.filter((rule) => rule.scope !== "system").map((rule) => rule.invocation?.executable),
+		["global"],
 	);
 	assert.equal(untrusted.repo, undefined);
 	assert.equal(untrusted.repoLocation, undefined);
@@ -106,17 +107,17 @@ test("untrusted loads ignore malformed Git metadata", async () => {
 
 test("persists directory rules through the shared atomic writer", async () => {
 	const context = { cwd, isProjectTrusted: () => true };
-	await addPersistentRule(context, "directory", "allow", "^npm\\s+test$");
+	await addPersistentRule(context, "directory", "allow", invocation("npm", "test"));
 
 	const saved = JSON.parse(
 		await readFile(join(cwd, ".pi", "tool-guard.json"), "utf8"),
 	);
-	assert.deepEqual(saved.bash.allow, ["^directory$", { source: "^npm\\s+test$" }]);
+	assert.deepEqual(saved.bash.allow, [invocation("directory"), invocation("npm", "test")]);
 
 	const reloaded = await loadConfigs(context);
 	assert.deepEqual(
-		reloaded.allowRules.filter((rule) => rule.scope !== "system").map((rule) => rule.source),
-		["^directory$", "^npm\\s+test$", "^repo$", "^global$"],
+		reloaded.allowRules.filter((rule) => rule.scope !== "system").map((rule) => rule.invocation?.executable),
+		["directory", "npm", "repo", "global"],
 	);
 });
 

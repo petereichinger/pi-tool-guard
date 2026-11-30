@@ -8,7 +8,7 @@ import { canMakeFlagOptional, directoryValueSource, isPathOption, pathShapeSourc
 import { suggestArgumentSets } from "./bash-argument-sets.ts";
 import { recognizeGhGraphqlRequest } from "./gh-graphql-rule.ts";
 import { escapeRegExp, fullMatchRegex } from "./regex.ts";
-import { exactRuleSource, scopeLabels, updateRuleLabel } from "./rule-utils.ts";
+import { scopeLabels, updateRuleLabel } from "./rule-utils.ts";
 import { createRuleField, createRuleScopeControl, handleRuleFieldInput, literalControls } from "./rule-editor-tui.ts";
 import { createShellRuleUpdateDraft } from "./shell-rule-update.ts";
 import type { BashDialogDecision, BashRuleScope, BashSetUpdate } from "./types.ts";
@@ -115,7 +115,6 @@ export function editShellAllowRuleTui(
 			const items = groupItems(parsed, group, { kind: "regex", source: preset.source });
 			groupDrafts.set(group, { label: preset.label, items });
 		}
-		let regex: string | undefined;
 		let form: Form | undefined;
 		let focused = false;
 		const menus: Menu[] = [{ rows: mainRows, selected: 0 }];
@@ -123,7 +122,7 @@ export function editShellAllowRuleTui(
 		const push = (title: string, rows: () => Row[], detail?: string) => menus.push({ title, detail, rows, selected: 0 });
 		const back = () => { menus.pop(); };
 		const main = () => { menus.length = 1; };
-		const inArguments = () => menus.length === 1 && regex === undefined;
+		const inArguments = () => menus.length === 1;
 		const hasSaveShortcut = () => !form && inArguments() && (updateDraft ? updateDraft.ready() : args.length > 0);
 		const row = (label: string, select: () => void): Row => ({ label, select });
 		const currentScope = scopeControl.current;
@@ -133,7 +132,6 @@ export function editShellAllowRuleTui(
 		function save(): void {
 			const scope = currentScope();
 			if (updateDraft) done(updateDraft.decision(scope));
-			else if (regex !== undefined) done({ type: "save", scope, mode: "regex", source: regex });
 			else if (graphql) done({ type: "save", scope, mode: "graphql", pattern: { ...graphql, number: anyPrNumber ? null : graphql.number } });
 			else if (parsed && (choices.size || groupDrafts.size)) {
 				const pattern = groupDrafts.size
@@ -192,8 +190,7 @@ export function editShellAllowRuleTui(
 				return rows;
 			}
 			const rows: Row[] = [];
-			if (regex !== undefined) rows.push(row(`Full-command regex: /${regex}/`, editRegex));
-			else if (graphql) {
+			if (graphql) {
 				const exact = { mode: "Exact", exact: true };
 				rows.push(
 					{ label: `Host: ${graphql.host}`, match: exact },
@@ -221,7 +218,7 @@ export function editShellAllowRuleTui(
 					} else rows.push(argumentRow(i));
 				}
 			}
-			rows.push(row(`${graphql || choices.size || groupDrafts.size || regex !== undefined ? "Save & allow" : "Save exact command"} · ${scopeLabels[currentScope()]}${hasSaveShortcut() ? "  [Ctrl+Enter]" : ""}`, save));
+			rows.push(row(`${graphql || choices.size || groupDrafts.size ? "Save & allow" : "Save exact command"} · ${scopeLabels[currentScope()]}${hasSaveShortcut() ? "  [Ctrl+Enter]" : ""}`, save));
 			rows.push(row("Advanced…", advanced));
 			return rows;
 		}
@@ -242,21 +239,13 @@ export function editShellAllowRuleTui(
 
 		function advanced(): void {
 			push("Advanced", () => [
-				row("Full-command regex…", editRegex),
-				...(regex !== undefined ? [row(parsed ? "Use argument rules" : "Use exact command", () => { regex = undefined; main(); })] : []),
-				...(!graphql && regex === undefined && (args.length >= 2 || groups.length) ? [row("Change argument groups…", changeGroups)] : []),
-				...(regex === undefined && fixedPrefix() ? [row("Edit fixed prefix…", () => {
+				...(!graphql && (args.length >= 2 || groups.length) ? [row("Change argument groups…", changeGroups)] : []),
+				...(fixedPrefix() ? [row("Edit fixed prefix…", () => {
 					push("Command prefix", () => [...args.slice(0, fixedPrefix()!.start).map((_, i) => argumentRow(i)), row("Back", back)]);
 				})] : []),
 				...(canSaveBatch ? [row("Allow all pending for this session (exact commands)", () => done({ type: "allow-session" }))] : []),
 				row("Back", back),
 			]);
-		}
-
-		function editRegex(): void {
-			openForm("Full-command regex", "Matches the complete command text.", [["Regex", regex ?? exactRuleSource(command)]], ([source]) => {
-				if (!source?.trim() || !new RegExp(source).test(command)) throw new Error("The regex must match the current command.");
-			}, ([source]) => { regex = source; main(); });
 		}
 
 		const canStartGroup = (index: number) => index + 1 < args.length && !isSetPair(index) && !isSetPair(index + 1);

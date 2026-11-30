@@ -1169,7 +1169,10 @@
             { "takes": "unsigned-integer", "names": ["-C", "--context"], "attached": true },
             { "takes": "none", "names": ["-o", "--only-matching"] },
             { "takes": "none", "names": ["-L", "--files-without-match"] },
-            { "takes": "none", "names": ["-s", "--no-messages"] }
+            { "takes": "none", "names": ["-s", "--no-messages"] },
+            { "names": ["--include"], "takes": "token", "attached": true, "attachedOnly": true, "valuePattern": ".+", "maxOccurrences": 16 },
+            { "names": ["--exclude"], "takes": "token", "attached": true, "attachedOnly": true, "valuePattern": ".+", "maxOccurrences": 16 },
+            { "names": ["--exclude-dir"], "takes": "token", "attached": true, "attachedOnly": true, "valuePattern": ".+", "maxOccurrences": 16 }
           ],
           "shortClusters": true,
           "operands": {
@@ -1567,6 +1570,20 @@
       }
     },
     {
+      "id": "cksum.compute",
+      "description": "Compute default CRC checksums from known file operands or standard input",
+      "bashCommand": {
+        "executable": ["cksum"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
       "id": "od.dump",
       "description": "Dump input bytes with explicit offset, length, and format options",
       "bashCommand": {
@@ -1615,7 +1632,7 @@
             { "names": ["--no-renames"], "takes": "none" },
             { "takes": "none", "names": ["-s", "--short"] },
             { "takes": "none", "names": ["-b", "--branch"] },
-            { "takes": "none", "names": ["--porcelain"] },
+            { "takes": "none", "names": ["--porcelain", "--porcelain=v2"] },
             { "takes": "none", "names": ["--show-stash"] },
             { "takes": "none", "names": ["-z"] },
             { "takes": "none", "names": ["--no-ahead-behind"] },
@@ -1644,6 +1661,7 @@
         "arguments": {
           "options": [
             { "names": ["-p", "--patch"], "takes": "none" },
+            { "names": ["--unified=0"], "takes": "none" },
             { "names": ["-w", "--ignore-all-space"], "takes": "none" },
             { "names": ["--exit-code"], "takes": "none" },
             { "takes": "none", "names": ["--stat"] },

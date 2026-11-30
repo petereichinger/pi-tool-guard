@@ -7,6 +7,7 @@ import { suggestArgumentSets } from "../extensions/tool-guard/bash-argument-sets
 import { editShellAllowRuleTui } from "../extensions/tool-guard/shell-rule-tui.ts";
 import { editShellAllowRule } from "../extensions/tool-guard/shell-rule-ui.ts";
 import { editWriteAllowRuleTui } from "../extensions/tool-guard/write-rule-tui.ts";
+import { analyzeBash } from "../extensions/tool-guard/bash-analysis.ts";
 import { selectBashDecision } from "../extensions/tool-guard/ui.ts";
 
 type Custom = ExtensionContext["ui"]["custom"];
@@ -283,11 +284,11 @@ test("TUI suggests independent groups for adjacent paths and numbers without --"
 	assert.ok(result?.type === "save" && result.mode === "arguments");
 });
 
-test("TUI Advanced menu orders regex, grouping, fixed prefix, batch, and Back", async () => {
+test("TUI Advanced menu orders grouping, fixed prefix, batch, and Back", async () => {
 	for (const [command, canSaveBatch, expected] of [
-		["git add -- a.txt b.txt", true, ["Full-command regex…", "Change argument groups…", "Edit fixed prefix…", "Allow all pending for this session (exact commands)", "Back"]],
-		["tool one two", false, ["Full-command regex…", "Change argument groups…", "Back"]],
-		["tool one", false, ["Full-command regex…", "Back"]],
+		["git add -- a.txt b.txt", true, ["Change argument groups…", "Edit fixed prefix…", "Allow all pending for this session (exact commands)", "Back"]],
+		["tool one two", false, ["Change argument groups…", "Back"]],
+		["tool one", false, ["Back"]],
 	] as const) {
 		const ui = customUI((screen) => {
 			const { press, rows, select } = control(screen);
@@ -680,20 +681,18 @@ test("TUI typed defaults retain scope wrapping past unavailable Repo", async () 
 	assert.equal(result.scope, "global");
 });
 
-test("TUI validates a full-command regex and retains it when changing scope", async () => {
+test("TUI Advanced has no whole-command regex editor and retains scope", async () => {
 	const command = "npm install foo";
 	const ui = customUI((screen) => {
-		const { press, view } = control(screen);
-		press(up, enter, enter);
-		press("\x15", "\x0b", paste("^git$"), enter);
-		assert.match(view(), /The regex must match the current command/);
-		press("\x15", "\x0b", paste("^npm install .+$"), backTab, enter);
-		assert.match(view(), /Full-command regex: \/\^npm install \.\+\$\//);
-		assert.match(view(), /Save & allow · Repo/);
-		press(up, enter);
+		const { press, rows, select } = control(screen);
+		select("Advanced…");
+		assert.equal(rows().some((label) => /full-command regex/i.test(label)), false);
+		press(backTab);
+		select("Back");
+		select("Save exact command · Repo");
 	});
 	assert.deepEqual(await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session", "directory", "repo", "global"], false), {
-		type: "save", scope: "repo", mode: "regex", source: "^npm install .+$",
+		type: "save", scope: "repo", mode: "exact",
 	});
 });
 
@@ -778,7 +777,7 @@ test("TUI manually grouping paths keeps an exact list", async () => {
 	});
 });
 
-test("TUI Ctrl+Enter does not save in submenus, pattern forms, or regex mode", async () => {
+test("TUI Ctrl+Enter does not save in submenus or pattern forms", async () => {
 	const command = "tool a.txt b.txt";
 	const ui = customUI((screen, isClosed) => {
 		const { press, view, select } = control(screen);
@@ -795,18 +794,13 @@ test("TUI Ctrl+Enter does not save in submenus, pattern forms, or regex mode", a
 		select("Advanced…");
 		press(ctrlEnter);
 		assert.equal(isClosed(), false);
-		assert.match(view(), /^> Full-command regex…$/m);
-		select("Full-command regex…");
+		assert.match(view(), /^> Change argument groups…$/m);
+		assert.doesNotMatch(view(), /Full-command regex/);
+		select("Back");
 		press(ctrlEnter);
-		assert.equal(isClosed(), false);
-		assert.match(view(), /Regex:/);
-		press(enter, ctrlEnter);
-		assert.equal(isClosed(), false);
-		assert.match(view(), /Full-command regex: /);
-		select("Save & allow · Session");
 	});
 	const result = await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session"], false);
-	assert.ok(result?.type === "save" && result.mode === "regex");
+	assert.ok(result?.type === "save" && result.mode === "arguments");
 });
 
 test("TUI Ctrl+Enter saves only the selected pending command", async () => {
@@ -825,7 +819,8 @@ test("TUI Ctrl+Enter saves only the selected pending command", async () => {
 
 test("direct session approval remains exact without opening the editor", async () => {
 	const command = "tool a.txt b.txt";
-	const commands = [{ index: 0, command, name: "tool", reason: "test", allowedOnce: false }];
+	const cliFacts = (await analyzeBash(command, process.cwd())).commands[0]!.cliFacts;
+	const commands = [{ index: 0, command, name: "tool", reason: "test", allowedOnce: false, cliFacts }];
 	const decision = await selectBashDecision({ mode: "tui", ui: {
 		select: async () => "Allow for this session",
 		custom: async () => { assert.fail("Direct approval must not open the editor"); },
@@ -908,6 +903,7 @@ test("interactive permissions use Pi's native selector with permission status", 
 	const evaluatedCommand = {
 		index: 0,
 		command: "npm install foo",
+		cliFacts: (await analyzeBash("npm install foo", process.cwd())).commands[0]!.cliFacts,
 		name: "npm",
 		reason: "unknown command",
 		allowedOnce: false,
@@ -929,10 +925,11 @@ test("interactive permissions use Pi's native selector with permission status", 
 });
 
 test("the batch session option uses the pending command indicators", async () => {
-	const commands = ["pwd", "npm install foo", "npm test", "already allowed"].map((command, index) => ({
+	const commands = await Promise.all(["pwd", "npm install foo", "npm test", "already allowed"].map(async (command, index) => ({
+		cliFacts: (await analyzeBash(command, process.cwd())).commands[0]!.cliFacts,
 		command, index, name: command.split(" ")[0]!,
-		reason: ["not shown", "no matching Bash allow rule", "inline shell environment assignment", "not shown"][index]!, allowedOnce: index === 3,
-	}));
+		reason: ["not shown", "no matching Bash allow rule", "test approval", "not shown"][index]!, allowedOnce: index === 3,
+	})));
 	let title = "";
 	let calls = 0;
 	const decision = await selectBashDecision(
@@ -952,52 +949,59 @@ test("the batch session option uses the pending command indicators", async () =>
 	assert.deepEqual(decision, { type: "allow-session" });
 	assert.equal(calls, 2);
 	assert.match(title, /^→ 󰹆 npm install foo\n    Approval required: no matching Bash allow rule$/m);
-	assert.match(title, /^  󰹆 npm test\n    Approval required: inline shell environment assignment$/m);
+	assert.match(title, /^  󰹆 npm test\n    Approval required: test approval$/m);
 	assert.doesNotMatch(title, /not shown/);
 	assert.match(title, /^   pwd$/m);
 	assert.match(title, /^   already allowed$/m);
 	assert.doesNotMatch(title, /\[remember for session\]/);
 });
 
-test("rpc regex editing returns to the unified menu before saving", async () => {
-		const requests: Array<{ title: string; options: string[] }> = [];
-		const edits: unknown[][] = [];
-		const responses = ["Save allow rule…", "Advanced: Full-command regex…", "Save & allow"];
-		const command = "npm install foo";
-		const evaluatedCommand = {
-			index: 0, command, name: "npm",
-			reason: "unknown command", allowedOnce: false,
-		};
-		const decision = await selectBashDecision(
-			{ mode: "rpc", ui: {
-				select: async (title: string, options: string[]) => {
-					requests.push({ title, options });
-					const response = responses.shift()!;
-					assert.ok(options.includes(response));
-					return response;
-				},
-				editor: async (...args: unknown[]) => {
-					edits.push(args);
-					assert.equal(requests.length, 2);
-					return "^npm install .+$";
-				},
-				custom: async () => { throw new Error("custom UI should not be used"); },
-			} },
-			{ commands: [evaluatedCommand], pendingDangerous: [evaluatedCommand] },
-			{ parserAvailable: true, commands: [evaluatedCommand] },
-			0, { repoLocation: undefined } as any,
-		);
-		assert.deepEqual(decision, { type: "save", scope: "session", mode: "regex", source: "^npm install .+$" });
-		assert.deepEqual(edits, [["Bash full-command regex\n\nCommand: npm install foo", "^npm install foo$"]]);
-		assert.equal(requests.length, 3);
-		assert.match(requests[1]!.title, /^Save Bash allow rule\n\nCommand: npm install foo/);
-		assert.deepEqual(requests[1]!.options, [
-			"Argument 1: install  [Exact]", "Argument 2: foo  [Exact]",
-			"Scope: session", "Save & allow", "Advanced: Full-command regex…", "Cancel",
-		]);
-		assert.equal(requests[2]!.title, "Save Bash allow rule\n\nCommand: npm install foo\n\nThis regex applies to the complete command text.");
-		assert.deepEqual(requests[2]!.options, [
-			"Full-command regex: /^npm install .+$/", "Use argument rules",
-			"Scope: session", "Save & allow", "Cancel",
-		]);
+test("RPC rule creation offers no whole-command regex editor", async () => {
+	const requests: Array<{ title: string; options: string[] }> = [];
+	const responses = ["Save allow rule…", "Save & allow"];
+	const command = "npm install foo";
+	const evaluatedCommand = {
+		index: 0, command, name: "npm",
+		reason: "unknown command", allowedOnce: false,
+	};
+	const decision = await selectBashDecision(
+		{ mode: "rpc", ui: {
+			select: async (title: string, options: string[]) => {
+				requests.push({ title, options });
+				assert.equal(options.some((label) => /full-command regex/i.test(label)), false);
+				const response = responses.shift()!;
+				assert.ok(options.includes(response));
+				return response;
+			},
+			editor: async () => { assert.fail("Exact approval must not open an editor"); },
+			custom: async () => { assert.fail("RPC must not use the custom TUI"); },
+		} },
+		{ commands: [evaluatedCommand], pendingDangerous: [evaluatedCommand] },
+		{ parserAvailable: true, commands: [evaluatedCommand] },
+		0, {} as any,
+	);
+	assert.deepEqual(decision, { type: "save", scope: "session", mode: "exact" });
+	assert.equal(requests.length, 2);
+	assert.deepEqual(requests[1]!.options, [
+		"Argument 1: install  [Exact]", "Argument 2: foo  [Exact]",
+		"Scope: session", "Save & allow", "Cancel",
+	]);
+});
+
+test("unsafe pending commands offer Allow once first and no batch save", async () => {
+	const commands = [{ index: 0, command: "ENV=value tool inspect", name: "tool", reason: "assignment", allowedOnce: false }];
+	let prompts = 0;
+	const decision = await selectBashDecision({ ui: {
+		select: async (_title: string, options: string[]) => {
+			assert.equal(options.some((label) => /Allow for this session|Allow all pending/.test(label)), false);
+			if (++prompts === 1) {
+				assert.deepEqual(options, ["Allow once", "Save allow rule…", "Deny"]);
+				return "Save allow rule…";
+			}
+			if (prompts === 2) return "Cancel";
+			return "Allow once";
+		},
+	} }, { commands, pendingDangerous: commands }, { parserAvailable: true, commands }, 0, {} as any);
+	assert.deepEqual(decision, { type: "allow-once" });
+	assert.equal(prompts, 3);
 });

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { invocation } from "./fixtures/bash-rules.ts";
 import { SESSION_RULES_ENTRY_TYPE } from "../extensions/tool-guard/constants.ts";
 
 const root = await realpath(await mkdtemp(join(tmpdir(), "guard-git-deny-")));
@@ -50,7 +51,7 @@ test("persistent Git deny targets load and remove independently while migrating 
 	const cwd = join(root, "directory");
 	await mkdir(join(cwd, ".pi"), { recursive: true });
 	const path = join(cwd, ".pi", "tool-guard.json");
-	await writeFile(path, JSON.stringify({ bash: { allow: ["^ok$"], deny: ["^bad$"] },
+	await writeFile(path, JSON.stringify({ bash: { allow: [invocation("ok")], deny: [invocation("bad")] },
 		write: { allowDirectories: [root] }, git: { allowTargets: [target], denyTargets: [target, bare] } }));
 	const ctx = { cwd, isProjectTrusted: () => true };
 	invalidateConfigCache();
@@ -62,7 +63,7 @@ test("persistent Git deny targets load and remove independently while migrating 
 	assert.deepEqual((await loadConfigs(ctx)).gitDenyTargets, [bare]);
 	let stored = JSON.parse(await readFile(path, "utf8"));
 	assert.deepEqual(stored.git, { denyTargets: [bare] });
-	assert.deepEqual(stored.bash, { allow: ["^ok$"], deny: ["^bad$"] });
+	assert.deepEqual(stored.bash, { allow: [invocation("ok")], deny: [invocation("bad")] });
 	assert.deepEqual(stored.write.allowDirectories, [root]);
 	await removePersistentRule(ctx, (await loadConfigs(ctx)).directory, "git-deny", 0);
 	stored = JSON.parse(await readFile(path, "utf8"));

@@ -14,10 +14,11 @@ type BashRuleCommon = {
 	description?: string;
 };
 
-export type BashRegexRule = BashRuleCommon & {
+export type BashInvocation = { executable: string; argv: string[] };
+
+export type BashInvocationRule = BashRuleCommon & {
 	list: BashRuleList;
-	source: string;
-	regex: RegExp;
+	invocation: BashInvocation;
 	argumentPattern?: never;
 	cliRule?: never;
 };
@@ -26,22 +27,21 @@ export type BashArgumentRule = BashRuleCommon & {
 	list: "allow";
 	cliRule?: never;
 	argumentPattern: CompiledBashArgumentPattern | { graphqlPattern: GhGraphqlPattern };
-	source?: never;
-	regex?: never;
+	invocation?: never;
 };
 
 export type BashCliRule = Omit<BashRuleCommon, "scope"> & {
 	scope: BashRuleScope | "system";
-	list: "allow";
+	list: BashRuleList;
 	cliRule: BashDeclarativeRuleSpec;
 	argumentPattern?: never;
-	source?: never;
-	regex?: never;
+	invocation?: never;
 };
 
-export type BashRule = BashRegexRule | BashArgumentRule | BashCliRule;
+export type BashRule = BashInvocationRule | BashArgumentRule | BashCliRule;
 
-export type StoredBashRule = string | { source?: unknown; argumentPattern?: unknown; description?: unknown; id?: unknown; bashCommand?: unknown; bashAssignment?: unknown };
+export type StoredBashRule = string | { source?: unknown; argumentPattern?: unknown; description?: unknown; id?: unknown; bashCommand?: unknown; bashAssignment?: unknown; bashInvocation?: unknown };
+export type LegacyBashRule = { list: BashRuleList; index: number; entry: StoredBashRule; source: string };
 export type StoredWriteDirectoryRule = string | { path?: unknown; description?: unknown };
 export type StoredWritePathRule = { kind: "exact" | "glob" | "regex"; pattern: string };
 export type WritePathRule = StoredWritePathRule & { scope: BashRuleScope; regex: RegExp };
@@ -83,6 +83,7 @@ export type LoadedConfigFile = {
 	path: string;
 	scope: PersistentBashRuleScope;
 	config: PermissionConfig;
+	legacyBashRules?: LegacyBashRule[];
 	allowRules: BashRule[];
 	denyRules: BashRule[];
 	writeAllowDirectories: WriteDirectoryRule[];
@@ -112,6 +113,7 @@ export type LoadedConfigState = {
 };
 
 export type LoadedSessionRuleState = {
+	legacyBashRules?: LegacyBashRule[];
 	allowRules: BashRule[];
 	denyRules: BashRule[];
 	writeAllowDirectories: string[];
@@ -122,10 +124,9 @@ export type LoadedSessionRuleState = {
 
 export type BashCommandRisk = {
 	command: string;
-	redirectedCommand?: string;
-	denyCommands?: string[];
 	writeRedirects?: import("./bash-write-redirect.ts").BashWriteRedirect[];
 	cliFacts?: CliCommandFacts;
+	originalCliFacts?: CliCommandFacts;
 	assignmentFacts?: BashAssignmentFacts;
 	originalCommand?: string;
 	git?: { target?: GitTarget; error?: string };
@@ -170,6 +171,5 @@ export type BashDialogDecision =
 	| { type: "expand-set-rule"; scope: BashRuleScope; pattern?: BashArgumentPattern }
 	| { type: "block" }
 	| { type: "save"; scope: BashRuleScope; mode: "exact" }
-	| { type: "save"; scope: BashRuleScope; mode: "regex"; source: string }
 	| { type: "save"; scope: BashRuleScope; mode: "arguments"; pattern: BashArgumentPattern }
 	| { type: "save"; scope: BashRuleScope; mode: "graphql"; pattern: GhGraphqlPattern };

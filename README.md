@@ -12,7 +12,7 @@ A small [pi](https://pi.dev) extension that adds a tool guard. **pi 0.84.4 or ne
 - Direct commands submitted by `pi-delegate-workers` use the same Bash rules. The guard checks them before they are queued, so background processes never open a permission dialog.
 - User-entered `!` / `!!` bash commands are not intercepted by this extension.
 - `/yolo` temporarily toggles all tool-guard checks off. While enabled, the Working indicator shows a dancing Kirby animation beside `Vibing...`.
-- Agent Bash tool calls can be allowed or denied with regex rules at four levels: global config, repo config, directory config, and current session.
+- Agent Bash tool calls can be allowed or denied with structured rules at four levels: global config, repo config, directory config, and current session.
 - Write confirmations default to saving the exact resolved file path for the session. They can also save a scoped path rule or allow or deny the containing folder globally.
 - Interactive mode has a keyboard-driven shell rule editor. RPC mode keeps pi's standard dialogs so RPC clients can answer permission requests.
 - Concurrent permission requests are handled one at a time and recheck current rules when their turn begins, so a rule saved for one agent can automatically satisfy another agent's queued request.
@@ -77,9 +77,15 @@ The extension registers exactly two commands: `/guard` and `/yolo`.
 
 The **System** tab shows set controls first, then individual rules. Select a set, press **Enter** for details, then **Enter** for **Manage set**. Choose **Pause for this session** or **Resume for this session** without confirmation, or **Disable globally** or **Enable globally** with confirmation. Session pauses survive `/reload` and quitting/resuming the same session; they do not change global config. Resuming a set does not override global disables. Pausing a set removes only its System approvals: user allows still apply, and denies still win.
 
-The browser shows file-path rules and directory allows and denies alongside other rules and can remove them individually. It does not create rules, clear scopes, or bulk-remove rules. Save allow rules from normal approval dialogs, or edit persistent config files to add allows and denies manually.
+The browser shows file-path rules and directory allows and denies alongside other rules and can remove them individually. Except during legacy migration, it does not create rules, clear scopes, or bulk-remove rules. Save allow rules from normal approval dialogs, or edit persistent config files to add allows and denies manually.
 
-Rules match each parsed Bash sub-command, not the whole compound line. Operators such as `&&`, `||`, and `|` are only display context in the Bash dialog; exact and regex rules match the underlying Bash sub-command text itself. Session rules are stored in the current pi session log, so they survive `/reload` and quitting/resuming that session, but they do not become project-wide or global defaults.
+Rules match each parsed Bash sub-command, not the whole compound line. Operators such as `&&`, `||`, and `|` are only display context in the Bash dialog. Exact invocation rules match the executable and ordered arguments. Literal `2>&1` does not change the match, and supported output paths are checked separately. Session rules are stored in the current pi session log, so they survive `/reload` and quitting/resuming that session, but they do not become project-wide or global defaults.
+
+### Migrate legacy Bash rules
+
+Full-command regexes are no longer used for Bash authorization. If a scope contains legacy rules, **All** shows the status. Select that scope's tab, open **Bash migration**, and review each proposed replacement or removal. Simple anchored commands get an exact invocation proposal. For other rules, choose **Suggest with AI** to preview or redact the regex and explicitly send it to the current model. AI examples are unverified; compare the old rule and proposal before applying.
+
+Apply replaces or removes the legacy rules in that scope only. Cancel leaves it unchanged. An unmapped allow no longer grants approval. Bash is blocked while any loaded scope has an unresolved legacy deny; removing a legacy deny requires separate confirmation. The **System** tab has nothing to migrate.
 
 ### Git command rules and target denies
 
@@ -88,7 +94,7 @@ Git commands follow the normal shell rules, with no separate repository or workt
 For example, this rule matches the normalized operation in `git -C /projects/app push origin main`:
 
 ```json
-{ "bash": { "allow": ["^git\\s+push\\b"] } }
+{ "bash": { "allow": [{ "bashInvocation": { "executable": "git", "argv": ["push", "origin", "main"] } }] } }
 ```
 
 Target resolution handles repeated `-C`, `--git-dir`, `--work-tree`, and inherited or inline `GIT_DIR` / `GIT_WORK_TREE` assignments. Git and `cd` share path normalization and physical symlink resolution, including native Windows paths and Git Bash/MSYS drive paths such as `/d/source/repo`.
@@ -101,9 +107,9 @@ Static `[include]` config paths are resolved recursively, including relative pat
 
 Git environment checks use an explicit list of known overrides, not a blanket `GIT_*` match. `GIT_DIR` and `GIT_WORK_TREE` are resolved as target paths. Known unsupported overrides for repository discovery, storage, config, attributes, executables, tracing, and standard streams make the target unresolved; this includes numbered `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` entries and variables set to empty strings. Unrelated names such as `GIT_INSTALL_ROOT` and `GIT_AUTHOR_NAME` do not prevent target resolution. The explicit list must be maintained as Git adds relevant variables.
 
-If a target cannot be resolved, the guard treats the command as potentially harmful and checks the original text. Examples include unresolved shell expansions, remote SSH Git commands, unsupported Git environment overrides or options, `-c`, unresolved config includes, `core.worktree`, aliases, `init` / `clone`, and ambiguous shell context. Target matching applies to parsed Bash Git commands, not commands hidden inside wrappers such as `env`.
+If a target cannot be resolved, the guard treats the command as potentially harmful; exact Git allows do not match an unresolved target. Examples include unresolved shell expansions, remote SSH Git commands, unsupported Git environment overrides or options, `-c`, unresolved config includes, `core.worktree`, aliases, `init` / `clone`, and ambiguous shell context. Target matching applies to parsed Bash Git commands, not commands hidden inside wrappers such as `env`.
 
-Explicit Git target deny rules block matching resolved targets without an override prompt. Command denies check both the original and normalized text. Add target denies manually to a persistent config file.
+Explicit Git target deny rules block matching resolved targets without an override prompt. Command denies check both the original and normalized Git arguments when available. Add target denies manually to a persistent config file.
 
 Target denies use the exact path-pair format under `git.denyTargets`:
 
@@ -133,17 +139,17 @@ The shell confirmation dialog can also save allow rules for each dangerous Bash 
 
 ## Persistent config format
 
-Persistent config files use the same JSON shape. Shell command rules remain under the `bash` key. Full-command rules can be plain regex strings or objects with a `source` regex and optional `description`; exact-command rules store anchored escaped regexes. The Bash argument editor saves structured `argumentPattern` objects in the allow list. Existing regex rules, including argument rules saved by older versions as regex, continue to work. Write-path rules use `write.allowPaths`, an array of objects with `kind` (`exact`, `glob`, or `regex`) and `pattern`. Exact and glob rules match the full resolved file path; regex rules also match the full path. `write.allowDirectories` entries keep their existing scope and now also allow resolved Bash `cd` destinations. They can be plain path strings or objects with a `path` and optional `description`. Global `directory.deny` entries are absolute directory paths.
+Persistent config files use the same JSON shape. Shell command rules remain under the `bash` key. Exact rules use `bashInvocation` with an `executable` and an `argv` array. The Bash argument editor saves `argumentPattern` objects in the allow list. Both lists accept declarative `bashCommand` rules; `bashAssignment` rules are allow-only. Full-command regexes require [migration](#migrate-legacy-bash-rules). Write-path rules use `write.allowPaths`, an array of objects with `kind` (`exact`, `glob`, or `regex`) and `pattern`. Exact and glob rules match the full resolved file path; regex rules also match the full path. `write.allowDirectories` entries keep their existing scope and now also allow resolved Bash `cd` destinations. They can be plain path strings or objects with a `path` and optional `description`. Global `directory.deny` entries are absolute directory paths.
 
 ```json
 {
   "version": 1,
   "bash": {
     "allow": [
-      { "source": "^npm\\s+test$", "description": "Project test command" }
+      { "bashInvocation": { "executable": "npm", "argv": ["test"] }, "description": "Project test command" }
     ],
     "deny": [
-      { "source": "^sudo\\b", "description": "Never allow sudo here" }
+      { "bashInvocation": { "executable": "sudo", "argv": ["-i"] }, "description": "Do not start a root login shell" }
     ],
     "system": {
       "enabled": true,
@@ -245,11 +251,11 @@ The configurable System rule `shell.assign-local` allows ordinary standalone var
 
 `ls.list` accepts `--time-style=long-iso` and simple relative path globs with a literal, non-dash prefix, as in `ls -lt --time-style=long-iso bash-history-*.json`. Globs that start with `*`, `?`, or `-`, bracket expressions, `**`, and globs used as option values still require approval.
 
-The default set also defines bounded forms of shell builtins, file comparisons, search and text tools, and system queries. Examples: `cut -d : -f1-3 input`, `sort -nu input | uniq -c`, `find . -maxdepth 2 -type f -print`, `sed -n '1,20p' input`, and `awk '{ print $1 }' input`. A second `uniq` operand is an output file and does not match. Interactive `less` and `more`, arbitrary `awk`/`sed` programs, `find` exec actions, and shell- or file-writing options still require approval. The shipped `rg` rules accept searches such as `rg 'any text'` and `rg -- '-text starting with a dash'`. After a known search pattern, they also accept simple absolute path globs and simple relative path globs with a literal, non-dash prefix, as in `rg needle bash-history-*.json`. Only `*` and `?` are supported, not `**` or bracket expressions. Shell substitutions and globs used as option values do not match. If `RIPGREP_CONFIG_PATH` is set, the shipped `rg` rule requires an explicit leading `--no-config`.
+The default set also defines bounded forms of shell builtins, file comparisons, search and text tools, and system queries. Examples: `cut -d : -f1-3 input`, `sort -nu input | uniq -c`, `find . -maxdepth 2 -type f -print`, `sed -n '1,20p' input`, and `awk '{ print $1 }' input`. A second `uniq` operand is an output file and does not match. Interactive `less` and `more`, arbitrary `awk`/`sed` programs, `find` exec actions, and shell- or file-writing options still require approval. The shipped `rg` rules accept searches such as `rg 'any text'` and `rg -- '-text starting with a dash'`. After a known search pattern, they also accept simple absolute path globs and simple relative path globs with a literal, non-dash prefix, as in `rg needle bash-history-*.json`. Only `*` and `?` are supported, not `**` or bracket expressions. Shell substitutions and globs used as option values do not match. If `RIPGREP_CONFIG_PATH` is set, the shipped `rg` rule requires an explicit leading `--no-config`. The `grep` rule accepts literal file-selection patterns attached with `=`, for example `grep -r --include='*.ts' --exclude='*.min.ts' --exclude-dir=.git needle .`. Each filter option can appear up to 16 times. `--exclude-from` still requires approval.
 
 Path queries such as `realpath -e .`, `readlink -f link`, `basename path/file.txt .txt`, and `dirname path/file.txt` match the default set. Text utilities include `tr '[:lower:]' '[:upper:]'`, `paste -d, left right`, and `nl -ba input`.
 
-`sha256sum input` computes digests without accepting `--check` manifests. `od -An -tx1 -N16 input` shows a hex byte dump with an explicit byte limit. `man -w 1 bash` locates named manual pages without rendering them; the rule does not apply when `MANOPT` is set.
+`sha256sum input` computes SHA-256 digests. `cksum input` computes default CRC checksums from known file operands or stdin, with no options other than `--`. Neither rule accepts `--check` manifests. `od -An -tx1 -N16 input` shows a hex byte dump with an explicit byte limit. `man -w 1 bash` locates named manual pages without rendering them; the rule does not apply when `MANOPT` is set.
 
 Other read-only examples include `wc --total=only a b`, `head -z -n2 input`, `du --apparent-size -s .`, `df --type=ext4 --total`, `date --reference=README.md`, `diff -U0 a b`, and `rg --json needle .`. NUL-delimited forms are also supported for `tail`, `cut`, `comm`, `sort`, and `uniq`. Some options depend on the installed utility version. The rules check command shape; they do not bound runtime or guarantee the command will succeed.
 
@@ -259,7 +265,7 @@ Other read-only examples include `wc --total=only a b`, `head -z -n2 input`, `du
 
 `cd.inside` matches supported forms whose resolved destination is inside the starting workspace. Directory allows can also approve supported `cd` forms. `command -v` and `command -V` match lookups of literal names, with or without `-p`. A lookup does not approve other commands in the same call.
 
-Read-only Git rules require a resolved repository and a supported command form. Examples include `git diff -- path1 path2` and `git ls-files -c -o`. The default rules also support `git show -s --format=%s HEAD`, `git tag --sort=-version:refname` without tag operands, `git show --stat --oneline HEAD`, `git branch --show-current`, and `git log --decorate`. Additional inspection forms include `git status --ignored`, `git diff --patch -w -- path`, `git log --graph --oneline -4`, `git show --name-status HEAD`, and `git ls-tree -l --full-name HEAD`. The `git.log` rule accepts unsigned commit limits such as `git log -4`, `git log -n 4`, and `git log --max-count=4`.
+Read-only Git rules require a resolved repository and a supported command form. Examples include `git diff -- path1 path2` and `git ls-files -c -o`. The default rules also support `git show -s --format=%s HEAD`, `git tag --sort=-version:refname` without tag operands, `git show --stat --oneline HEAD`, `git branch --show-current`, and `git log --decorate`. Additional inspection forms include `git status --ignored`, `git status --porcelain=v2 -z`, `git diff --unified=0`, `git diff --patch -w -- path`, `git log --graph --oneline -4`, `git show --name-status HEAD`, and `git ls-tree -l --full-name HEAD`. The `git.log` rule accepts unsigned commit limits such as `git log -4`, `git log -n 4`, and `git log --max-count=4`.
 
 `git worktree list` supports verbose and porcelain output, including `--porcelain -z`. Other worktree subcommands are not covered. `git check-ignore` supports literal paths or `--stdin`, including options such as `-v`, `--no-index`, and `-z` for NUL-delimited input and output.
 
@@ -277,7 +283,7 @@ Use `/guard` and select the **System** tab to inspect sets, shipped rules, and t
 
 When a potentially harmful agent Bash tool call is requested, interactive and RPC modes begin with the same approval prompt. The prompt shows analyzed commands and standalone assignments in source order, including any parser error. It explains why each pending item needs approval, including [Git target and helper restrictions](docs/implemented/bash-decision-history.md#git-approval-reasons). It shows only separators present in the source (`;`, newlines, `&&`, `||`, or `|`), without adding synthetic separators. Each rule-saving request repeats the current sub-command so it remains visible as one dialog replaces the next. Rule saving happens per dangerous parsed sub-command: if some dangerous parts are already allowed by rules, only the remaining dangerous parts are prompted for. For each prompted sub-command, the dialog offers:
 
-- `Allow for this session` is first. It saves an exact rule for the highlighted command without extra dialogs.
+- `Allow for this session` is first when the highlighted command is representable. It saves its exact executable and ordered arguments without extra dialogs.
 - `Save allow rule…` opens the rule editor for the highlighted command.
 - `Allow once` approves the whole tool call without saving a rule.
 - `Deny` blocks the call.
@@ -308,7 +314,7 @@ Standalone quoted variable references such as `"$tmp"` and `"${tmp}"`, and `~` o
 
 `<anypath>` matches a plain relative path, including subdirectories, but not absolute paths, `.` or `..` components, shell syntax, or an argument starting with `-`, `+`, or `@`. Edit it to `docs/<anypath>.md` to require the `docs/` prefix and `.md` suffix. Use a variable rule only when any matching value is acceptable for that command. A path rule matches text, not filesystem permissions or symlink destinations.
 
-For unsupported Bash syntax, such as unresolved redirections or command substitutions, the editor offers exact and full-command regex rules. Use `Advanced…` → `Full-command regex…` to edit a regex for the entire command. `Advanced…` also offers `Allow all pending for this session (exact commands)` for compound calls with multiple pending commands. RPC uses the built-in selectors and regex editor without grouping or scope shortcuts.
+If the highlighted command cannot be saved as an exact invocation, **Allow once** is first. Unsupported redirects and command substitutions cannot be saved as exact rules. **Advanced…** offers **Allow all pending for this session (exact commands)** only when all pending items can be saved. RPC uses the built-in selectors without TUI grouping or scope shortcuts.
 
 ## Important caveats
 
@@ -317,7 +323,7 @@ For unsupported Bash syntax, such as unresolved redirections or command substitu
 - Pi's dedicated `read`, `ls`, `grep`, and `find` tools are ungated. `ls`, `grep`, `rg`, `fd`, or `find` run through Bash follow Bash rules.
 - Other custom extensions/tools may mutate files internally and bypass this policy. Only run trusted extensions.
 - Shell risk analysis is conservative, not a sandbox or proof of safety. Unknown Bash commands are considered potentially harmful, while allow rules can bypass analysis.
-- Regex allow rules are powerful. For example, saving an exact allow for `ssh oakl.ing` in the approval dialog allows that SSH transport at the chosen scope, while another host is still prompted. Statically reconstructable remote sub-commands are evaluated against their own rules, so the host rule alone does not allow a remote `rm` or other potentially mutating command. A broader regex such as `^ssh\\b` in a JSON `bash.allow` entry trusts every parsed SSH transport.
+- An exact allow for `ssh oakl.ing` covers that SSH transport, not another host or the remote shell command. Statically reconstructed remote commands are checked separately and can still require approval.
 - Directory/repo/global persistent rules are normal JSON files. Review them before sharing a project, especially directory rules under `.pi/` and repo rules under the shared Git metadata directory. Session rules live in the pi session file.
 - Deny rules are hard blocks and override matching allow rules at any scope unless YOLO mode is active.
 - YOLO mode bypasses every Tool Guard check, including deny rules and outside-CWD write checks. It is intentionally unsafe and indicated by the YOLO message in the Working indicator while the agent is active.

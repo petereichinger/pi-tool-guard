@@ -2,8 +2,7 @@ import { compileBashArgumentPattern, formatBashArgumentPattern, matchesBashArgum
 import type { BashArgumentCommand } from "./bash-argument-rules.ts";
 import { compileGhGraphqlPattern, matchesGhGraphqlPattern } from "./gh-graphql-rule.ts";
 import { compileBashDeclarativeRule, matchesBashAssignmentRule, matchesCliRule, type BashAssignmentFacts, type CliCommandFacts } from "./bash-cli-rule.ts";
-import { escapeRegExp } from "./regex.ts";
-import type { BashCommandRisk, BashRegexRule, BashRule, BashRuleList, BashRuleScope, StoredBashRule } from "./types.ts";
+import type { BashCommandRisk, BashInvocation, BashRule, BashRuleList, BashRuleScope, StoredBashRule } from "./types.ts";
 
 export const scopeLabels = { session: "Session", directory: "Directory", repo: "Repo", global: "Global" };
 
@@ -14,18 +13,24 @@ export function updateRuleLabel(source: BashRuleScope, destination: BashRuleScop
 
 const originalStoredRules = new WeakMap<BashRule, StoredBashRule>();
 
-export function exactRuleSource(command: string): string {
-	return `^${escapeRegExp(command)}$`;
+function exactArguments(facts: CliCommandFacts): boolean {
+	return !facts.absolutePathGlobIndexes?.size && !facts.relativePathGlobIndexes?.size;
 }
 
-export function addRule(source: string, rules: BashRule[], scope: BashRuleScope, list: BashRuleList): BashRegexRule {
-	const rule = { source, regex: new RegExp(source), scope, list };
-	rules.push(rule);
-	return rule;
+export function exactInvocationRule(facts: CliCommandFacts | undefined): { bashInvocation: BashInvocation } | undefined {
+	if (!facts || !facts.executable || !exactArguments(facts) || facts.withoutBraceExpansion ||
+		facts.redirects === "unknown" || facts.redirects === "write" || (facts.executable === "git" && !facts.gitTargetResolved)) return undefined;
+	return { bashInvocation: { executable: facts.executable, argv: [...facts.argv] } };
 }
 
-export function addExactRule(command: string, rules: BashRule[], scope: BashRuleScope, list: BashRuleList): BashRegexRule {
-	return addRule(exactRuleSource(command), rules, scope, list);
+function compileInvocation(entry: unknown): BashInvocation {
+	const invocation = entry as Partial<BashInvocation> | undefined;
+	const argument = (value: unknown) => typeof value === "string" && !value.includes("\0");
+	if (!invocation || typeof invocation !== "object" || Object.keys(invocation).length !== 2 ||
+		!invocation.executable || !argument(invocation.executable) || !Array.isArray(invocation.argv) || !Array.from(invocation.argv).every(argument)) {
+		throw new Error("Expected a Bash invocation with a literal executable and argument vector");
+	}
+	return { executable: invocation.executable, argv: [...invocation.argv] };
 }
 
 export function compileStoredBashRule(entry: unknown, scope: BashRuleScope | "system", list: BashRuleList): BashRule {
@@ -33,26 +38,34 @@ export function compileStoredBashRule(entry: unknown, scope: BashRuleScope | "sy
 		? entry as Record<string, unknown> : undefined;
 	const description = typeof object?.description === "string" ? object.description : undefined;
 	let rule: BashRule;
+	if (typeof entry === "string" || (object && "source" in object)) throw new Error("Full-command regex rules require migration in /guard");
 	if (object && ("bashCommand" in object || "bashAssignment" in object)) {
-		if (list !== "allow") throw new Error("Structured Bash command rules are only supported in allow lists");
-		rule = { cliRule: compileBashDeclarativeRule(object), description, scope, list };
+		const cliRule = compileBashDeclarativeRule(object);
+		if (list === "deny" && (scope === "system" || "bashAssignment" in cliRule)) throw new Error("A declarative deny must match a Bash command");
+		rule = { cliRule, description, scope, list };
 	} else if (scope === "system") {
 		throw new Error("System rules must use a declarative Bash command matcher");
+	} else if (object && "bashInvocation" in object) {
+		if (Object.keys(object).some((key) => key !== "bashInvocation" && key !== "description")) throw new Error("Unexpected invocation rule field");
+		rule = { invocation: compileInvocation(object.bashInvocation), scope, list, description };
 	} else if (object && "argumentPattern" in object) {
-		if (list !== "allow") throw new Error("structured argument rules are only supported in allow lists");
-		if ("source" in object) throw new Error("a rule cannot contain both source and argumentPattern");
+		if (list !== "allow") throw new Error("Argument editor rules are only supported in allow lists");
 		const pattern = object.argumentPattern as Record<string, unknown> | undefined;
 		const argumentPattern = pattern?.kind === "gh-graphql"
 			? { graphqlPattern: compileGhGraphqlPattern(pattern) }
 			: compileBashArgumentPattern(pattern);
 		rule = { argumentPattern, scope, list, description };
-	} else {
-		const source = typeof entry === "string" ? entry : object?.source;
-		if (typeof source !== "string" || !source) throw new Error("missing string source");
-		rule = { source, regex: new RegExp(source), scope, list, description };
-	}
+	} else throw new Error("Expected a structured Bash rule");
 	originalStoredRules.set(rule, structuredClone(entry) as StoredBashRule);
 	return rule;
+}
+
+export function legacyBashSource(entry: unknown): string | undefined {
+	if (typeof entry === "string") return entry;
+	if (entry && typeof entry === "object" && !Array.isArray(entry) && "source" in entry) {
+		return typeof entry.source === "string" ? entry.source : "<invalid regex source>";
+	}
+	return undefined;
 }
 
 export function compileStoredBashRules(
@@ -64,6 +77,7 @@ export function compileStoredBashRules(
 	const rules: BashRule[] = [];
 	const errors: string[] = [];
 	for (const [index, entry] of (entries ?? []).entries()) {
+		if (legacyBashSource(entry) !== undefined) continue;
 		try {
 			rules.push(compileStoredBashRule(entry, scope, list));
 		} catch (error: unknown) {
@@ -83,10 +97,10 @@ export function storedBashRule(rule: BashRule): StoredBashRule {
 	const description = rule.description === undefined ? {} : { description: rule.description };
 	return rule.argumentPattern !== undefined
 		? { argumentPattern: structuredClone("graphqlPattern" in rule.argumentPattern ? rule.argumentPattern.graphqlPattern : rule.argumentPattern.pattern), ...description }
-		: { source: rule.source, ...description };
+		: { bashInvocation: structuredClone(rule.invocation), ...description };
 }
 
-export function matchingBashRule(command: string, rules: BashRule[], argumentCommand?: BashArgumentCommand, facts?: CliCommandFacts, assignmentFacts?: BashAssignmentFacts, redirectedCommand?: string): BashRule | undefined {
+export function matchingBashRule(rules: BashRule[], argumentCommand?: BashArgumentCommand, facts?: CliCommandFacts, assignmentFacts?: BashAssignmentFacts): BashRule | undefined {
 	return rules.find((rule) => {
 		if (rule.cliRule) return "bashAssignment" in rule.cliRule
 			? assignmentFacts !== undefined && matchesBashAssignmentRule(rule.cliRule, assignmentFacts)
@@ -96,16 +110,20 @@ export function matchingBashRule(command: string, rules: BashRule[], argumentCom
 			return "graphqlPattern" in rule.argumentPattern ? matchesGhGraphqlPattern(rule.argumentPattern.graphqlPattern, argumentCommand)
 				: matchesBashArgumentPattern(rule.argumentPattern, argumentCommand);
 		}
-		rule.regex.lastIndex = 0;
-		if (rule.regex.test(command)) return true;
-		rule.regex.lastIndex = 0;
-		return redirectedCommand !== undefined && rule.regex.test(redirectedCommand);
+		if (!facts || facts.executable !== rule.invocation.executable) return false;
+		if (rule.list === "allow" && (facts.redirects === "unknown" || facts.redirects === "write" ||
+			(facts.executable === "git" && !facts.gitTargetResolved))) return false;
+		const matches = (args: Pick<CliCommandFacts, "argv" | "absolutePathGlobIndexes" | "relativePathGlobIndexes">) =>
+			!args.absolutePathGlobIndexes?.size && !args.relativePathGlobIndexes?.size && args.argv.length === rule.invocation.argv.length &&
+			args.argv.every((arg, i) => arg === rule.invocation.argv[i]);
+		return rule.list === "deny" ? matches(facts) || Boolean(facts.withoutBraceExpansion && matches(facts.withoutBraceExpansion))
+			: matches(facts) && (!facts.withoutBraceExpansion || matches(facts.withoutBraceExpansion));
 	});
 }
 
 export function formatBashRule(rule: BashRule): string {
 	if (rule.cliRule) return `${rule.cliRule.id}: ${rule.cliRule.description ?? ("bashCommand" in rule.cliRule ? rule.cliRule.bashCommand.executable.join(", ") : "local assignments")}`;
-	if (!rule.argumentPattern) return `/${rule.source}/`;
+	if (rule.invocation) return [rule.invocation.executable, ...rule.invocation.argv].map((word) => JSON.stringify(word)).join(" ");
 	if ("graphqlPattern" in rule.argumentPattern) {
 		const { host, owner, repo, number, query } = rule.argumentPattern.graphqlPattern;
 		return `gh api graphql --hostname ${host} (${owner}/${repo}, number=${number ?? "<number>"}) ${query}`;

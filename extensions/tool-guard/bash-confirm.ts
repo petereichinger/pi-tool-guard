@@ -3,9 +3,12 @@ import { analyzeBash, formatPendingBashCommands } from "./bash-analysis.ts";
 import { compileBashArgumentPattern, expandBashArgumentSets, matchesBashArgumentPattern, parseBashArgumentCommand, type BashArgumentCommand } from "./bash-argument-rules.ts";
 import { suggestSimilarBashRule } from "./bash-rule-similarity.ts";
 import { evaluateBashAnalysis } from "./bash-evaluation.ts";
+import { bashDirectoryAllows, deniedBashDirectory, nextBashDirectoryApproval } from "./bash-directory-confirm.ts";
 import { confirmBashWrites, type BashWritePolicy } from "./bash-write-confirm.ts";
 import type { BashDecisionCapture, BashDecisionOutcome } from "./bash-decision-history.ts";
 import { addExactRule, compileStoredBashRule, exactRuleSource, formatDisplayedBashCommand, matchingBashRule, ruleLabel } from "./rule-utils.ts";
+import type { DirectoryPolicy } from "./directory-policy.ts";
+import { realpathOrResolve } from "./path-policy.ts";
 import type { PermissionRequestRunner } from "./permission-queue.ts";
 import { selectBashDecision } from "./ui.ts";
 import type { BashRule, BashSetUpdate, GitTarget, LoadedConfigState } from "./types.ts";
@@ -26,6 +29,7 @@ export async function confirmShell(
 	history?: BashDecisionCapture,
 	pausedSystemSets?: ReadonlySet<string>,
 	writePolicy?: BashWritePolicy,
+	options?: { startupEnv?: NodeJS.ProcessEnv; directory?: DirectoryPolicy },
 ) {
 	const allow = (outcome: "allowed" | "bypassed") => {
 		history?.finish(outcome);
@@ -39,9 +43,12 @@ export async function confirmShell(
 		if (isBypassed()) return allow("bypassed");
 		let activeConfig = reloadConfig ? await reloadConfig() : config;
 		if (isBypassed()) return allow("bypassed");
-		const analysis = await analyzeBash(command, ctx.cwd, writePolicy !== undefined);
+		const directory = options?.directory;
+		const workspace = directory ? await realpathOrResolve(ctx.cwd) : ctx.cwd;
+		const analysis = await analyzeBash(command, ctx.cwd, writePolicy !== undefined, options?.startupEnv);
 
 		const allowedOnceIndexes = new Set<number>();
+		const approvedDirectoryIndexes = new Set<number>();
 		const argumentCommands = new Map<string, BashArgumentCommand | undefined>();
 		const getArgumentCommand = async (candidate: string) => {
 			if (!analysis.parserAvailable) return undefined;
@@ -58,10 +65,24 @@ export async function confirmShell(
 			}
 			const policy = activeConfig.trustedGitTarget && ctx.isProjectTrusted?.() !== true
 				? { ...activeConfig, trustedGitTarget: undefined } : activeConfig;
+			const directoryAllows = directory ? bashDirectoryAllows(workspace, analysis, policy, directory) : undefined;
 			const evaluation = evaluateBashAnalysis(
-				analysis, allowedOnceIndexes, bashAllowRules, bashDenyRules, policy, argumentCommands, pausedSystemSets,
+				analysis, allowedOnceIndexes, bashAllowRules, bashDenyRules, policy, argumentCommands, pausedSystemSets, directoryAllows,
 			);
 			history?.evaluate(evaluation);
+			const blockedBuiltin = evaluation.commands.find((item) => item.blockedBuiltin);
+			if (blockedBuiltin) {
+				const reason = `Bash builtin denied (${blockedBuiltin.blockedBuiltin}): ${formatDisplayedBashCommand(blockedBuiltin)}`;
+				history?.denyAccess("builtin", reason, [blockedBuiltin.index]);
+				return block("denied-builtin", reason);
+			}
+			if (directory) {
+				const denied = deniedBashDirectory(workspace, analysis, policy, directory);
+				if (denied) {
+					history?.denyAccess("directory", denied.reason, denied.indexes, denied.path);
+					return block(denied.outcome, denied.reason);
+				}
+			}
 			if (evaluation.denied) {
 				return block("denied-rule", `Bash command denied by ${ruleLabel(evaluation.denied.ruleDecision!.rule)}: ${formatDisplayedBashCommand(evaluation.denied)}`);
 			}
@@ -79,10 +100,32 @@ export async function confirmShell(
 				}
 				return block("denied-git-target", `Git target denied: ${target.gitDir}; command: ${item.originalCommand ?? item.command}`);
 			}
+			if (directory) {
+				const approval = await nextBashDirectoryApproval(ctx, workspace, analysis, policy, directory, approvedDirectoryIndexes, isBypassed);
+				if (isBypassed()) return allow("bypassed");
+				if (approval && "outcome" in approval) {
+					if (approval.outcome === "denied-directory") {
+						history?.act("deny", approval.indexes, "global", approval.path);
+						history?.denyAccess("directory", approval.reason, approval.indexes, approval.path);
+					} else if (approval.outcome === "denied-user") history?.act("deny", approval.indexes, undefined, approval.path);
+					return block(approval.outcome, approval.reason);
+				}
+				if (approval) {
+					for (const index of approval.indexes) approvedDirectoryIndexes.add(index);
+					if (approval.saved) {
+						history?.act("save-rule", approval.indexes, "global", approval.path);
+						activeConfig = await (reloadConfig ?? (() => loadConfigs(ctx)))();
+					} else {
+						for (const index of approval.commandIndexes) allowedOnceIndexes.add(index);
+						history?.act("allow-once", approval.indexes, undefined, approval.path);
+					}
+					continue;
+				}
+			}
 			if (evaluation.pendingDangerous.length === 0) {
 				if (writePolicy) {
 					const failure = await confirmBashWrites(ctx, evaluation.commands, activeConfig, writePolicy,
-						reloadConfig ?? (() => loadConfigs(ctx)), isBypassed, history);
+						reloadConfig ?? (() => loadConfigs(ctx)), isBypassed, history, directory);
 					if (isBypassed()) return allow("bypassed");
 					if (failure) return block(failure.outcome, failure.reason);
 				}

@@ -158,6 +158,94 @@ test("simple pipeline stages keep separate CLI facts and enclosing writes stay v
 	]);
 });
 
+test("supplied startup environment isolates inherited arguments and exported names", async (t) => {
+	const { cwd } = await fixture(t);
+	const env = { HOME: cwd.replaceAll("\\", "/"), TARGET: "startup-value" };
+	const analysis = await analyzeBash('echo "$TARGET" "$HOME"; value=local; echo "$value"', cwd, false, env);
+	assert.deepEqual(analysis.commands[0].cliFacts?.argv, ["startup-value", env.HOME]);
+	assert.deepEqual(analysis.commands[1].assignmentFacts?.exportedNames, new Set(["HOME", "TARGET"]));
+	assert.deepEqual(analysis.commands[2].cliFacts?.argv, ["local"]);
+	assert.equal((await analyzeBash('echo "$TOOL_GUARD_TEST_TARGET"', cwd, false, env)).commands[0].cliFacts, undefined);
+	const supplied = { ...env, RIPGREP_CONFIG_PATH: "config" };
+	assert.equal((await analyzeBash("rg needle", cwd, false, supplied)).commands[0].cliFacts?.envKeys?.has("RIPGREP_CONFIG_PATH"), true);
+	assert.equal((await analyzeBash("rg needle", cwd, false, env)).commands[0].cliFacts?.envKeys?.has("RIPGREP_CONFIG_PATH"), false);
+	assert.deepEqual(env, { HOME: cwd.replaceAll("\\", "/"), TARGET: "startup-value" });
+});
+
+test("known startup keeps context after simple pipelines without leaking stage mutations", async (t) => {
+	const { cwd } = await fixture(t);
+	for (const source of [
+		"cat | wc; pwd", "cat | wc && pwd", "cat | wc || pwd",
+		"cat | cd nested; pwd", "cat | read HOME; pwd",
+		"cat | wc > output; pwd", "cat | wc 2>&1; pwd",
+	]) {
+		const analysis = await analyzeBash(source, cwd, true, {});
+		assert.equal(analysis.commands.at(-1)?.cliFacts?.executable, "pwd", source);
+		assert.equal((await analyzeBash(source, cwd, true)).commands.at(-1)?.cliFacts, undefined, source);
+	}
+	for (const source of ["export HOME=/tmp; cat | wc; pwd", "cat | (wc); pwd", "shopt -s lastpipe; cat | wc; pwd"]) {
+		assert.equal((await analyzeBash(source, cwd, true, {})).commands.at(-1)?.cliFacts, undefined, source);
+	}
+	const analysis = await analyzeBash("cat | cd nested; echo ok > result", cwd, true, {});
+	assert.equal(analysis.commands.at(-1)?.writeRedirects?.[0].target, join(cwd, "result"));
+});
+
+test("set listing and pipefail preserve context without evaluating arbitrary set options", async (t) => {
+	const { cwd } = await fixture(t);
+	for (const command of ["set -o", "set -o pipefail"]) {
+		assert.equal((await analyzeBash(`${command}; pwd`, cwd, false, {})).commands.at(-1)?.cliFacts?.executable, "pwd");
+	}
+	const analysis = await analyzeBash('set -o pipefail; echo "$SHELLOPTS"', cwd, false, { SHELLOPTS: "braceexpand:hashall" });
+	assert.deepEqual(analysis.commands.at(-1)?.cliFacts?.argv, ["braceexpand:hashall:pipefail"]);
+	for (const command of ["set +o pipefail", "set -o lastpipe", "set -o pipefail -- extra"]) {
+		assert.equal((await analyzeBash(`${command}; pwd`, cwd, false, {})).commands.at(-1)?.cliFacts, undefined, command);
+	}
+});
+
+test("cd boundary stays at the starting workspace after a directory change", async (t) => {
+	const { cwd } = await fixture(t);
+	const analysis = await analyzeBash("cd nested && cd .. && echo ok > result", cwd, true, {});
+	assert.deepEqual(analysis.commands.slice(0, 2).map((risk) => risk.cdDestination), [join(cwd, "nested"), cwd]);
+	assert.deepEqual(analysis.commands.slice(0, 2).map((risk) => risk.cliFacts?.cwdDestination), ["inside", "inside"]);
+	assert.equal(analysis.commands.at(-1)?.writeRedirects?.[0].target, join(cwd, "result"));
+});
+
+test("cd retains logical PWD while attaching the canonical destination", { skip: process.platform === "win32" }, async (t) => {
+	const { root, cwd } = await fixture(t);
+	const outside = join(root, "outside");
+	await mkdir(outside);
+	await symlink(outside, join(cwd, "link"));
+	const logical = await analyzeBash('cd -L link && echo "$PWD" && cd ..', cwd, false, {});
+	assert.equal(logical.commands[0].cdDestination, outside);
+	assert.deepEqual(logical.commands[1].cliFacts?.argv, [join(cwd, "link")]);
+	assert.equal(logical.commands[2].cdDestination, cwd);
+	const physical = await analyzeBash('cd -P link && echo "$PWD" && cd ..', cwd, false, {});
+	assert.deepEqual(physical.commands[1].cliFacts?.argv, [outside]);
+	assert.equal(physical.commands[2].cdDestination, root);
+});
+
+test("blocked builtin candidates survive unknown context, expansions, and wrappers", async () => {
+	for (const [command, candidate] of [
+		["source missing", "source"], [". missing", "."], ["eval '$UNKNOWN'", "eval"],
+		["shopt -s lastpipe", "shopt"], ["shopt -u lastpipe", "shopt"], ["shopt -ps lastpipe", "shopt"],
+		["shopt -s $OPTIONS", "shopt"], ["source $(printf file)", "source"],
+		["command source missing", "source"], ["command -p -- eval '$UNKNOWN'", "eval"],
+		["builtin -- . missing", "."], ["builtin command -p builtin eval '$UNKNOWN'", "eval"],
+	]) {
+		for (const prefix of ["", "export HOME=/tmp; "]) {
+			const analysis = await analyzeBash(prefix + command);
+			const risk = analysis.commands.find((risk) => risk.command === command);
+			assert.equal(risk?.blockedBuiltin, candidate, prefix + command);
+		}
+	}
+	assert.equal((await analyzeBash('"$RUN" file', process.cwd(), false, { RUN: "source" })).commands[0].blockedBuiltin, "source");
+	for (const command of [
+		"command -v source", "command -V eval", "command -pv shopt", "builtin --help",
+		"source --help", "eval --help", "shopt", "shopt -p", "shopt -q lastpipe",
+		"shopt -op lastpipe", "shopt -s", "help source", "echo source",
+	]) assert.equal((await analyzeBash(command)).commands[0].blockedBuiltin, undefined, command);
+});
+
 test("normalizes MSYS drive paths only on Windows", () => {
 	assert.equal(normalizeShellPathForHost("/d/source/repo", "win32"), "D:/source/repo");
 	assert.equal(normalizeShellPathForHost("/d", "win32"), "D:/");
@@ -249,14 +337,18 @@ test("does not assume inherited cd variables survive shell mutations or loops", 
 	}
 });
 
-test("rejects cd through a symlink followed by parent traversal outside cwd", { skip: process.platform === "win32" }, async (t) => {
+test("cd resolves logical and physical parent traversal separately", { skip: process.platform === "win32" }, async (t) => {
 	const { root, cwd } = await fixture(t);
-	await mkdir(join(root, "outside", "child"), { recursive: true });
-	await symlink(join(root, "outside", "child"), join(cwd, "link"));
-	for (const command of ["cd link/..", 'cd "${HOME}/link/.."']) {
-		const analysis = await analyzeBash(command, cwd);
-
-		assert.equal(analysis.commands[0].cliFacts?.cwdDestination, "outside", command);
+	const outside = join(root, "outside");
+	await mkdir(join(outside, "child"), { recursive: true });
+	await symlink(join(outside, "child"), join(cwd, "link"));
+	for (const [options, destination] of [["", cwd], ["-L ", cwd], ["-P ", outside], ["-PL ", cwd], ["-LP ", outside]]) {
+		for (const target of ["link/..", '"${HOME}/link/.."']) {
+			const command = `cd ${options}${target}`;
+			const analysis = await analyzeBash(command, cwd);
+			assert.equal(analysis.commands[0].cdDestination, destination, command);
+			assert.equal(analysis.commands[0].cliFacts?.cwdDestination, destination === cwd ? "inside" : "outside", command);
+		}
 	}
 });
 

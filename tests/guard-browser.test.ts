@@ -16,14 +16,16 @@ type Screen = { render(width: number): string[]; handleInput(data: string): void
 const keys = { left: "\x1b[D", right: "\x1b[C", up: "\x1b[A", down: "\x1b[B", enter: "\r", esc: "\x1b" };
 const bindings = { up: "tui.select.up", down: "tui.select.down", enter: "tui.select.confirm", esc: "tui.select.cancel" };
 
-test("Tool Guard registers only /guard and /yolo and exposes no agent tool", async () => {
+test("Tool Guard registers only /guard and /yolo and overrides Bash without exposing history", async () => {
 	const commands = new Map<string, Command>();
+	const tools: string[] = [];
 	toolGuard({
 		registerCommand: (name: string, command: Command) => commands.set(name, command),
-		registerTool: () => assert.fail("Bash decision history must not be an agent tool"),
+		registerTool: (tool: { name: string }) => tools.push(tool.name),
 		on() {}, events: new EventEmitter(),
 	} as unknown as ExtensionAPI);
 	assert.deepEqual([...commands.keys()].sort(), ["guard", "yolo"]);
+	assert.deepEqual(tools, ["bash"]);
 	assert.equal((await commands.get("guard")?.getArgumentCompletions?.("ex"))?.[0]?.value, "export");
 });
 
@@ -135,7 +137,7 @@ test("browse and remove a write path rule without removing a legacy folder rule"
 	f.screens.push((press, render) => {
 		assert.match(render(), /\[All\]/);
 		press("left");
-		assert.match(press("left"), /Write directory/);
+		assert.match(press("left"), /Allow · Directory/);
 		assert.match(press("down"), /Write glob · \/notes\/\*\.md/);
 		assert.match(press("enter"), /"kind": "glob"/);
 		press("enter");
@@ -155,6 +157,55 @@ test("do not remove a stale row after the config changes", async (t) => {
 	});
 	await f.run();
 	assert.deepEqual(JSON.parse(await readFile(f.globalPath, "utf8")).bash.deny, ["^different$"]);
+	assert.match(f.notices.join("\n"), /rules changed/);
+});
+
+test("browse and remove a global directory deny, retaining shared folder allows", async (t) => {
+	const f = await fixture(t, { trusted: false });
+	const config = {
+		write: { allowDirectories: [f.cwd] },
+		directory: { deny: ["relative", f.cwd] },
+		metadata: { keep: true },
+	};
+	await writeFile(f.globalPath, JSON.stringify(config));
+	f.screens.push((press, render) => {
+		assert.match(render(), /Global · Allow · Directory/);
+		assert.match(render(), /Global · Deny · Directory/);
+		press("left");
+		press("left");
+		press("down");
+		assert.match(press("enter"), /Global · Deny · Directory/);
+		press("enter");
+	}, (press, render) => {
+		assert.doesNotMatch(render(), /Deny · Directory/);
+		assert.match(render(), /Allow · Directory/);
+		press("esc");
+	});
+	f.confirmations.push((title, message) => {
+		assert.equal(title, "Remove rule?");
+		assert.match(message, /matching allow/);
+		assert.ok(message.includes(f.globalPath));
+		return true;
+	});
+	await f.run();
+	const saved = JSON.parse(await readFile(f.globalPath, "utf8"));
+	assert.deepEqual(saved.directory.deny, ["relative"]);
+	assert.deepEqual(saved.write, config.write);
+	assert.deepEqual(saved.metadata, config.metadata);
+});
+
+test("do not remove a stale directory deny after the config changes", async (t) => {
+	const f = await fixture(t);
+	await writeFile(f.globalPath, JSON.stringify({ directory: { deny: [f.cwd] } }));
+	f.screens.push((press) => {
+		press("left"); press("left"); press("enter"); press("enter");
+	}, (press) => { press("esc"); });
+	f.confirmations.push(async () => {
+		await writeFile(f.globalPath, JSON.stringify({ directory: { deny: [join(f.cwd, "different")] } }));
+		return true;
+	});
+	await f.run();
+	assert.deepEqual(JSON.parse(await readFile(f.globalPath, "utf8")).directory.deny, [join(f.cwd, "different")]);
 	assert.match(f.notices.join("\n"), /rules changed/);
 });
 

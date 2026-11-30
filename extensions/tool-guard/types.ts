@@ -58,6 +58,7 @@ export type GitTarget = {
 };
 
 export type PermissionConfig = {
+	directory?: { deny?: string[] };
 	git?: { denyTargets?: GitTarget[] };
 	version?: number;
 	bash?: {
@@ -87,6 +88,7 @@ export type LoadedConfigFile = {
 	writeAllowDirectories: WriteDirectoryRule[];
 	writeAllowPaths?: WritePathRule[];
 	gitDenyTargets?: GitTarget[];
+	directoryDenies?: WriteDirectoryRule[];
 	errors: string[];
 };
 
@@ -105,6 +107,7 @@ export type LoadedConfigState = {
 	writeAllowDirectories: WriteDirectoryRule[];
 	writeAllowPaths?: WritePathRule[];
 	gitDenyTargets?: GitTarget[];
+	directoryDenies?: WriteDirectoryRule[];
 	errors: string[];
 };
 
@@ -126,6 +129,8 @@ export type BashCommandRisk = {
 	assignmentFacts?: BashAssignmentFacts;
 	originalCommand?: string;
 	git?: { target?: GitTarget; error?: string };
+	cdDestination?: string;
+	blockedBuiltin?: string;
 	name: string;
 	reason: string;
 	splitter?: string;
@@ -142,6 +147,7 @@ export type BashRuleDecision = { type: "allow" | "deny"; rule: BashRule };
 export type EvaluatedBashCommand = BashCommandRisk & {
 	index: number;
 	allowedOnce: boolean;
+	directoryAllowScope?: BashRuleScope;
 	ruleDecision?: BashRuleDecision;
 };
 

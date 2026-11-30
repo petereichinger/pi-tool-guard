@@ -3,10 +3,12 @@ import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { confirmShell } from "./bash-confirm.ts";
 import { BASH_HISTORY_ENTRY_TYPE, captureBashDecision, type BashDecisionSource } from "./bash-decision-history.ts";
+import { installControlledBash, usesControlledBash } from "./bash-launch.ts";
 import { registerGuardCommands } from "./commands.ts";
 import { WRITING_TOOLS, SESSION_RULES_ENTRY_TYPE, SESSION_SYSTEM_SETS_ENTRY_TYPE } from "./constants.ts";
-import { addPersistentWritePathRule, invalidateConfigCache, loadConfigs } from "./config-store.ts";
-import { canonicalizeForPolicy, isInside, realpathOrResolve, stripAtPrefix } from "./path-policy.ts";
+import { addPersistentWritePathRule, invalidateConfigCache, loadConfigs, saveGlobalDirectoryDecision } from "./config-store.ts";
+import { directoryDecision, directoryDenial, type DirectoryPolicy } from "./directory-policy.ts";
+import { canonicalizeForPolicy, realpathOrResolve, stripAtPrefix } from "./path-policy.ts";
 import { createPermissionRequestRunner } from "./permission-queue.ts";
 import { persistedSessionRules, loadPausedSystemSets, loadSessionRules } from "./session-rules.ts";
 import { confirmFileMutation } from "./ui.ts";
@@ -15,7 +17,7 @@ import { compileWritePathRule, matchesWritePathRule } from "./write-path-rules.t
 import { registerYoloMode } from "./yolo-mode.ts";
 
 const POLICY_PROMPT =
-	"\n\nPermission policy active: read/list/search tools are allowed; write/edit targets inside the current working directory are allowed; write/edit targets outside the current working directory require user confirmation unless a scoped write allow rule matches their resolved path; resolvable Bash file redirects use the same write-path policy independently from command approval. Agent Bash tool calls are guarded. Bash calls are parsed with tree-sitter-bash and classified command-by-command. Command allow/deny rules apply to each parsed Bash sub-command. Git repositories and worktrees do not need separate approval. Explicit Git target denies still block matching resolved targets. Ordinary command rules and prompts apply to the normalized Git command when the target resolves, or to the original command when it does not. Deny rules match both raw and normalized commands and override all approvals. Shipped Bash rule sets cover read-only operations and, when enabled, routine Git writes in the current trusted repo. Matching deny regexes override allows and block the shell tool call.";
+	"\n\nPermission policy active: dedicated read/list/search tools are ungated. The starting workspace and scoped allowed directories permit resolved Bash cd targets and guarded writes; unknown or unapproved targets require confirmation unless a file-only write rule allows the write. Global directory denies override these approvals for the Bash working directory, resolved cd and Git targets, and guarded writes. Supported Bash output redirects are checked independently from command approval. Bash calls are parsed and evaluated per subcommand; recognized source, dot, eval, and shopt calls are blocked. Explicit command and Git target denies override approvals. Git command matching uses the normalized command when available; command denies check both original and normalized text. System rules cover bounded command forms, including routine Git writes in the current trusted worktree when enabled. Tool Guard is not a sandbox and cannot see all filesystem effects of Bash commands.";
 const STRICT_PROMPT =
 	" Potentially harmful or unclassified commands require approval unless they match an active allow rule.";
 const YOLO_PROMPT =
@@ -57,11 +59,16 @@ export default function toolGuard(pi: ExtensionAPI) {
 		}
 	};
 
-	const allowsWritePath = (cwd: string, target: string, config: LoadedConfigState) =>
-		isInside(cwd, target) || writeAllowDirectories.some((directory) => isInside(directory, target)) ||
-		writeAllowPaths.some((rule) => matchesWritePathRule(rule, target)) ||
-		config.writeAllowDirectories.some((rule) => isInside(rule.path, target)) ||
-		(config.writeAllowPaths?.some((rule) => matchesWritePathRule(rule, target)) ?? false);
+	const directoryPolicy = (ctx: ExtensionContext): DirectoryPolicy => ({
+		decision: (workspace, target, config) => directoryDecision(workspace, target, config, writeAllowDirectories),
+		save: (action, directory) => saveGlobalDirectoryDecision(ctx, action, directory),
+	});
+	const allowsWritePath = (cwd: string, target: string, config: LoadedConfigState) => {
+		const directory = directoryDecision(cwd, target, config, writeAllowDirectories);
+		if (directory.type === "denied") return false;
+		return directory.type !== "ask" || writeAllowPaths.some((rule) => matchesWritePathRule(rule, target)) ||
+			(config.writeAllowPaths?.some((rule) => matchesWritePathRule(rule, target)) ?? false);
+	};
 
 	registerGuardCommands(pi, {
 		bashAllowRules,
@@ -104,7 +111,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 			(isYoloEnabled() ? YOLO_PROMPT : STRICT_PROMPT),
 	}));
 
-	const authorizeBash = async (ctx: ExtensionContext, command: string, source?: BashDecisionSource) => {
+	const authorizeBash = async (ctx: ExtensionContext, command: string, source?: BashDecisionSource, startupEnv?: NodeJS.ProcessEnv) => {
 		const history = source ? captureBashDecision(source, command) : undefined;
 		const session = history ? ctx.sessionManager : undefined;
 		try {
@@ -127,6 +134,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 				history,
 				pausedSystemSets,
 				{ allows: allowsWritePath, save: (scope, entry) => addWriteAllowPath(ctx, scope, entry) },
+				{ startupEnv, directory: directoryPolicy(ctx) },
 			);
 		} finally {
 			if (history) {
@@ -154,8 +162,15 @@ export default function toolGuard(pi: ExtensionAPI) {
 			.then((decision) => decision?.block ? decision.reason : null));
 	});
 
+	installControlledBash(pi, async ({ ctx, command, toolCallId, env }) => {
+		const parentToolCallId = /^(.*)\/\d+$/.exec(toolCallId)?.[1];
+		const result = await authorizeBash(ctx, command, { toolCallId, ...(parentToolCallId ? { parentToolCallId } : {}) }, env);
+		return result?.reason;
+	});
+
 	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName === "bash") {
+			if (usesControlledBash(pi)) return undefined;
 			const { toolCallId, parentToolCallId } = event;
 			const source = toolCallId ? { toolCallId, ...(parentToolCallId ? { parentToolCallId } : {}) } : undefined;
 			return authorizeBash(ctx, String((event.input as any).command ?? ""), source);
@@ -168,17 +183,19 @@ export default function toolGuard(pi: ExtensionAPI) {
 		if (typeof inputPath !== "string") return undefined;
 
 		const absolutePath = resolve(ctx.cwd, stripAtPrefix(inputPath));
-		const resolvePaths = () => Promise.all([realpathOrResolve(ctx.cwd), canonicalizeForPolicy(absolutePath)]);
-		const [cwdReal, targetReal] = await resolvePaths();
-		if (isInside(cwdReal, targetReal)) return undefined;
-
 		return runPermissionRequest(async () => {
 			if (isYoloEnabled()) return undefined;
-			const config = await reloadConfigs(ctx);
-			const [cwdReal, targetReal] = await resolvePaths();
-			if (isYoloEnabled() || allowsWritePath(cwdReal, targetReal, config)) return undefined;
+			const [config, cwdReal, targetReal] = await Promise.all([
+				reloadConfigs(ctx), realpathOrResolve(ctx.cwd), canonicalizeForPolicy(absolutePath),
+			]);
+			if (isYoloEnabled()) return undefined;
+			const directory = directoryPolicy(ctx);
+			const access = directory.decision(cwdReal, targetReal, config);
+			if (access.type === "denied") return { block: true, reason: directoryDenial(targetReal, access.root) } as const;
+			if (allowsWritePath(cwdReal, targetReal, config)) return undefined;
 
-			return confirmFileMutation(ctx, targetReal, config, (scope, entry) => addWriteAllowPath(ctx, scope, entry));
+			return confirmFileMutation(ctx, targetReal, config, (scope, entry) => addWriteAllowPath(ctx, scope, entry),
+				undefined, { save: directory.save, isBypassed: isYoloEnabled });
 		});
 	});
 }

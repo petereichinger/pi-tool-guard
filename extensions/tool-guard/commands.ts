@@ -76,7 +76,7 @@ function buildRows(ctx: ExtensionCommandContext, state: GuardCommandState, confi
 	};
 	addSession(state.bashAllowRules, bashLabel, storedBashRule);
 	addSession(state.bashDenyRules, bashLabel, storedBashRule, true);
-	addSession(state.writeAllowDirectories, (path) => `Allow · Write directory · ${path}`, (path) => ({ path }));
+	addSession(state.writeAllowDirectories, (path) => `Allow · Directory · ${path}`, (path) => ({ path }));
 	addSession(state.writeAllowPaths, writePathLabel, writePathDetails);
 	addSession(state.gitDenyTargets, gitLabel, (target) => target, true);
 
@@ -124,13 +124,14 @@ function buildRows(ctx: ExtensionCommandContext, state: GuardCommandState, confi
 		const add = <T>(kind: PersistentRuleKind, entries: T[], label: (value: T) => string, detail: (value: T) => unknown) => {
 			entries.forEach((entry, index) => rows.push({
 				scope: file.scope, label: label(entry), details: json(detail(entry)), source: file.path,
-				action: { name: "Remove", warning: kind === "deny" || kind === "git-deny" ? denyWarning : undefined,
+				action: { name: "Remove", warning: kind === "deny" || kind === "git-deny" || kind === "directory-deny" ? denyWarning : undefined,
 					apply: () => removePersistentRule(ctx, file, kind, index) },
 			}));
 		};
 		add("allow", file.allowRules, bashLabel, storedBashRule);
 		add("deny", file.denyRules, bashLabel, storedBashRule);
-		add("write", file.writeAllowDirectories, ({ path }) => `Allow · Write directory · ${path}`, ({ path, description }) => ({ path, description }));
+		add("write", file.writeAllowDirectories, ({ path }) => `Allow · Directory · ${path}`, ({ path, description }) => ({ path, description }));
+		add("directory-deny", file.directoryDenies ?? [], ({ path }) => `Deny · Directory · ${path}`, ({ path }) => ({ path }));
 		add("write-path", file.writeAllowPaths ?? [], writePathLabel, writePathDetails);
 		add("git-deny", file.gitDenyTargets ?? [], gitLabel, (target) => target);
 	}

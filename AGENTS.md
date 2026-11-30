@@ -6,9 +6,8 @@ Guidance for coding agents working in this repository.
 
 `pi-tool-guard` is a small pi extension that adds a convenience permission gate for agent activity:
 
-- `write` and `edit` tool calls are allowed inside the current pi working directory.
-- `write` and `edit` outside the current working directory require confirmation unless a scoped write-path or write-directory rule allows the path.
-- `bash` tool calls are parsed with `tree-sitter-bash` and evaluated per subcommand. Supported Bash output redirects also use the write-path policy. User `!` / `!!` shell escapes are not gated.
+- `write`, `edit`, supported Bash output redirects, and resolved Bash `cd` use the starting workspace and scoped folder allows. Global directory denies override file and folder approvals. Dedicated read/list/search tools are ungated.
+- `bash` tool calls are parsed with `tree-sitter-bash` and evaluated per subcommand. Controlled agent Bash starts with `lastpipe` off; simple pipelines can preserve context. Authorize-only delegates do not get that guarantee. User `!` / `!!` shell escapes are not gated.
 - PowerShell tool calls are not gated by this extension.
 - In strict mode, the first matching allow rule wins in this order: session, trusted directory, trusted repo, global, System. System rules are shipped, read-only Bash rules grouped into `default` and `git-workflow` sets, both enabled by default. A command without a matching allow needs confirmation. A matching deny blocks the call.
 
@@ -59,14 +58,14 @@ The package advertises the extension via:
 When modifying the extension, preserve these policy expectations unless explicitly asked otherwise:
 
 1. Reads/list/searches are not gated by this extension.
-2. Path-gate `write`, `edit`, and supported literal Bash output redirects. Treat Bash command approval and output-path approval independently.
+2. Path-gate `write`, `edit`, supported literal Bash output redirects, and resolved `cd`. Check global directory denies for the Bash starting directory and recognized targets before prompting. Treat command and output-path approvals independently.
 3. Paths are canonicalized through existing parents so symlinks cannot make outside-CWD writes look inside CWD.
 4. Keep Bash command facts separate from approval decisions. Use the shared matcher for shipped and user-authored declarative rules. With System disabled and no other allow rules, no Bash subcommand is approved automatically in strict mode.
 5. System rules do not grant file permission. Evaluate supported Bash output redirects separately, after command and Git target denies. Recognize discards to `/dev/null` and Windows `NUL`. Do not turn unsupported redirects into write-path rules.
 6. Persist session rules as custom entries in the current pi session file and directory/repo/global rules in JSON config files. System rules are read-only. Global config can disable sets or individual rules; session set pauses are saved in the current pi session and survive reload and reopening that session. Removing user rules does not restore System rules.
 7. Deny rules override matching allow rules for Bash subcommands. Bash command denies check both original and normalized Git command text, and Git target denies still apply.
 8. Non-UI sessions block operations that require confirmation.
-9. Write confirmations default to `Allow for session`, which saves the exact resolved file path as a session rule. The remaining actions are `Create allow rule`, `Allow once`, and `Deny`, in that order. The path-rule editor uses Tab/Shift+Tab for scope strips and Left/Right on the Glob/Regex row. Glob supports `*`, `**`, and `?`; glob and regex match the full resolved path. Folder rules retain their existing semantics. Use the same dialog for supported Bash redirects and include the redirect and its command.
+9. Write confirmations default to `Allow for session`, which saves the exact resolved file path as a session rule. The remaining actions are `Create allow rule`, `Allow once`, `Deny`, and global allow/deny for the file's containing directory, in that order. The path-rule editor uses Tab/Shift+Tab for scope strips and Left/Right on the Glob/Regex row. Glob supports `*`, `**`, and `?`; glob and regex match the full resolved path. Folder rules retain their existing semantics. Use the same dialog for supported Bash redirects and include the redirect and its command.
 
 
 ## User commands provided by the extension
@@ -78,7 +77,7 @@ Register exactly two commands:
 
 Browser controls: Left/Right changes scope tabs, Up/Down selects a row, Enter opens details, and Esc returns or closes. The System tab lists set controls before individual rules. In set details, Enter opens Manage set: choose Pause/Resume for this session without confirmation, or Enable/Disable globally with confirmation. Individual rule details retain confirmed user-rule removal or global System-rule disable/restore. Write-path rules appear and can be removed like other user rules. Do not provide rule creation, clear, or bulk rule-removal commands or browser actions.
 
-Normal shell and write approval dialogs retain rule saving. Add manual allows and denies in persistent JSON configs using `bash.allow`, `bash.deny`, `write.allowPaths`, `write.allowDirectories`, and `git.denyTargets` (absolute `gitDir` and optional `workTree` paths). Global-only `bash.system` supports `enabled`, a `disabled` list of System rule IDs, and `disabledSets` containing set IDs. `write.allowPaths` is an array of `{ "kind": "exact" | "glob" | "regex", "pattern": "..." }` entries. Session quick approval automatically saves an `exact` entry. Existing `write.allowDirectories` entries retain their folder semantics. See `README.md` for config examples.
+Normal shell and write approval dialogs retain rule saving. Add manual allows and denies in persistent JSON configs using `bash.allow`, `bash.deny`, `write.allowPaths`, `write.allowDirectories`, and `git.denyTargets` (absolute `gitDir` and optional `workTree` paths). Global-only `bash.system` supports `enabled`, a `disabled` list of System rule IDs, and `disabledSets` containing set IDs. `write.allowPaths` is an array of `{ "kind": "exact" | "glob" | "regex", "pattern": "..." }` entries. Session quick approval automatically saves an `exact` entry. Existing `write.allowDirectories` entries keep their scope and also allow resolved `cd`; global `directory.deny` denies canonical directory trees. See `README.md` for config examples.
 
 The `git-workflow` set applies only to the current trusted, resolved worktree, with an exact match of both metadata directory and worktree paths. It permits bounded `git add` forms (including `-A`) and `git commit` forms (including messages and `--amend`), not `git push`. Shipped Git rules that restrict configured helpers accept them only when both resolved target paths exactly match the current trusted worktree. Configured pagers, hooks, filters, diff/textconv helpers, and filesystem monitors can execute code. Helper restrictions for untrusted projects and other targets remain unchanged, as do supported command forms, target resolution, Git environment checks, and command and target denies. Denies remain first; pausing a set does not suppress user-authored allows.
 

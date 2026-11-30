@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 export function stripAtPrefix(path: string): string {
 	return path.startsWith("@") ? path.slice(1) : path;
@@ -7,7 +7,7 @@ export function stripAtPrefix(path: string): string {
 
 export function isInside(root: string, target: string): boolean {
 	const rel = relative(root, target);
-	return rel === "" || (rel !== "" && !rel.startsWith("..") && !isAbsolute(rel));
+	return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 export async function realpathOrResolve(path: string): Promise<string> {

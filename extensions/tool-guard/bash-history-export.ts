@@ -69,7 +69,10 @@ function record(value: unknown): BashDecisionRecord | undefined {
 		actions.push({ type: action.type, indexes: [...action.indexes], ...(action.scope === undefined ? {} : { scope: action.scope }),
 			...(path === undefined ? {} : { path }) });
 	}
+	const denial = value.version === 2 && object(value.denial) && typeof value.denial.reason === "string"
+		? { reason: value.denial.reason, ...(typeof value.denial.path === "string" ? { path: value.denial.path } : {}) } : undefined;
 	return { version: value.version, source: safeSource, outcome: value.outcome, items, actions,
+		...(denial ? { denial } : {}),
 		...(typeof command === "string" ? { command } : {}),
 		...(value.version === 1 && value.truncated === true ? { truncated: true } : {}) };
 }

@@ -2,8 +2,8 @@
 
 A small [pi](https://pi.dev) extension that adds a tool guard. **pi 0.84.4 or newer is required.**
 
-- Files inside the current working directory can be read, written, edited, and created without prompting.
-- `write` / `edit` and supported Bash output redirects outside the current working directory require confirmation unless a scoped write-path or write-directory allow rule matches. Bash commands need their own approval.
+- Pi's dedicated `read`, `ls`, `find`, and `grep` tools are ungated.
+- The starting workspace and scoped folder allows cover resolved `cd` destinations, `write` / `edit`, and supported Bash output redirects. Unapproved destinations require confirmation. Global directory denies override these approvals; Bash commands still have their own rules.
 - Agent bash tool calls are parsed with `tree-sitter-bash` and each individual command is labelled harmless or potentially harmful.
 - Bash allow/deny rules apply to each parsed sub-command, not to the full bash line as one string.
 - Harmless agent Bash commands are allowed automatically unless a deny rule matches. Git repositories and worktrees do not need separate approval. Explicit Git target denies still apply.
@@ -13,7 +13,7 @@ A small [pi](https://pi.dev) extension that adds a tool guard. **pi 0.84.4 or ne
 - User-entered `!` / `!!` bash commands are not intercepted by this extension.
 - `/yolo` temporarily toggles all tool-guard checks off. While enabled, the Working indicator shows a dancing Kirby animation beside `Vibing...`.
 - Agent Bash tool calls can be allowed or denied with regex rules at four levels: global config, repo config, directory config, and current session.
-- Write confirmations default to saving the exact resolved file path for the session. They can also create scoped glob or regex path rules, allow once, or deny.
+- Write confirmations default to saving the exact resolved file path for the session. They can also save a scoped path rule or allow or deny the containing folder globally.
 - Interactive mode has a keyboard-driven shell rule editor. RPC mode keeps pi's standard dialogs so RPC clients can answer permission requests.
 - Concurrent permission requests are handled one at a time and recheck current rules when their turn begins, so a rule saved for one agent can automatically satisfy another agent's queued request.
 - In terminals that support OSC 7501, such as [Herdr Desktop](https://herdr.dev), pi reports active guard dialogs and the custom shell rule editor as waiting for permission. Requires pi 1.6.1 or newer. No Herdr extension is required.
@@ -50,7 +50,7 @@ This extension uses `tree-sitter` and `tree-sitter-bash` to parse Bash, and Grap
 /yolo
 ```
 
-`/yolo` toggles YOLO mode for the current extension runtime. While it is enabled, Tool Guard allows all shell calls and file mutations without checking allow or deny rules and without asking for confirmation. The Working indicator shows a dancing Kirby animation beside `Vibing...` while the mode is active. It alternates between the original mouth animation and a tongue-out animation at the start of each agent turn, including tool follow-up turns, with 180 ms per frame. Enabling YOLO starts with the original animation. Run `/yolo` again to disable it and return to the default Working indicator.
+`/yolo` toggles YOLO mode for the current extension runtime. While it is enabled, Tool Guard skips permission checks and confirmation. It does not change how the agent Bash tool starts. The Working indicator shows a dancing Kirby animation beside `Vibing...` while the mode is active. It alternates between the original mouth animation and a tongue-out animation at the start of each agent turn, including tool follow-up turns, with 180 ms per frame. Enabling YOLO starts with the original animation. Run `/yolo` again to disable it and return to the default Working indicator.
 
 Tool Guard creates a temporary shared state file at session startup, even when YOLO is disabled. Child pi processes inherit its path through `PI_TOOL_GUARD_YOLO_STATE` and read the current state before each tool call. Already-running `pi-delegate-workers` workers and their nested workers therefore follow parent `/yolo` changes in both directions. Queued permission requests also recheck YOLO before approval. An approval dialog that is already open still needs a response.
 
@@ -77,7 +77,7 @@ The extension registers exactly two commands: `/guard` and `/yolo`.
 
 The **System** tab shows set controls first, then individual rules. Select a set, press **Enter** for details, then **Enter** for **Manage set**. Choose **Pause for this session** or **Resume for this session** without confirmation, or **Disable globally** or **Enable globally** with confirmation. Session pauses survive `/reload` and quitting/resuming the same session; they do not change global config. Resuming a set does not override global disables. Pausing a set removes only its System approvals: user allows still apply, and denies still win.
 
-The browser shows write-path rules alongside other rules and can remove them individually. It does not create rules, clear scopes, or bulk-remove rules. Save allow rules from normal approval dialogs, or edit persistent config files to add allows and denies manually.
+The browser shows file-path rules and directory allows and denies alongside other rules and can remove them individually. It does not create rules, clear scopes, or bulk-remove rules. Save allow rules from normal approval dialogs, or edit persistent config files to add allows and denies manually.
 
 Rules match each parsed Bash sub-command, not the whole compound line. Operators such as `&&`, `||`, and `|` are only display context in the Bash dialog; exact and regex rules match the underlying Bash sub-command text itself. Session rules are stored in the current pi session log, so they survive `/reload` and quitting/resuming that session, but they do not become project-wide or global defaults.
 
@@ -93,7 +93,7 @@ For example, this rule matches the normalized operation in `git -C /projects/app
 
 Target resolution handles repeated `-C`, `--git-dir`, `--work-tree`, and inherited or inline `GIT_DIR` / `GIT_WORK_TREE` assignments. Git and `cd` share path normalization and physical symlink resolution, including native Windows paths and Git Bash/MSYS drive paths such as `/d/source/repo`.
 
-Static `cd <directory> && git …` chains resolve Git commands from the destination, including repeated directory changes and `-L` / `-P` symlink behavior. The `cd` command still has its own permission check. External commands with literal arguments, simple path globs, or supported brace lists can preserve shell context for later commands. Each command still needs its own allow match or approval. Shell-state changes such as assignments, `export`, `source`, `eval`, and directory-stack commands remain unresolved. Failed, dynamic, or ambiguous directory changes remain unresolved; for example, `cd other; git status` can run Git from either directory.
+Static `cd <directory> && git …` chains resolve Git commands from the destination, including repeated directory changes and `-L` / `-P` symlink behavior. `cd` follows the [directory policy](#directory-policy); Git still has its own command check. Failed, dynamic, or ambiguous directory changes can leave later commands unresolved. For example, `cd other; git status` can run Git from either directory.
 
 Git target paths in shell commands accept `~/` and simple inherited environment variables such as `$HOME` and `${HOME}`. Saved Git target paths in config files expand environment variables in `$NAME` or `${NAME}` form (for example, `"$HOME/.local/share/chezmoi/.git"`). Every referenced variable must exist in pi's environment. Use `"${HOME}/.local/share/chezmoi"` in shell commands to support paths containing spaces. The variable must exist in pi's environment; the guard does not guess `HOME` from `USERPROFILE` on Windows. Single-quoted and escaped variables remain literal. Unquoted expansions that could split arguments or match wildcards, unknown variables, parameter modifiers, command substitutions, and prior shell context changes remain unresolved. Inline Git assignments are evaluated in order; Git command arguments use the inherited environment. Git target denies match each linked worktree by its own metadata directory and working-tree pair. Bare repositories can use explicit `--git-dir` or `--bare`.
 
@@ -133,7 +133,7 @@ The shell confirmation dialog can also save allow rules for each dangerous Bash 
 
 ## Persistent config format
 
-Persistent config files use the same JSON shape. Shell command rules remain under the `bash` key. Full-command rules can be plain regex strings or objects with a `source` regex and optional `description`; exact-command rules store anchored escaped regexes. The Bash argument editor saves structured `argumentPattern` objects in the allow list. Existing regex rules, including argument rules saved by older versions as regex, continue to work. Write-path rules use `write.allowPaths`, an array of objects with `kind` (`exact`, `glob`, or `regex`) and `pattern`. Exact and glob rules match the full resolved file path; regex rules also match the full path. Existing `write.allowDirectories` rules remain supported as plain path strings or objects with a `path` and optional `description`.
+Persistent config files use the same JSON shape. Shell command rules remain under the `bash` key. Full-command rules can be plain regex strings or objects with a `source` regex and optional `description`; exact-command rules store anchored escaped regexes. The Bash argument editor saves structured `argumentPattern` objects in the allow list. Existing regex rules, including argument rules saved by older versions as regex, continue to work. Write-path rules use `write.allowPaths`, an array of objects with `kind` (`exact`, `glob`, or `regex`) and `pattern`. Exact and glob rules match the full resolved file path; regex rules also match the full path. `write.allowDirectories` entries keep their existing scope and now also allow resolved Bash `cd` destinations. They can be plain path strings or objects with a `path` and optional `description`. Global `directory.deny` entries are absolute directory paths.
 
 ```json
 {
@@ -156,6 +156,9 @@ Persistent config files use the same JSON shape. Shell command rules remain unde
       { "gitDir": "/projects/app/.git", "workTree": "/projects/app" }
     ]
   },
+  "directory": {
+    "deny": ["/projects/archive"]
+  },
   "write": {
     "allowPaths": [
       { "kind": "exact", "pattern": "/tmp/report.md" },
@@ -169,9 +172,19 @@ Persistent config files use the same JSON shape. Shell command rules remain unde
 }
 ```
 
-`bash.system` is honored only in the global config. Set `enabled` to `false` to disable all System rules, list set IDs in `disabledSets` (for example, `["git-workflow"]`), or list individual rule IDs in `disabled`. Both sets are enabled by default. Remove an ID to restore that set or rule. Set `enabled` to `true` and empty both lists to restore all global System approvals; session pauses still apply. The browser changes these global overrides only after confirmation. Other fields in the example can be used in directory, repo, or global configs. Add or edit `bash.allow`, `bash.deny`, `git.denyTargets`, `write.allowPaths`, and `write.allowDirectories` manually as needed.
+`bash.system` is honored only in the global config. Set `enabled` to `false` to disable all System rules, list set IDs in `disabledSets` (for example, `["git-workflow"]`), or list individual rule IDs in `disabled`. Both sets are enabled by default. Remove an ID to restore that set or rule. Set `enabled` to `true` and empty both lists to restore all global System approvals; session pauses still apply. The browser changes these global overrides only after confirmation. `directory.deny` is also global-only. Other fields in the example can be used in directory, repo, or global configs.
 
-Shell command deny rules win over allow rules. For allows, more-specific scopes are checked before broader scopes: session, directory, repo, global, then System. Matching happens per parsed Bash sub-command. Write-directory allows apply to writes at or under the configured path.
+Shell command deny rules win over allow rules. Command allows are checked in session, directory, repo, global, then System order. Matching happens per parsed Bash sub-command.
+
+## Directory policy
+
+| Destination | Decision |
+| --- | --- |
+| Matches global `directory.deny` | Block direct writes and edits, or the entire Bash call if it starts there or has a matching resolved `cd`, Git target, or supported output redirect. |
+| Inside the starting workspace or matches a scoped `write.allowDirectories` entry | Allow writes there and eligible `cd` forms. The workspace `cd` default uses `cd.inside` from the default System set. |
+| Neither | Ask for `cd` or writes, unless a file-only write rule approves the path. Unresolved `cd` prompts cannot save a directory rule. |
+
+Directory rules match canonical paths and their descendants, including through symlinks. Folder decisions saved from a prompt are global. A `cd` approval does not grant permission to run later Bash commands, and changing directories does not move the workspace boundary. Dedicated read/list/search tools are exempt from these checks. Bash is not a filesystem sandbox: Tool Guard cannot see arbitrary file operands or the effects of commands and scripts.
 
 ## Write confirmation dialog
 
@@ -181,16 +194,17 @@ When a write/edit outside the current working directory needs confirmation, the 
 - `Create allow rule` opens the path-rule editor.
 - `Allow once` approves the operation without saving a rule.
 - `Deny` blocks the operation.
+- `Allow directory globally` or `Deny directory globally` saves a rule for the resolved file's containing directory and its descendants.
 
 In the editor, use **Tab/Shift+Tab** to change the scope strip (`session`, `directory`, `repo`, or `global`). Use **Left/Right** on the **Glob/Regex** row to select the rule kind. Both match the full resolved file path, case-sensitively, with `/` separators. Glob supports `*` within a path segment, `**` across directories, and `?` for one character within a segment. Use `\` to escape a glob character. Saved rules use `write.allowPaths`; `/guard` shows them and can remove them like other user rules.
-
-Folder rules under `write.allowDirectories` allow writes at or under the configured directory. Folder and path rules apply to `write`, `edit`, and supported Bash output redirects.
 
 ## Shell risk analysis and confirmation dialog
 
 Agent bash tool calls are parsed with Tree-sitter, so compound lines such as `ls && rm -rf tmp` or `git status | grep foo` are analyzed command-by-command instead of as one opaque string. Because an SSH remote command is only an argument from the local shell parser's perspective, the extension separates a static SSH transport through the destination (for example, `ssh host`) from the remote command and parses the latter separately. For example, `ssh host 'ls && rm -rf tmp'` exposes `ssh host`, `ls`, and `rm -rf tmp` to independent risk and rule checks. This lets an exact allow rule trust one SSH host without trusting other hosts or every remote command. Commands containing local expansions that cannot be reconstructed safely remain conservative and are represented by the potentially harmful outer `ssh` invocation only.
 
-In strict mode, Bash commands require a matching allow rule or approval. A System rule can approve a bounded set of options, require a resolved target, and permit read redirects or an explicit discard to `/dev/null` (or `NUL` on Windows). It cannot grant permission to write to a file.
+For agent Bash, Tool Guard uses pi's local executor with a controlled startup: no shell prefix, no inherited Bash startup scripts, options, or functions, and `lastpipe` explicitly disabled. It uses pi's platform Bash discovery but requires Bash, not a fallback `sh`. User `!` / `!!` are unchanged. Authorize-only integrations using their own launcher do not get the startup guarantee.
+
+Recognized calls to `source`, `.`, `eval`, and `shopt` are denied before approval. `bash script.sh` and direct script execution still follow the normal command rules. In strict mode, Bash commands require a matching allow rule or approval. A System rule can approve a bounded set of options, require a resolved target, and permit read redirects or an explicit discard to `/dev/null` (or `NUL` on Windows). It cannot grant permission to write to a file.
 
 ### Bash output redirects
 
@@ -243,7 +257,7 @@ Other read-only examples include `wc --total=only a b`, `head -z -n2 input`, `du
 
 `bash --version` is allowed; commands that run a Bash script still need approval. Bash builtins include `help -s cd`, `dirs -v`, and `umask -S`. The rules cover display forms only: `dirs -c`, directory stack index arguments, and `umask` with a mode still need approval.
 
-`cd` matches only when its destination resolves inside the current working directory. `command -v` and `command -V` match lookups of literal names, with or without `-p`. A lookup does not approve other commands in the same call.
+`cd.inside` matches supported forms whose resolved destination is inside the starting workspace. Directory allows can also approve supported `cd` forms. `command -v` and `command -V` match lookups of literal names, with or without `-p`. A lookup does not approve other commands in the same call.
 
 Read-only Git rules require a resolved repository and a supported command form. Examples include `git diff -- path1 path2` and `git ls-files -c -o`. The default rules also support `git show -s --format=%s HEAD`, `git tag --sort=-version:refname` without tag operands, `git show --stat --oneline HEAD`, `git branch --show-current`, and `git log --decorate`. Additional inspection forms include `git status --ignored`, `git diff --patch -w -- path`, `git log --graph --oneline -4`, `git show --name-status HEAD`, and `git ls-tree -l --full-name HEAD`. The `git.log` rule accepts unsigned commit limits such as `git log -4`, `git log -n 4`, and `git log --max-count=4`.
 
@@ -255,7 +269,7 @@ The `git.blame` rule accepts a file, an optional revision, and repeated literal 
 
 Shipped Git rules that restrict configured helpers accept them when the resolved metadata directory and worktree path exactly match the current trusted worktree. This includes pagers, hooks, filters, diff/textconv helpers, and filesystem monitors; these helpers can execute code. Git environment checks and command and target denies still apply. Git target denies still apply even when no System rule matches.
 
-System rules match each stage of a simple pipeline independently, for example `head -n20 README.md | wc -l`. Supported output redirects on any stage or on the pipeline receive separate path checks. Explicit denies still block the whole call. Pipelines containing compound stages, or commands whose shell context is unknown, remain conservative. The analyzer normally treats `set` as a shell-state change. The exact static `set -o pipefail` form preserves context for later commands when there is no known `SHELLOPTS` value to invalidate. It still needs its own allow rule or approval. A separate Bash call starts with fresh context.
+System rules match stages independently. With controlled startup and known shell context, simple pipelines preserve context for later commands. For example, `cat README.md | wc -l; cat README.md | head -45` needs no prompt. Compound stages and unknown shell context remain conservative. The default System set also allows `set -o` to display options and `set -o pipefail` to change pipeline exit status. Other `set` forms can make later context unknown.
 
 `node --test` runs project code, so it has no System allow rule. Use a directory- or repo-scoped allow rule for test commands in a project you trust.
 
@@ -300,7 +314,7 @@ For unsupported Bash syntax, such as unresolved redirections or command substitu
 
 - The policy's CWD is the directory where pi is running. If you start pi in `~/Projects`, then every project under `~/Projects` is considered inside CWD. Start pi inside a specific repo if you want narrower access.
 - Pi does not currently have a separate built-in delete-file tool. Agent deletes through the `bash` tool use the shell confirmation path rather than path-specific delete analysis. Deletes through PowerShell are not gated. Manually entered `!` / `!!` shell escapes are treated as direct user intent and are not gated by this extension.
-- `read`, `ls`, `grep`, `rg`, safe `fd`, and safe `find` are allowed anywhere by this extension. If you want read/list restrictions too, extend the policy to gate those tools.
+- Pi's dedicated `read`, `ls`, `grep`, and `find` tools are ungated. `ls`, `grep`, `rg`, `fd`, or `find` run through Bash follow Bash rules.
 - Other custom extensions/tools may mutate files internally and bypass this policy. Only run trusted extensions.
 - Shell risk analysis is conservative, not a sandbox or proof of safety. Unknown Bash commands are considered potentially harmful, while allow rules can bypass analysis.
 - Regex allow rules are powerful. For example, saving an exact allow for `ssh oakl.ing` in the approval dialog allows that SSH transport at the chosen scope, while another host is still prompted. Statically reconstructable remote sub-commands are evaluated against their own rules, so the host rule alone does not allow a remote `rm` or other potentially mutating command. A broader regex such as `^ssh\\b` in a JSON `bash.allow` entry trusts every parsed SSH transport.

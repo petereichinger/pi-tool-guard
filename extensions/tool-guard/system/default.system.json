@@ -499,7 +499,7 @@
     },
     {
       "id": "cd.inside",
-      "description": "Change to a resolved directory inside the current working directory",
+      "description": "Change to a resolved directory inside the starting workspace",
       "bashCommand": {
         "executable": ["cd"],
         "redirects": "read-or-discard",
@@ -2105,6 +2105,46 @@
           "prefix": ["--version"],
           "options": [],
           "operands": { "type": "known-value", "min": 0, "max": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "set.options",
+      "description": "List shell options",
+      "bashCommand": {
+        "executable": ["set"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["-o"],
+          "allowOptionLikeOperands": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "set.pipefail",
+      "description": "Enable pipeline failure tracking",
+      "bashCommand": {
+        "executable": ["set"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [],
+          "prefix": ["-o", "pipefail"],
+          "allowOptionLikeOperands": true,
+          "operands": {
+            "type": "known-value",
+            "min": 0,
+            "max": 0
+          },
           "terminator": "--",
           "unknownOptions": "no-match"
         }

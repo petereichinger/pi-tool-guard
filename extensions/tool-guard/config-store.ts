@@ -88,7 +88,7 @@ function normalizeConfig(value: unknown): PermissionConfig {
 	config.bash.allow = Array.isArray(config.bash.allow) ? config.bash.allow : [];
 	config.bash.deny = Array.isArray(config.bash.deny) ? config.bash.deny : [];
 	config.write = config.write && typeof config.write === "object" && !Array.isArray(config.write) ? config.write : {};
-	config.write.allowDirectories = Array.isArray(config.write.allowDirectories) ? config.write.allowDirectories : [];
+	if (config.write.allowDirectories === undefined) config.write.allowDirectories = [];
 	if (Array.isArray(config.bashAllowRules) && config.bash.allow.length === 0) {
 		config.bash.allow = config.bashAllowRules;
 	}
@@ -129,15 +129,16 @@ function storedWriteDirectoryPath(entry: StoredWriteDirectoryRule): { path?: str
 }
 
 async function compileStoredWriteDirectories(
-	entries: StoredWriteDirectoryRule[] | undefined,
+	entries: unknown,
 	scope: PersistentBashRuleScope,
 	path: string,
 ): Promise<{ rules: WriteDirectoryRule[]; errors: string[] }> {
 	const rules: WriteDirectoryRule[] = [];
 	const errors: string[] = [];
-	for (const [index, entry] of (entries ?? []).entries()) {
+	if (entries !== undefined && !Array.isArray(entries)) return { rules, errors: [`${path}: write allowDirectories must be an array`] };
+	for (const [index, entry] of ((entries ?? []) as StoredWriteDirectoryRule[]).entries()) {
 		const { path: sourcePath, description } = storedWriteDirectoryPath(entry);
-		if (!sourcePath) {
+		if (!sourcePath || sourcePath.includes("\0")) {
 			errors.push(`${path}: ignored ${scope} write allow directory #${index + 1}: missing string path`);
 			continue;
 		}
@@ -147,6 +148,24 @@ async function compileStoredWriteDirectories(
 		} catch (error: any) {
 			errors.push(`${path}: ignored ${scope} write allow directory #${index + 1} ${sourcePath}: ${error.message}`);
 		}
+	}
+	return { rules, errors };
+}
+
+async function compileDirectoryDenies(value: unknown, path: string): Promise<{ rules: WriteDirectoryRule[]; errors: string[] }> {
+	const rules: WriteDirectoryRule[] = [];
+	const errors: string[] = [];
+	if (value === undefined) return { rules, errors };
+	if (!value || typeof value !== "object" || Array.isArray(value)) return { rules, errors: [`${path}: directory must be an object`] };
+	const entries = (value as { deny?: unknown }).deny;
+	if (entries === undefined) return { rules, errors };
+	if (!Array.isArray(entries)) return { rules, errors: [`${path}: directory.deny must be an array`] };
+	for (const [index, entry] of entries.entries()) {
+		if (typeof entry !== "string" || !isAbsolute(entry) || entry.includes("\0")) {
+			errors.push(`${path}: ignored directory deny #${index + 1}: expected an absolute directory path`);
+			continue;
+		}
+		rules.push({ path: await canonicalizeForPolicy(resolve(entry)), scope: "global" });
 	}
 	return { rules, errors };
 }
@@ -168,6 +187,8 @@ async function compileConfigFile(
 	const writeAllowDirectories = await compileStoredWriteDirectories(config.write?.allowDirectories, scope, path);
 	const writeAllowPaths = compileStoredWritePathRules(config.write?.allowPaths, scope, path);
 	const gitDeny = compileStoredGitDenyTargets(config.git?.denyTargets, `${path}: ${scope}`);
+	const directoryDenies = scope === "global" ? await compileDirectoryDenies(config.directory, path)
+		: { rules: [], errors: config.directory === undefined ? [] : [`${path}: directory denies are global-only`] };
 	return {
 		path,
 		scope,
@@ -177,6 +198,7 @@ async function compileConfigFile(
 		writeAllowDirectories: writeAllowDirectories.rules,
 		writeAllowPaths: writeAllowPaths.rules,
 		gitDenyTargets: gitDeny.targets,
+		directoryDenies: directoryDenies.rules,
 		errors: [
 			...file.warnings,
 			...file.errors,
@@ -185,6 +207,7 @@ async function compileConfigFile(
 			...writeAllowDirectories.errors,
 			...writeAllowPaths.errors,
 			...gitDeny.errors,
+			...directoryDenies.errors,
 		],
 	};
 }
@@ -244,6 +267,7 @@ export async function loadConfigs(ctx: any): Promise<LoadedConfigState> {
 			...(repoConfig?.writeAllowDirectories ?? []),
 			...globalConfig.writeAllowDirectories,
 		],
+		directoryDenies: globalConfig.directoryDenies ?? [],
 		writeAllowPaths: [
 			...(directoryConfig.writeAllowPaths ?? []),
 			...(repoConfig?.writeAllowPaths ?? []),
@@ -498,14 +522,39 @@ export async function addPersistentWritePathRule(ctx: any, scope: PersistentBash
 	await saveConfigFile(file.path, file.config);
 }
 
-export type PersistentRuleKind = BashRuleList | "write" | "write-path" | "git-deny";
+export async function saveGlobalDirectoryDecision(ctx: any, action: "allow" | "deny", absoluteDirectory: string): Promise<void> {
+	if (action !== "allow" && action !== "deny") throw new Error("Expected allow or deny");
+	if (typeof absoluteDirectory !== "string" || !isAbsolute(absoluteDirectory) || absoluteDirectory.includes("\0")) {
+		throw new Error("Expected an absolute directory path");
+	}
+	const directory = await canonicalizeForPolicy(resolve(absoluteDirectory));
+	const file = await loadWritableConfig(ctx, "global");
+	const allows = await compileStoredWriteDirectories(file.config.write?.allowDirectories, "global", file.sourcePath ?? file.path);
+	const denies = await compileDirectoryDenies(file.config.directory, file.path);
+	const errors = [...allows.errors, ...denies.errors];
+	if (errors.length) throw new Error(errors.join("\n"));
+	if (action === "allow") {
+		file.config.write ??= {};
+		file.config.write.allowDirectories ??= [];
+		if (!allows.rules.some(({ path }) => path === directory)) file.config.write.allowDirectories.push(directory);
+	} else {
+		file.config.directory ??= {};
+		file.config.directory.deny ??= [];
+		if (!denies.rules.some(({ path }) => path === directory)) file.config.directory.deny.push(directory);
+	}
+	await saveConfigFile(file.path, file.config);
+}
+
+export type PersistentRuleKind = BashRuleList | "write" | "write-path" | "git-deny" | "directory-deny";
 
 export async function removePersistentRule(ctx: any, expected: LoadedConfigFile, kind: PersistentRuleKind, visibleIndex: number) {
 	const { scope } = expected;
+	if (kind === "directory-deny" && scope !== "global") throw new Error("Directory denies are global-only");
 	const file = await loadWritableConfig(ctx, scope);
 	const entriesOf = (config: PermissionConfig) => kind === "write" ? config.write?.allowDirectories
 		: kind === "write-path" ? config.write?.allowPaths
-		: kind === "git-deny" ? config.git?.denyTargets : config.bash?.[kind];
+		: kind === "git-deny" ? config.git?.denyTargets
+		: kind === "directory-deny" ? config.directory?.deny : config.bash?.[kind];
 	const entries = entriesOf(file.config);
 	const changed = () => new Error(`The ${scope} rules changed while the browser was open`);
 	if ((file.sourcePath ?? file.path) !== expected.path || !isDeepStrictEqual(entries, entriesOf(expected.config))) throw changed();
@@ -513,7 +562,8 @@ export async function removePersistentRule(ctx: any, expected: LoadedConfigFile,
 
 	const visibleEntries = kind === "write" ? expected.writeAllowDirectories
 		: kind === "write-path" ? expected.writeAllowPaths
-		: kind === "git-deny" ? expected.gitDenyTargets : kind === "allow" ? expected.allowRules : expected.denyRules;
+		: kind === "git-deny" ? expected.gitDenyTargets
+		: kind === "directory-deny" ? expected.directoryDenies : kind === "allow" ? expected.allowRules : expected.denyRules;
 	const selected = visibleEntries?.[visibleIndex];
 	if (selected === undefined) throw changed();
 
@@ -522,6 +572,7 @@ export async function removePersistentRule(ctx: any, expected: LoadedConfigFile,
 	for (const [i, entry] of entries.entries()) {
 		let compiled: BashRule | WriteDirectoryRule | WritePathRule | GitTarget | undefined;
 		if (kind === "write") compiled = (await compileStoredWriteDirectories([entry as StoredWriteDirectoryRule], scope, expected.path)).rules[0];
+		else if (kind === "directory-deny") compiled = (await compileDirectoryDenies({ deny: [entry] }, expected.path)).rules[0];
 		else if (kind === "write-path") {
 			try { compiled = compileWritePathRule(entry, scope); }
 			catch { continue; }

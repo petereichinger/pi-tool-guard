@@ -210,19 +210,25 @@ test("simple pipelines match per stage while preserving redirect, deny, and cont
 	}
 });
 
-test("set -o pipefail preserves context without granting approval for set itself", async () => {
+test("set option listing and pipefail use exact independent System rules", async () => {
 	const config = await loadConfigs(ctx);
-	const session = ["^set -o pipefail$", "^npm test$"].map((source) => compileStoredBashRule(source, "session", "allow"));
+	const session = [compileStoredBashRule("^npm test$", "session", "allow")];
 	const source = "set -o pipefail; npm test | tail -n 12";
 	assert.equal(await check(source, config, session), undefined);
 	assert.equal(await check("set -o pipefail && npm test | tail -n 12", config, session), undefined);
-	const result = await check(source, config, session.slice(1));
-	assert.equal(result?.block, true);
-	assert.match(result!.reason, /⚠️ set -o pipefail/);
-	assert.match(result!.reason, /✅ \| tail -n 12/);
+	for (const command of ["set -o", "set -o pipefail", "set -o; pwd", "set -o pipefail; pwd"]) {
+		assert.equal(await check(command, config), undefined, command);
+	}
+	for (const [command, id] of [["set -o", "set.options"], ["set -o pipefail", "set.pipefail"]]) {
+		const disabled = { ...config, allowRules: config.allowRules.filter((rule) => rule.scope !== "system" || rule.cliRule.id !== id) };
+		assert.equal((await check(command, disabled))?.block, true, command);
+	}
+	for (const command of ["set -o --", "set -o pipefail --", "set -o pipefail extra", "set +o pipefail", "set -opipefail", "set -o allexport", "set -o > output"]) {
+		assert.equal((await check(command, config))?.block, true, command);
+	}
 	const allowSet = compileStoredBashRule("^set ", "session", "allow");
 	for (const set of ["set -o allexport", "set -a -o pipefail", "set -o pipefail -- other", "set -o $OPTION"]) {
-		const blocked = await check(`${set}; npm test | tail -n 12`, config, [allowSet, session[1]!]);
+		const blocked = await check(`${set}; npm test | tail -n 12`, config, [allowSet, session[0]!]);
 		assert.equal(blocked?.block, true, set);
 		assert.match(blocked!.reason, /⚠️ \| tail -n 12/, set);
 	}

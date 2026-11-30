@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -16,6 +16,7 @@ const {
 	canonicalizeGitTarget,
 	invalidateConfigCache,
 	loadConfigs,
+	saveGlobalDirectoryDecision,
 } = await import("../extensions/tool-guard/config-store.ts");
 
 test.after(() => rm(root, { recursive: true, force: true }));
@@ -155,4 +156,65 @@ test("saves an argument rule in the chosen directory scope and reloads it", asyn
 	const saved = JSON.parse(await readFile(join(cwd, ".pi", "tool-guard.json"), "utf8"));
 	assert.ok(saved.bash.allow.some((rule: any) => rule.argumentPattern));
 	assert.equal(await confirmShell({ ...context, hasUI: false }, variant, [], [], reloaded), undefined);
+});
+
+test("global directory decisions reuse folder allows and canonicalize and deduplicate paths", async () => {
+	const context = { cwd, isProjectTrusted: () => false };
+	const path = join(agentDir, "extensions", "tool-guard.json");
+	const target = join(root, "shared");
+	const alias = join(root, "shared-link");
+	await mkdir(target);
+	await symlink(target, alias, "dir");
+	await writeFile(path, JSON.stringify({
+		write: { allowDirectories: [{ path: target, description: "keep" }] },
+		metadata: { keep: true },
+	}));
+	await saveGlobalDirectoryDecision(context, "allow", alias);
+	await saveGlobalDirectoryDecision(context, "allow", join(alias, "new"));
+	await saveGlobalDirectoryDecision(context, "allow", join(target, "new"));
+	await saveGlobalDirectoryDecision(context, "deny", alias);
+	await saveGlobalDirectoryDecision(context, "deny", target);
+	const saved = JSON.parse(await readFile(path, "utf8"));
+	assert.deepEqual(saved.write.allowDirectories, [{ path: target, description: "keep" }, join(target, "new")]);
+	assert.deepEqual(saved.directory.deny, [target]);
+	assert.deepEqual(saved.metadata, { keep: true });
+	const loaded = await loadConfigs(context);
+	assert.deepEqual(loaded.directoryDenies, [{ path: target, scope: "global" }]);
+	assert.deepEqual(loaded.global.directoryDenies, loaded.directoryDenies);
+});
+
+test("directory decision saves reject invalid existing lists without changing the file", async () => {
+	const path = join(agentDir, "extensions", "tool-guard.json");
+	const context = { cwd, isProjectTrusted: () => false };
+	for (const config of [
+		{ directory: { deny: "bad" } },
+		{ directory: { deny: ["relative"] } },
+		{ directory: { deny: [null] } },
+		{ directory: [] },
+		{ write: { allowDirectories: "bad" } },
+		{ write: { allowDirectories: null } },
+		{ write: { allowDirectories: [{}] } },
+	]) {
+		const original = JSON.stringify(config);
+		await writeFile(path, original);
+		for (const action of ["allow", "deny"] as const) {
+			await assert.rejects(saveGlobalDirectoryDecision(context, action, root));
+			assert.equal(await readFile(path, "utf8"), original);
+		}
+	}
+	await assert.rejects(saveGlobalDirectoryDecision(context, "deny", "relative"), /absolute/);
+});
+
+test("directory denies load only from global config and report invalid entries", async () => {
+	const path = join(agentDir, "extensions", "tool-guard.json");
+	const directoryPath = join(cwd, ".pi", "tool-guard.json");
+	await writeFile(path, JSON.stringify({ directory: { deny: ["relative", root, null] } }));
+	await writeFile(directoryPath, JSON.stringify({ directory: { deny: [cwd] } }));
+	invalidateConfigCache();
+	const loaded = await loadConfigs({ cwd, isProjectTrusted: () => true });
+	assert.deepEqual(loaded.directoryDenies, [{ path: root, scope: "global" }]);
+	assert.deepEqual(loaded.directory.directoryDenies, []);
+	assert.ok(loaded.errors.some((error) => error.includes("global-only")));
+	assert.ok(loaded.errors.some((error) => error.includes("directory deny #1")));
+	assert.ok(loaded.errors.some((error) => error.includes("directory deny #3")));
 });

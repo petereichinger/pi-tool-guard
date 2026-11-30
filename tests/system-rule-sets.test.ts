@@ -82,7 +82,7 @@ test("default System set preserves stable shipped rule IDs", async () => {
 		"tail.read", "tail.legacy-lines", "fd.search", "colon.noop", "echo.print", "printf.print", "test.empty", "test.n", "test.z",
 		"bracket.empty", "bracket.n", "bracket.z", "command.short-lookup", "command.verbose-lookup",
 		"command.default-path-short-lookup", "command.default-path-verbose-lookup", "cd.inside", "whoami.print",
-		"id.print", "uname.print", "which.lookup", "whereis.lookup", "type.lookup", "date.print", "ps.print", "ps.aux", "stat.inspect",
+		"set.options", "set.pipefail", "id.print", "uname.print", "which.lookup", "whereis.lookup", "type.lookup", "date.print", "ps.print", "ps.aux", "stat.inspect",
 		"file.inspect", "du.measure", "df.measure", "cut.select", "cmp.compare", "comm.compare", "sort.print", "uniq.print", "diff.compare",
 		"less.help", "less.version", "more.help", "more.version", "grep.search", "jq.filter", "rg.search", "rg.search-no-config", "ag.search",
 		"realpath.resolve", "readlink.inspect", "basename.print", "dirname.print", "tr.translate", "paste.merge", "nl.number",

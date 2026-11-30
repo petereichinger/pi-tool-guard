@@ -7,12 +7,12 @@ export type BashDecisionSource =
 	| { requestId: string };
 
 export const BASH_DECISION_OUTCOMES = [
-	"allowed", "denied-rule", "denied-git-target", "denied-user",
+	"allowed", "denied-rule", "denied-git-target", "denied-directory", "denied-builtin", "denied-user",
 	"blocked-no-ui", "blocked-rule-error", "bypassed", "error",
 ] as const;
-export const BASH_ITEM_DECISIONS = ["allowed-rule", "denied-rule", "pending", "approved-once", "denied-git-target"] as const;
+export const BASH_ITEM_DECISIONS = ["allowed-rule", "denied-rule", "pending", "approved-once", "denied-git-target", "denied-directory", "denied-builtin"] as const;
 export const BASH_MANUAL_ACTIONS = ["allow-once", "save-rule", "update-rule", "deny"] as const;
-export const BASH_RULE_KINDS = ["regex", "arguments", "declarative", "git-target"] as const;
+export const BASH_RULE_KINDS = ["regex", "arguments", "declarative", "git-target", "directory", "builtin"] as const;
 
 export type BashDecisionOutcome = typeof BASH_DECISION_OUTCOMES[number];
 type ItemDecision = typeof BASH_ITEM_DECISIONS[number];
@@ -37,6 +37,7 @@ export type BashDecisionRecord = {
 	command?: string;
 	items: { index: number; decision: ItemDecision; rule?: BashDecisionRule; command?: string; approvalReason?: string }[];
 	actions: ManualAction[];
+	denial?: { reason: string; path?: string };
 	truncated?: true;
 };
 
@@ -51,13 +52,15 @@ export function captureBashDecision(source: BashDecisionSource, command: string)
 		record,
 		evaluate({ commands, pendingDangerous }: BashAnalysisEvaluation) {
 			const pending = new Set(pendingDangerous.map(({ index }) => index));
-			record.items = commands.map(({ index, ruleDecision, allowedOnce, command, originalCommand, reason }) => {
+			record.items = commands.map(({ index, ruleDecision, allowedOnce, directoryAllowScope, command, originalCommand, reason }) => {
 				const approvalReason = record.items[index]?.approvalReason ?? (pending.has(index) ? reason : undefined);
+				const rule: BashDecisionRule | undefined = ruleDecision ? reference(ruleDecision.rule)
+					: directoryAllowScope ? { scope: directoryAllowScope, kind: "directory" } : undefined;
 				return {
 					index,
 					command: originalCommand ?? command,
-					decision: ruleDecision ? (ruleDecision.type === "allow" ? "allowed-rule" : "denied-rule") : allowedOnce ? "approved-once" : "pending",
-					...(ruleDecision ? { rule: reference(ruleDecision.rule) } : {}),
+					decision: rule ? (ruleDecision?.type === "deny" ? "denied-rule" : "allowed-rule") : allowedOnce ? "approved-once" : "pending",
+					...(rule ? { rule } : {}),
 					...(approvalReason === undefined ? {} : { approvalReason }),
 				};
 			});
@@ -72,6 +75,15 @@ export function captureBashDecision(source: BashDecisionSource, command: string)
 				item.decision = "denied-git-target";
 				if (scope) item.rule = { scope, kind: "git-target" };
 				else delete item.rule;
+			}
+		},
+		denyAccess(kind: "directory" | "builtin", reason: string, indexes: readonly number[], path?: string) {
+			record.denial = { reason, ...(path !== undefined ? { path } : {}) };
+			for (const index of indexes) {
+				const item = record.items[index];
+				if (!item) continue;
+				item.decision = kind === "directory" ? "denied-directory" : "denied-builtin";
+				item.rule = { scope: kind === "directory" ? "global" : "system", kind };
 			}
 		},
 		act(type: ManualAction["type"], indexes: number[], scope?: BashRuleScope, path?: string) {

@@ -2,7 +2,7 @@ import { isCliRuleBlockedOnlyByGitHelpers, type BashAssignmentFacts, type CliCom
 import type { BashArgumentCommand } from "./bash-argument-rules.ts";
 import { matchingBashRule } from "./rule-utils.ts";
 import { systemSetForRule } from "./system-policy.ts";
-import type { BashAnalysis, BashAnalysisEvaluation, BashCommandRisk, BashRule, EvaluatedBashCommand, LoadedConfigState } from "./types.ts";
+import type { BashAnalysis, BashAnalysisEvaluation, BashCommandRisk, BashRule, BashRuleScope, EvaluatedBashCommand, LoadedConfigState } from "./types.ts";
 
 function evaluateCommandRules(
 	item: BashCommandRisk,
@@ -51,6 +51,7 @@ export function evaluateBashAnalysis(
 	config: LoadedConfigState,
 	argumentCommands?: ReadonlyMap<string, BashArgumentCommand | undefined>,
 	pausedSystemSets?: ReadonlySet<string>,
+	directoryAllows?: ReadonlyMap<number, BashRuleScope>,
 ): BashAnalysisEvaluation {
 	const commands = analysis.commands.map((item, index) => {
 		const allowedOnce = allowedOnceIndexes.has(index);
@@ -58,6 +59,7 @@ export function evaluateBashAnalysis(
 			...item,
 			index,
 			allowedOnce,
+			directoryAllowScope: directoryAllows?.get(index),
 			...evaluateCommandRules(
 				item, sessionAllowRules, sessionDenyRules, config, pausedSystemSets, allowedOnce,
 				argumentCommands?.get(item.command), analysis.parserAvailable ? item.cliFacts : undefined,
@@ -66,6 +68,6 @@ export function evaluateBashAnalysis(
 		};
 	});
 	const denied = commands.find((item) => item.ruleDecision?.type === "deny");
-	const pendingDangerous = commands.filter((item) => !item.allowedOnce && item.ruleDecision === undefined);
+	const pendingDangerous = commands.filter((item) => !item.allowedOnce && !item.directoryAllowScope && item.ruleDecision === undefined);
 	return { commands, denied, pendingDangerous };
 }

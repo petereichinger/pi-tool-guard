@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { join, parse, resolve } from "node:path";
 import { standaloneAssignments } from "./bash-assignment.ts";
 import { expandLiteralBraceArgument } from "./bash-brace-expansion.ts";
 import { physicalShellPath, shellDirectory } from "./shell-path.ts";
@@ -20,12 +20,11 @@ function commandName(node: any): string | undefined {
 	return name ? staticShellWord(name.text) : undefined;
 }
 
-function enablesOnlyPipefail(node: any, context: BashCommandContext | undefined): boolean {
+function preservesSetContext(node: any, context: BashCommandContext | undefined): boolean {
 	const name = node.childForFieldName("name");
 	const args = node.namedChildren.filter((child: any) => !sameShellNode(child, name) && child.type !== "comment");
-	// Pipeline exit status is already unknown, but a known SHELLOPTS value would become stale.
-	return context?.env.SHELLOPTS === undefined && args.length === 2 &&
-		staticShellWord(args[0].text) === "-o" && staticShellWord(args[1].text) === "pipefail";
+	return staticShellWord(args[0]?.text ?? "", context?.env) === "-o" && (args.length === 1 ||
+		(args.length === 2 && staticShellWord(args[1].text, context?.env) === "pipefail"));
 }
 
 function merge(a: BashCommandContext | undefined, b: BashCommandContext | undefined): BashCommandContext | undefined {
@@ -34,8 +33,17 @@ function merge(a: BashCommandContext | undefined, b: BashCommandContext | undefi
 	return Object.keys({ ...a.env, ...b.env }).every((key) => a.env[key] === b.env[key]) ? a : undefined;
 }
 
-async function cdDestination(node: any, context: BashCommandContext | undefined): Promise<BashCommandContext | undefined> {
-	if (!context || context.env.CDPATH || node.hasError) return undefined;
+async function physicalDirectory(path: string): Promise<string> {
+	const { root } = parse(path);
+	let directory = await shellDirectory(root);
+	for (const part of path.slice(root.length).split(process.platform === "win32" ? /[\\/]/ : /\//).filter(Boolean)) {
+		directory = await shellDirectory(join(directory, part));
+	}
+	return directory;
+}
+
+async function cdDestination(node: any, context: BashCommandContext | undefined, destinations?: Map<number, string>): Promise<BashCommandContext | undefined> {
+	if (!context || context.env.CDPATH || context.exportedNames.has("BASH_FUNC_cd%%") || node.hasError) return undefined;
 	const { cwd, env } = context;
 	const name = node.childForFieldName("name");
 	const children = node.namedChildren ?? [];
@@ -44,7 +52,7 @@ async function cdDestination(node: any, context: BashCommandContext | undefined)
 	let optionsEnded = false;
 	let destination: string | undefined;
 	for (const child of children) {
-		if (sameShellNode(child, name)) continue;
+		if (sameShellNode(child, name) || child.type === "file_redirect" || child.type === "comment") continue;
 		const value = staticShellWord(child.text, env);
 		if (value === undefined) return undefined;
 		if (!optionsEnded && value === "--") {
@@ -65,8 +73,10 @@ async function cdDestination(node: any, context: BashCommandContext | undefined)
 	try {
 		const base = physical ? await shellDirectory(cwd) : cwd;
 		const path = physicalShellPath(base, destination);
-		const nextCwd = physical ? await shellDirectory(path) : resolve(path);
-		if (!physical) await shellDirectory(nextCwd);
+		const logical = resolve(path);
+		const canonical = physical ? await physicalDirectory(path) : await shellDirectory(logical);
+		const nextCwd = physical ? canonical : logical;
+		destinations?.set(node.startIndex, canonical);
 		return { ...context, cwd: nextCwd, env: { ...env, PWD: nextCwd.replaceAll("\\", "/"), OLDPWD: cwd.replaceAll("\\", "/") } };
 	} catch {
 		return undefined;
@@ -102,6 +112,8 @@ export async function bashCommandContexts(
 	root: any,
 	cwd?: string,
 	redirectOwners?: Map<number, BashRedirectOwner>,
+	startupEnv?: NodeJS.ProcessEnv,
+	cdDestinations?: Map<number, string>,
 ): Promise<Map<number, BashCommandContext | undefined>> {
 	const contexts = new Map<number, BashCommandContext | undefined>();
 	const markUnknown = (node: any) => {
@@ -138,11 +150,15 @@ export async function bashCommandContexts(
 		if (node.type === "pipeline" || (node.type === "redirected_statement" && node.childForFieldName("body")?.type === "pipeline")) {
 			const stages: any[] = [];
 			if (current && collectSimplePipelineStages(node, stages)) {
-				// Each stage starts with the incoming context. Do not infer context after the pipeline (for example, with lastpipe).
-				for (const stage of stages) contexts.set(stage.startIndex, { ...current, pipelineStage: true });
+				for (const stage of stages) {
+					contexts.set(stage.startIndex, { ...current, pipelineStage: true });
+					if (commandName(stage) === "cd") await cdDestination(stage, current, cdDestinations);
+				}
 				if (node.type === "redirected_statement" && stages.length) {
 					redirectOwners?.set(node.endIndex, { context: current, lastStage: stages.at(-1).startIndex });
 				}
+				// A supplied sanitized startup environment guarantees lastpipe is off.
+				if (startupEnv !== undefined) return { success: current, failure: current };
 			} else markUnknown(node);
 			return {};
 		}
@@ -195,8 +211,15 @@ export async function bashCommandContexts(
 		if (node.type === "command" && !node.descendantsOfType("command_substitution").length) {
 			contexts.set(node.startIndex, current);
 			const name = commandName(node);
-			if (name === "cd") return { success: await cdDestination(node, current), failure: current };
-			const changesContext = !name || (SHELL_CONTEXT_COMMANDS.has(name) && !(name === "set" && enablesOnlyPipefail(node, current))) ||
+			if (name === "cd") return { success: await cdDestination(node, current, cdDestinations), failure: current };
+			if (name === "set" && current && !current.exportedNames.has("BASH_FUNC_set%%") && preservesSetContext(node, current)) {
+				const args = node.namedChildren.filter((child: any) => !sameShellNode(child, node.childForFieldName("name")) && child.type !== "comment");
+				const next = args.length === 2 && current.env.SHELLOPTS !== undefined
+					? { ...current, env: { ...current.env, SHELLOPTS: [...new Set([...current.env.SHELLOPTS.split(":"), "pipefail"])].sort().join(":") } }
+					: current;
+				return { success: next, failure: next };
+			}
+			const changesContext = !name || SHELL_CONTEXT_COMMANDS.has(name) ||
 				current?.exportedNames.has(`BASH_FUNC_${name}%%`) ||
 				(node.namedChildren ?? []).some((child: any) => child.type === "variable_assignment" ||
 					(!isBashStderrToStdoutRedirect(child) && staticShellWord(child.text, current?.env) === undefined && !isSimplePathGlob(child.text) &&
@@ -207,6 +230,8 @@ export async function bashCommandContexts(
 		markUnknown(node);
 		return {};
 	};
-	await visit(root, cwd ? { cwd, env: { ...process.env, PWD: cwd.replaceAll("\\", "/") }, exportedNames: new Set(Object.keys(process.env)) } : undefined);
+	const environment = startupEnv ?? process.env;
+	await visit(root, cwd ? { cwd, env: { ...environment, PWD: cwd.replaceAll("\\", "/") },
+		exportedNames: new Set(Object.keys(environment).filter((name) => environment[name] !== undefined)) } : undefined);
 	return contexts;
 }

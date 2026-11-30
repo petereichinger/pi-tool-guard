@@ -1,4 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { dirname } from "node:path";
 import { parseBashArgumentCommand } from "./bash-argument-rules.ts";
 import { editShellAllowRuleTui } from "./shell-rule-tui.ts";
 import { editShellAllowRule } from "./shell-rule-ui.ts";
@@ -45,12 +46,40 @@ async function editWriteAllowRule(ctx: ExtensionContext, targetReal: string, sco
 	return pattern === undefined ? undefined : { scope, rule: { kind, pattern } };
 }
 
+export async function confirmDirectoryAccess(
+	ctx: ExtensionContext,
+	directory: string | undefined,
+	details: string,
+	save: (action: "allow" | "deny", directory: string) => Promise<void>,
+	isBypassed: () => boolean,
+) {
+	if (!ctx.hasUI) return { type: "no-ui" } as const;
+	const destination = directory === undefined ? "Destination could not be resolved" : literalControls(directory);
+	const action = await selectAction(ctx, `Allow Bash directory access?\n\n${destination}\n${literalControls(details)}`, [
+		{ label: "Allow once", value: "once" },
+		{ label: "Deny", value: "block" },
+		...(directory === undefined ? [] : [
+			{ label: "Allow directory globally", value: "allow" },
+			{ label: "Deny directory globally", value: "deny" },
+		]),
+	]);
+	if (isBypassed() || action === "once") return { type: "once" } as const;
+	if (directory === undefined || (action !== "allow" && action !== "deny")) return { type: "blocked" } as const;
+	try {
+		await save(action, directory);
+		return { type: action === "allow" ? "saved-allow" : "saved-deny" } as const;
+	} catch (error) {
+		return { type: "error", reason: `Could not save global directory rule: ${error instanceof Error ? error.message : String(error)}` } as const;
+	}
+}
+
 export async function confirmFileMutation(
 	ctx: ExtensionContext,
 	targetReal: string,
 	config: LoadedConfigState,
 	addAllowedPath: (scope: BashRuleScope, rule: StoredWritePathRule) => Promise<void>,
-	bash?: { redirects: readonly string[]; approved: (scope?: BashRuleScope) => void },
+	bash?: { redirects: readonly string[]; approved: (scope?: BashRuleScope, path?: string) => void; denied?: (path: string) => void },
+	directory?: { save: (action: "allow" | "deny", directory: string) => Promise<void>; isBypassed: () => boolean },
 ) {
 	if (!ctx.hasUI) return { block: true, reason: `Write/edit outside CWD blocked: ${targetReal}` } as const;
 
@@ -63,13 +92,37 @@ export async function confirmFileMutation(
 	while (true) {
 		const title = bash ? "Allow Bash redirect outside the working directory?" : "Allow write outside the working directory?";
 		const details = [targetReal, ...(bash?.redirects ?? [])].map((line) => themed(ctx, "mdCode", literalControls(line)));
+		const parent = dirname(targetReal);
+		if (directory) details.push(`Global directory rules apply to: ${literalControls(parent)}`);
 		const action = await selectAction(ctx, `${title}\n\n${details.join("\n")}`, [
 			{ label: "Allow for session", value: "session" },
 			{ label: "Create allow rule…", value: "create" },
 			{ label: "Allow once", value: "once" },
 			{ label: "Deny", value: "deny" },
+			...(directory ? [
+				{ label: "Allow directory globally", value: "directory-allow" },
+				{ label: "Deny directory globally", value: "directory-deny" },
+			] : []),
 		]);
 		if (!action || action === "deny") return { block: true, reason: "Blocked by user" } as const;
+		if (directory?.isBypassed()) return undefined;
+		if (directory && (action === "directory-allow" || action === "directory-deny")) {
+			try {
+				const allow = action === "directory-allow";
+				await directory.save(allow ? "allow" : "deny", parent);
+				if (!allow) {
+					bash?.denied?.(parent);
+					return { block: true, reason: `Directory denied: ${parent}`, directoryDenied: true } as const;
+				}
+				bash?.approved("global", parent);
+				ctx.ui.notify("Saved global directory allow rule.", "info");
+				return undefined;
+			} catch (error) {
+				const reason = `Could not save global directory rule: ${error instanceof Error ? error.message : String(error)}`;
+				ctx.ui.notify(literalControls(reason), "error");
+				return { block: true, reason } as const;
+			}
+		}
 		if (action === "once") {
 			bash?.approved();
 			return undefined;

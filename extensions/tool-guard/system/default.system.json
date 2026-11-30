@@ -628,6 +628,61 @@
       }
     },
     {
+      "id": "help.print",
+      "description": "Show Bash builtin help for known topic arguments",
+      "bashCommand": {
+        "executable": ["help"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-d"] },
+            { "takes": "none", "names": ["-m"] },
+            { "takes": "none", "names": ["-s"] }
+          ],
+          "shortClusters": true,
+          "operands": { "type": "known-value", "min": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "dirs.print",
+      "description": "Show the Bash directory stack without clearing it",
+      "bashCommand": {
+        "executable": ["dirs"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-l"] },
+            { "takes": "none", "names": ["-p"] },
+            { "takes": "none", "names": ["-v"] }
+          ],
+          "operands": { "type": "known-value", "min": 0, "max": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
+      "id": "umask.print",
+      "description": "Show the file creation mask without setting it",
+      "bashCommand": {
+        "executable": ["umask"],
+        "redirects": "read-or-discard",
+        "arguments": {
+          "options": [
+            { "takes": "none", "names": ["-p"] },
+            { "takes": "none", "names": ["-S"] }
+          ],
+          "shortClusters": true,
+          "operands": { "type": "known-value", "min": 0, "max": 0 },
+          "terminator": "--",
+          "unknownOptions": "no-match"
+        }
+      }
+    },
+    {
       "id": "date.print",
       "description": "date print",
       "bashCommand": {

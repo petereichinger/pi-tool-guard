@@ -1,10 +1,12 @@
 # Manual review of System Bash rules
 
-**Status:** First pass complete; more existing commands remain to review.
+**Status:** First pass and a Bash builtin batch complete; more commands remain to review.
 
 Start with executables already covered by the default System set. Use the installed `man` page to check exact option spellings, values, and operand counts. Add only forms the matcher can represent without granting file writes or external execution. Test allowed forms and nearby forms that must still prompt. Do not change redirect handling or deny precedence.
 
 The first pass added manual-verified forms for `ls`, `wc`, `head`, `tail`, `fd` (and `fdfind`), `date`, `stat`, `file`, `du`, `df`, `cut`, `cmp`, `comm`, `sort`, `uniq`, `diff`, `grep` (and its aliases), and `rg`. See [System Bash rules](../../README.md#system-bash-rules) for examples.
+
+The Bash builtin batch added display rules for `help` with static topics, `dirs` without index arguments, and `umask` without a mode. `dirs -c` and mode-setting `umask` remain outside the rules. Existing `type` lookup flags match the Bash manual; no change was needed.
 
 ## Open work
 

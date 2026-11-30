@@ -236,6 +236,28 @@ test("migrated utilities match supported queries and prompt for unsafe or unsupp
 	for (const source of rejected) assert.equal((await check(source, config))?.block, true, source);
 });
 
+test("manual-reviewed Bash builtins allow display forms but not state changes", async () => {
+	const config = await loadConfigs(ctx);
+	const cases = [
+		["help.print", ["help", "help -d cd pwd", "help -ms 'read*'", "help -s cd >/dev/null"],
+			["help -q cd", "help -sdq cd", "help $TOPIC", "help -s cd > output"]],
+		["dirs.print", ["dirs", "dirs -l", "dirs -l -p", "dirs -v | wc -l"],
+			["dirs -c", "dirs -l -c", "dirs -lp", "dirs +0", "dirs -0", "dirs > output"]],
+		["umask.print", ["umask", "umask -p", "umask -S", "umask -pS"],
+			["umask 077", "umask -S u=rwx", "umask -p -- 077", "umask -p > output"]],
+	] as const;
+	for (const [id, accepted, rejected] of cases) {
+		assert.ok(config.allowRules.some((rule) => rule.scope === "system" && rule.cliRule.id === id), id);
+		for (const source of accepted) assert.equal(await check(source, config), undefined, source);
+		for (const source of rejected) assert.equal((await check(source, config))?.block, true, source);
+	}
+	for (const source of ["help $(pwd)", "builtin umask", "command -p printf example", "pushd .", "popd"]) {
+		assert.equal((await check(source, config))?.block, true, source);
+	}
+	const deny = compileStoredBashRule("^umask -S$", "session", "deny");
+	assert.match((await confirmShell(ctx, "umask -S", [], [deny], config))?.reason ?? "", /denied by session deny rule/);
+});
+
 test("manual-reviewed System variants keep option, operand, and redirect limits", async () => {
 	const config = await loadConfigs(ctx);
 	const cases = [

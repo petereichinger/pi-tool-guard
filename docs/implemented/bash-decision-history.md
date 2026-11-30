@@ -22,7 +22,7 @@ These reasons do not change authorization or expose raw environment values or Gi
 ## Review with another agent
 
 1. Run `/guard export` to select all current-branch records with manual actions, newest first. Use `--all` to add automatic decisions or `--id ID` for an exact tool-call or delegated request ID match. Use `--limit N` and `--offset N` only when you want explicit pagination. There is no default page limit or artifact size cap.
-2. Inspect the JSON in Pi. **There is no redaction: commands can contain secrets, private arguments, and paths.** The UI preview warns about secrets and requires confirmation before writing a new JSON file in the working directory, with owner-only permissions on supported platforms.
+2. After validating the options, export immediately writes a new JSON file in the working directory, with owner-only permissions on supported platforms. It does not preview the report or ask for confirmation. The success notice announces the file path and warns that the report is unredacted. **Commands can contain secrets, private arguments, and paths.**
 3. Review the file before sharing it. Ask the reviewer for narrow proposals based on repeated approvals, with cited call IDs and examples each rule must reject. Exclude denied and bypassed calls as evidence for allows. For metadata-only legacy records, ask the reviewer to flag missing evidence instead of guessing.
 
-Export is unavailable without a UI. There is no agent tool for decision history. Export adds nothing to the model transcript or context and does not write to policy. Sharing the file with a reviewer is a separate user action.
+Export requires a UI. There is no agent tool for decision history. Export adds nothing to the model transcript or context and does not write to policy. Sharing the file with a reviewer is a separate user action.

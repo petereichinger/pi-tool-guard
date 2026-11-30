@@ -22,14 +22,12 @@ function start(t: { after(fn: () => void): void }) {
 	const events = new EventEmitter();
 	const commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
 	const choices: string[] = [];
-	const previews: string[] = [];
 	const notices: string[] = [];
 	const ctx = {
 		cwd: root, mode: "rpc", hasUI: true, isProjectTrusted: () => false,
 		get sessionManager() { return manager; },
 		ui: {
 			select: async () => choices.shift(), notify: (message: string) => notices.push(message),
-			confirm: async (_title: string, preview: string) => { previews.push(preview); return true; },
 		},
 	};
 	toolGuard({
@@ -38,7 +36,7 @@ function start(t: { after(fn: () => void): void }) {
 		appendEntry: (kind: string, data: unknown) => manager.appendCustomEntry(kind, data),
 	} as unknown as ExtensionAPI);
 	return {
-		choices, previews, notices, ctx, events,
+		choices, notices, ctx, events,
 		get manager() { return manager; },
 		reopen() { manager = SessionManager.open(manager.getSessionFile()!); },
 		async call(id: string, command: string, name = "bash") {
@@ -92,7 +90,8 @@ test("reopened session exports the exact pipeline and maps a one-time approval t
 	const audit = r.manager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === BASH_HISTORY_ENTRY_TYPE);
 	assert.equal(audit.length, 1);
 	assert.match(JSON.stringify(audit), /PRIVATE_SCRIPT/);
-	assert.deepEqual(JSON.parse(r.previews[0]!), exported);
+	assert.match(r.notices.at(-1)!, /Reports are not redacted/);
+	assert.doesNotMatch(r.notices.at(-1)!, /PRIVATE_SCRIPT|PRIVATE_EXPRESSION/);
 	assert.equal(exported.records[0].command, command);
 });
 

@@ -2,18 +2,17 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import {
 	BASH_DECISION_OUTCOMES, BASH_HISTORY_ENTRY_TYPE, BASH_ITEM_DECISIONS, BASH_MANUAL_ACTIONS,
 	BASH_RULE_KINDS, type BashDecisionRecord,
 } from "./bash-decision-history.ts";
+import { literalControls } from "./rule-editor-tui.ts";
 
 const NOTICE = "Authorization decisions only; these findings do not prove execution, success, or command safety. Full commands may contain secrets. Review before sharing.";
 
 type ObjectValue = Record<string, unknown>;
 const SCOPES = ["session", "directory", "repo", "global"] as const;
 const ALL_SCOPES = [...SCOPES, "system"] as const;
-type HistoryContext = Pick<ExtensionCommandContext, "sessionManager" | "hasUI" | "ui" | "mode">;
 export type BashHistoryExportInput = { id?: string; all?: boolean; limit?: number; offset?: number };
 
 function object(value: unknown): value is ObjectValue {
@@ -88,46 +87,6 @@ function transcriptCommands(branch: readonly unknown[]): Map<string, string | un
 		}
 	}
 	return commands;
-}
-
-function confirmExport(ctx: HistoryContext, artifact: string, signal?: AbortSignal): Promise<boolean> {
-	const title = "Save Bash history? Full commands may contain secrets.";
-	if (ctx.mode !== "tui") return ctx.ui.confirm(title, artifact, { signal });
-	return ctx.ui.custom<boolean>((tui, theme, _keys, done) => {
-		let offset = 0;
-		let maxOffset = 0;
-		let height = 1;
-		let wrappedWidth = 0;
-		let lines: string[] = [];
-		const abort = () => done(false);
-		signal?.addEventListener("abort", abort, { once: true });
-		return {
-			render(width) {
-				height = Math.max(1, tui.terminal.rows - 5);
-				const lineWidth = Math.max(1, width);
-				if (lineWidth !== wrappedWidth) {
-					lines = artifact.split("\n").flatMap((line) => wrapTextWithAnsi(line, lineWidth));
-					wrappedWidth = lineWidth;
-				}
-				maxOffset = Math.max(0, lines.length - height);
-				offset = Math.min(offset, maxOffset);
-				return [theme.fg("accent", truncateToWidth(title, width)), ...lines.slice(offset, offset + height),
-					truncateToWidth(`${offset + 1}–${Math.min(offset + height, lines.length)}/${lines.length} · ↑↓/PgUp/PgDn scroll · Ctrl+Enter export · Esc cancel`, width)];
-			},
-			handleInput(data) {
-				if (matchesKey(data, "escape")) return done(false);
-				if (matchesKey(data, "ctrl+enter")) return done(true);
-				const delta = matchesKey(data, "up") ? -1 : matchesKey(data, "down") ? 1
-					: matchesKey(data, "pageUp") ? -height : matchesKey(data, "pageDown") ? height : 0;
-				if (delta) {
-					offset = Math.max(0, Math.min(offset + delta, maxOffset));
-					tui.requestRender();
-				}
-			},
-			invalidate() {},
-			dispose() { signal?.removeEventListener("abort", abort); },
-		};
-	});
 }
 
 export function buildBashHistoryExport(
@@ -206,15 +165,11 @@ export async function exportBashHistory(ctx: ExtensionCommandContext, args: stri
 		return;
 	}
 	if (ctx.signal?.aborted) return;
-	let approved = false;
-	try { approved = await confirmExport(ctx, artifact, ctx.signal); }
-	catch { /* UI failures never authorize a file write. */ }
-	if (approved !== true || ctx.signal?.aborted) return;
 	const path = join(ctx.cwd, `bash-history-${randomUUID()}.json`);
 	try { await writeFile(path, artifact, { encoding: "utf8", flag: "wx", mode: 0o600 }); }
 	catch {
 		ctx.ui.notify("Could not save Bash history export.", "error");
 		return;
 	}
-	ctx.ui.notify(path, "info");
+	ctx.ui.notify(`Bash history export saved: ${literalControls(path)}\nReports are not redacted. Review before sharing.`, "info");
 }

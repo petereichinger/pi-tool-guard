@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { buildBashHistoryExport, exportBashHistory } from "../extensions/tool-guard/bash-history-export.ts";
+
+import { literalControls } from "../extensions/tool-guard/rule-editor-tui.ts";
 
 const ENTRY_TYPE = "tool-guard:bash-decision";
 function decision(id: string, manual = false, extra = {}) {
@@ -19,8 +21,8 @@ function decision(id: string, manual = false, extra = {}) {
 function transcript(id: string, command = "echo PRIVATE_RAW_COMMAND", name = "bash") {
 	return { type: "message", message: { role: "assistant", content: [{ type: "toolCall", name, id, arguments: { command } }] } };
 }
-function runtime(branch: unknown[] = [], approve = true, hasUI = true) {
-	const previews: string[] = [];
+function runtime(branch: unknown[] = [], hasUI = true) {
+	const uiCalls: string[] = [];
 	const notifications: { message: string; level: string }[] = [];
 	const ctx = {
 		mode: "rpc", hasUI, cwd: "",
@@ -29,11 +31,12 @@ function runtime(branch: unknown[] = [], approve = true, hasUI = true) {
 			getEntries: () => { throw new Error("Must not read other branches"); },
 		},
 		ui: {
-			confirm: async (_title: string, preview: string) => { previews.push(preview); return approve; },
+			confirm: async () => { uiCalls.push("confirm"); assert.fail("Export must not request confirmation"); },
+			custom: async () => { uiCalls.push("custom"); assert.fail("Export must not open custom UI"); },
 			notify: (message: string, level: string) => { notifications.push({ message, level }); },
 		},
 	};
-	return { ctx: ctx as any, previews, notifications };
+	return { ctx: ctx as any, uiCalls, notifications };
 }
 function captured(id: string, command: string, extra = {}) {
 	return decision(id, true, {
@@ -54,7 +57,7 @@ async function report(ctx: any) {
 }
 
 test("synchronous default export includes all manual current-branch records newest-first", () => {
-	const { ctx, previews } = runtime([transcript("one"), decision("one"), decision("two", true), decision("three", true)]);
+	const { ctx, uiCalls } = runtime([transcript("one"), decision("one"), decision("two", true), decision("three", true)]);
 	const result = buildBashHistoryExport(ctx, {});
 	assert.equal(typeof result, "string");
 	const parsed = JSON.parse(result);
@@ -65,7 +68,7 @@ test("synchronous default export includes all manual current-branch records newe
 	assert.equal(parsed.nextOffset, null);
 	assert.match(parsed.notice, /Authorization decisions only/);
 	assert.match(parsed.notice, /secret/i);
-	assert.deepEqual(previews, []);
+	assert.deepEqual(uiCalls, []);
 	assert.equal(JSON.parse(buildBashHistoryExport(ctx, { all: true })).records.length, 3);
 });
 
@@ -218,14 +221,16 @@ test("large commands export in full without byte caps, implicit pages or review 
 	}
 });
 
-test("large decision metadata reaches preview and save without omissions", async (t) => {
-	const { ctx, previews } = runtime([decision("older", true), decision("large", true, {
+test("large decision metadata saves directly without omissions", async (t) => {
+	const { ctx, uiCalls } = runtime([decision("older", true), decision("large", true, {
 		actions: Array.from({ length: 64 }, () => ({ type: "allow-once", indexes: Array.from({ length: 128 }, (_, i) => i) })),
 	})]);
 	await temporary(t, ctx);
+	const expected = buildBashHistoryExport(ctx, {});
 	await exportBashHistory(ctx, "");
 	const saved = await report(ctx);
-	assert.deepEqual(previews, [saved]);
+	assert.equal(saved, expected);
+	assert.deepEqual(uiCalls, []);
 	assert.ok(Buffer.byteLength(saved) > 32_768);
 	const [large, older] = JSON.parse(saved).records;
 	assert.equal(large.source.toolCallId, "large");
@@ -238,117 +243,119 @@ test("large decision metadata reaches preview and save without omissions", async
 	assert.equal(older.source.toolCallId, "older");
 });
 
-test("command saves exactly the RPC preview and announces only its unique path", async (t) => {
-	const { ctx, previews, notifications } = runtime([transcript("one"), decision("one", true)]);
-	await temporary(t, ctx);
-	ctx.ui.confirm = async (_title: string, preview: string) => {
-		assert.deepEqual(await readdir(ctx.cwd), []);
-		previews.push(preview);
-		return true;
-	};
-	assert.equal(await exportBashHistory(ctx, ""), undefined);
-	const saved = await report(ctx);
-	assert.deepEqual(previews, [saved]);
-	assert.equal(JSON.parse(saved).records[0].availability, "command");
-	assert.equal(JSON.parse(saved).records[0].command, "echo PRIVATE_RAW_COMMAND");
-	assert.match(JSON.parse(saved).notice, /secret/i);
-	const path = notifications[0]!.message;
-	assert.equal(join(ctx.cwd, (await readdir(ctx.cwd))[0]!), path);
-	if (process.platform !== "win32") assert.equal((await stat(path)).mode & 0o777, 0o600);
-	ctx.ui.confirm = async () => true;
+for (const mode of ["rpc", "tui"]) {
+	test(`${mode} command saves exact full JSON directly to unique owner-only paths`, async (t) => {
+		const command = "PRIVATE_RAW_COMMAND".repeat(5000);
+		const { ctx, uiCalls, notifications } = runtime([captured("one", command)]);
+		ctx.mode = mode;
+		await temporary(t, ctx);
+		const expected = buildBashHistoryExport(ctx, {});
+		const paths = new Set<string>();
+		for (let i = 0; i < 2; i++) {
+			assert.equal(await exportBashHistory(ctx, ""), undefined);
+			const files = await readdir(ctx.cwd);
+			assert.equal(files.length, i + 1);
+			const newFiles = files.map((file) => join(ctx.cwd, file)).filter((path) => !paths.has(path));
+			assert.equal(newFiles.length, 1);
+			const path = newFiles[0]!;
+			paths.add(path);
+			assert.equal(await readFile(path, "utf8"), expected);
+			if (process.platform !== "win32") assert.equal((await stat(path)).mode & 0o777, 0o600);
+			assert.deepEqual(notifications[i], {
+				message: `Bash history export saved: ${literalControls(path)}\nReports are not redacted. Review before sharing.`,
+				level: "info",
+			});
+		}
+		assert.equal(notifications.length, 2);
+		assert.deepEqual(uiCalls, []);
+	});
+}
+
+test("success notification escapes control characters in the saved path", { skip: process.platform === "win32" }, async (t) => {
+	const { ctx, uiCalls, notifications } = runtime([captured("one", "PRIVATE_RAW_COMMAND")]);
+	const root = await temporary(t, ctx);
+	ctx.cwd = join(root, "path\n\u001b\u009b\u202e");
+	await mkdir(ctx.cwd);
 	await exportBashHistory(ctx, "");
-	assert.equal((await readdir(ctx.cwd)).length, 2);
-	assert.notEqual(notifications[1]!.message, path);
+	const path = join(ctx.cwd, (await readdir(ctx.cwd))[0]!);
+	assert.equal(await report(ctx), buildBashHistoryExport(ctx, {}));
+	assert.deepEqual(notifications, [{
+		message: `Bash history export saved: ${literalControls(path)}\nReports are not redacted. Review before sharing.`,
+		level: "info",
+	}]);
+	assert.doesNotMatch(notifications[0]!.message, /[\u001b\u009b\u202e]/);
+	assert.deepEqual(uiCalls, []);
 });
 
 test("command parses --all, --id, --limit and --offset", async (t) => {
-	const { ctx, previews } = runtime([decision("one"), decision("two", true), decision("three")]);
+	const { ctx, uiCalls } = runtime([decision("one"), decision("two", true), decision("three")]);
 	await temporary(t, ctx);
-	await exportBashHistory(ctx, "--all --limit 1 --offset 1");
-	assert.equal(JSON.parse(previews[0]!).records[0].source.toolCallId, "two");
-	await exportBashHistory(ctx, "--id one");
-	assert.equal(JSON.parse(previews[1]!).records[0].source.toolCallId, "one");
-	await exportBashHistory(ctx, "--all --limit 999");
-	assert.equal(JSON.parse(previews[2]!).limit, 999);
+	for (const [args, input] of [
+		["--all --limit 1 --offset 1", { all: true, limit: 1, offset: 1 }],
+		["--id one", { id: "one" }],
+		["--all --limit 999", { all: true, limit: 999 }],
+	] as const) {
+		const before = new Set(await readdir(ctx.cwd));
+		await exportBashHistory(ctx, args);
+		const added = (await readdir(ctx.cwd)).filter((file) => !before.has(file));
+		assert.equal(added.length, 1);
+		assert.equal(await readFile(join(ctx.cwd, added[0]!), "utf8"), buildBashHistoryExport(ctx, input));
+	}
+	assert.deepEqual(uiCalls, []);
 });
 
-test("invalid arguments never preview or write", async (t) => {
-	const { ctx, previews, notifications } = runtime([decision("one", true)]);
+test("invalid arguments never read history, open UI or write", async (t) => {
+	const { ctx, uiCalls, notifications } = runtime([decision("one", true)]);
+	ctx.sessionManager.getBranch = () => assert.fail("Invalid arguments must not read history");
 	await temporary(t, ctx);
 	for (const args of ["--unknown", "--id", "--limit", "--offset -1", "--limit 0", "--limit 1.5", "--limit Infinity", "--offset 9007199254740992", "--all --all", "--id one --id two", "extra"]) {
 		await exportBashHistory(ctx, args);
 	}
-	assert.deepEqual(previews, []);
+	assert.deepEqual(uiCalls, []);
 	assert.deepEqual(await readdir(ctx.cwd), []);
-	assert.ok(notifications.every((n) => n.message.startsWith("Usage:")));
+	assert.equal(notifications.length, 11);
+	assert.ok(notifications.every((n) => n.message === "Usage: /guard export [--all] [--id ID] [--limit N] [--offset N]" && n.level === "warning"));
 });
 
-test("decline, UI failure and missing UI never write or expose a report", async (t) => {
-	const { ctx, notifications } = runtime([transcript("one"), decision("one", true)], false);
+test("missing UI never reads history, writes or exposes a report", async (t) => {
+	const { ctx, uiCalls, notifications } = runtime([transcript("one"), decision("one", true)], false);
 	await temporary(t, ctx);
-	await exportBashHistory(ctx, "");
-	ctx.ui.confirm = async () => { throw new Error("PRIVATE_UI_ERROR"); };
-	await exportBashHistory(ctx, "");
-	ctx.hasUI = false;
 	ctx.sessionManager.getBranch = () => assert.fail("No-UI export must not read history");
 	await exportBashHistory(ctx, "");
 	assert.deepEqual(await readdir(ctx.cwd), []);
+	assert.deepEqual(uiCalls, []);
 	assert.deepEqual(notifications, []);
 });
 
-test("aborted commands do not write, including abort during confirmation", async (t) => {
-	const { ctx, previews } = runtime([decision("one", true)]);
+test("pre-aborted commands never read history, open UI or write", async (t) => {
+	const { ctx, uiCalls, notifications } = runtime([decision("one", true)]);
 	await temporary(t, ctx);
 	const controller = new AbortController();
 	controller.abort();
 	ctx.signal = controller.signal;
+	ctx.sessionManager.getBranch = () => assert.fail("Pre-aborted export must not read history");
 	await exportBashHistory(ctx, "");
-	assert.deepEqual(previews, []);
-	const during = new AbortController();
-	ctx.signal = during.signal;
-	ctx.ui.confirm = async () => { during.abort(); return true; };
+	assert.deepEqual(uiCalls, []);
+	assert.deepEqual(await readdir(ctx.cwd), []);
+	assert.deepEqual(notifications, []);
+});
+
+test("history read failures report no transcript or private error", async (t) => {
+	const { ctx, uiCalls, notifications } = runtime([transcript("one"), decision("one", true)]);
+	await temporary(t, ctx);
+	ctx.sessionManager.getBranch = () => { throw new Error("PRIVATE_HISTORY_ERROR PRIVATE_RAW_COMMAND"); };
 	await exportBashHistory(ctx, "");
 	assert.deepEqual(await readdir(ctx.cwd), []);
+	assert.deepEqual(uiCalls, []);
+	assert.deepEqual(notifications, [{ message: "Could not read Bash decision history for this session.", level: "error" }]);
 });
 
-test("interactive preview scrolls; plain Enter cannot save", async (t) => {
-	const { ctx } = runtime([transcript("one"), decision("one", true)]);
-	await temporary(t, ctx);
-	ctx.mode = "tui";
-	ctx.ui.confirm = () => assert.fail("Interactive preview must be scrollable");
-	ctx.ui.custom = (factory: any) => new Promise<boolean>((resolve) => {
-		let completed = false;
-		const view = factory({ terminal: { rows: 12 }, requestRender() {} }, { fg: (_: string, line: string) => line }, {}, (value: boolean) => { completed = true; resolve(value); });
-		assert.match(view.render(112).join("\n"), /Ctrl\+Enter/);
-		assert.equal(view.render(112)[1], "{");
-		view.handleInput("\x1b[B");
-		assert.match(view.render(112).at(-1), /^2–8\//);
-		view.handleInput("\r");
-		assert.equal(completed, false);
-		view.handleInput("\x1b[13;5u");
-		view.dispose();
-	});
+test("save failures report no transcript, private path or error", async (t) => {
+	const { ctx, uiCalls, notifications } = runtime([transcript("one"), decision("one", true)]);
+	const root = await temporary(t, ctx);
+	ctx.cwd = join(root, "PRIVATE_MISSING_DIRECTORY");
 	await exportBashHistory(ctx, "");
-	assert.equal(JSON.parse(await report(ctx)).records[0].availability, "command");
-});
-
-test("interactive Escape cancels without saving", async (t) => {
-	const { ctx } = runtime([decision("one", true)]);
-	await temporary(t, ctx);
-	ctx.mode = "tui";
-	ctx.ui.custom = (factory: any) => new Promise<boolean>((resolve) => {
-		const view = factory({ terminal: { rows: 12 }, requestRender() {} }, {}, {}, resolve);
-		view.handleInput("\x1b");
-		view.dispose();
-	});
-	await exportBashHistory(ctx, "");
-	assert.deepEqual(await readdir(ctx.cwd), []);
-});
-
-test("save failures report no transcript or private error", async (t) => {
-	const { ctx, notifications } = runtime([transcript("one"), decision("one", true)]);
-	await temporary(t, ctx);
-	ctx.cwd = join(ctx.cwd, "missing");
-	await exportBashHistory(ctx, "");
+	assert.deepEqual(await readdir(root), []);
+	assert.deepEqual(uiCalls, []);
 	assert.deepEqual(notifications, [{ message: "Could not save Bash history export.", level: "error" }]);
 });

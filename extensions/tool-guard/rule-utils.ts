@@ -37,7 +37,7 @@ export function compileStoredBashRule(entry: unknown, scope: BashRuleScope | "sy
 		? entry as Record<string, unknown> : undefined;
 	const description = typeof object?.description === "string" ? object.description : undefined;
 	let rule: BashRule;
-	if (typeof entry === "string" || (object && "source" in object)) throw new Error("Full-command regex rules require migration in /guard");
+	if (isLegacyBashRule(entry)) throw new Error("Full-command regex rules are unsupported; use structured Bash rules");
 	if (object && ("bashCommand" in object || "bashAssignment" in object)) {
 		const cliRule = compileBashDeclarativeRule(object);
 		if (list === "deny" && (scope === "system" || "bashAssignment" in cliRule)) throw new Error("A declarative deny must match a Bash command");
@@ -59,12 +59,9 @@ export function compileStoredBashRule(entry: unknown, scope: BashRuleScope | "sy
 	return rule;
 }
 
-export function legacyBashSource(entry: unknown): string | undefined {
-	if (typeof entry === "string") return entry;
-	if (entry && typeof entry === "object" && !Array.isArray(entry) && "source" in entry) {
-		return typeof entry.source === "string" ? entry.source : "<invalid regex source>";
-	}
-	return undefined;
+export function isLegacyBashRule(entry: unknown): boolean {
+	return typeof entry === "string" ||
+		(entry !== null && typeof entry === "object" && !Array.isArray(entry) && "source" in entry);
 }
 
 export function compileStoredBashRules(
@@ -76,7 +73,7 @@ export function compileStoredBashRules(
 	const rules: BashRule[] = [];
 	const errors: string[] = [];
 	for (const [index, entry] of (entries ?? []).entries()) {
-		if (legacyBashSource(entry) !== undefined) continue;
+		if (isLegacyBashRule(entry)) continue;
 		try {
 			rules.push(compileStoredBashRule(entry, scope, list));
 		} catch (error: unknown) {

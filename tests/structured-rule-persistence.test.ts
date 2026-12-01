@@ -16,7 +16,7 @@ function session(config: unknown) {
 	return loadSessionRules({ sessionManager: { getEntries: () => [{ type: "custom", customType: SESSION_RULES_ENTRY_TYPE, data: config }] } });
 }
 
-test("legacy string and object rules remain migration-only and preserve their stored shape", () => {
+test("legacy string and object rules stay inactive and preserve their stored shape", () => {
 	const allow = ["^old$", { source: "^new$", description: "documented", extra: "preserved" }];
 	const deny = [{ source: "^blocked$", description: "denied" }];
 	const loaded = session({ bash: { allow, deny } });
@@ -59,15 +59,15 @@ test("exact invocation rules roundtrip and match parsed arguments rather than co
 
 test("argument denies and mixed legacy formats are rejected; legacy entries do not compile", () => {
 	assert.throws(() => compileStoredBashRule({ argumentPattern: {} }, "session", "deny"), /only supported in allow/);
-	assert.throws(() => compileStoredBashRule({ argumentPattern: {}, source: "safe" }, "session", "allow"), /require migration/);
-	assert.throws(() => compileStoredBashRule("^hello$", "session", "allow"), /require migration/);
+	assert.throws(() => compileStoredBashRule({ argumentPattern: {}, source: "safe" }, "session", "allow"), /Full-command regex rules are unsupported/);
+	assert.throws(() => compileStoredBashRule("^hello$", "session", "allow"), /Full-command regex rules are unsupported/);
 	const loaded = compileStoredBashRules([null, { argumentPattern: {} }, "^deny$", invocation("deny")], "session", "deny", "test");
 	assert.equal(loaded.rules.length, 1);
 	assert.equal(loaded.errors.length, 2);
 	assert.match(loaded.errors[1], /rule #2: .*only supported in allow/);
 });
 
-test("persistent removal uses visible indices and preserves invalid and migration-only entries", async () => {
+test("persistent removal uses visible indices and preserves invalid and legacy entries", async () => {
 	const root = await mkdtemp(join(tmpdir(), "guard-rule-persistence-"));
 	try {
 		const path = join(root, ".pi", "tool-guard.json");
@@ -102,7 +102,7 @@ test("only remaining legacy denies block Bash while legacy allows stay inactive"
 		assert.equal(await check("pwd", allow), undefined);
 		assert.match((await check("custom-tool", allow))?.reason ?? "", /no UI/);
 		for (const command of ["pwd", "custom-tool", "assignment=literal"]) {
-			assert.match((await check(command, deny))?.reason ?? "", /legacy deny rules are migrated/, command);
+			assert.match((await check(command, deny))?.reason ?? "", /blocked by unsupported full-command regex denies \(session\)/, command);
 		}
 	} finally {
 		invalidateConfigCache();

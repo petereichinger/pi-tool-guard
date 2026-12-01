@@ -2,8 +2,7 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { confirmShell } from "./bash-confirm.ts";
-import { applyBashMigration, legacyBashRules as findLegacyRules } from "./bash-rule-migration.ts";
-import { compileStoredBashRules } from "./rule-utils.ts";
+import { findLegacyBashRules, legacyBashWarnings } from "./permission-config.ts";
 import { BASH_HISTORY_ENTRY_TYPE, captureBashDecision, type BashDecisionSource } from "./bash-decision-history.ts";
 import { installControlledBash, usesControlledBash } from "./bash-launch.ts";
 import { registerGuardCommands } from "./commands.ts";
@@ -40,11 +39,11 @@ export default function toolGuard(pi: ExtensionAPI) {
 		invalidateConfigCache();
 		return loadConfigs(ctx);
 	};
-	const sessionSnapshot = () => persistedSessionRules(bashAllowRules, bashDenyRules, writeAllowDirectories, gitDenyTargets, writeAllowPaths, legacyBashRules);
+	const sessionWarnings = () => [...sessionRuleErrors, ...legacyBashWarnings("Session rule snapshot", legacyBashRules)];
 	const saveSessionRules = () => {
-		const snapshot = sessionSnapshot();
+		const snapshot = persistedSessionRules(bashAllowRules, bashDenyRules, writeAllowDirectories, gitDenyTargets, writeAllowPaths, legacyBashRules);
 		pi.appendEntry(SESSION_RULES_ENTRY_TYPE, snapshot);
-		legacyBashRules.splice(0, legacyBashRules.length, ...findLegacyRules(snapshot));
+		legacyBashRules.splice(0, legacyBashRules.length, ...findLegacyBashRules(snapshot));
 		sessionRuleErrors = [];
 	};
 
@@ -82,19 +81,8 @@ export default function toolGuard(pi: ExtensionAPI) {
 		writeAllowDirectories,
 		writeAllowPaths,
 		gitDenyTargets,
-		legacyBashRules,
-		applySessionBashMigration(legacy, replacements) {
-			const next = applyBashMigration(sessionSnapshot(), "session", legacy, replacements);
-			const allow = compileStoredBashRules(next.bash?.allow, "session", "allow", "Session rule snapshot");
-			const deny = compileStoredBashRules(next.bash?.deny, "session", "deny", "Session rule snapshot");
-			pi.appendEntry(SESSION_RULES_ENTRY_TYPE, next);
-			bashAllowRules.splice(0, bashAllowRules.length, ...allow.rules);
-			bashDenyRules.splice(0, bashDenyRules.length, ...deny.rules);
-			legacyBashRules.length = 0;
-			sessionRuleErrors = [...allow.errors, ...deny.errors];
-		},
 		saveSessionRules,
-		getSessionRuleErrors: () => sessionRuleErrors,
+		getSessionRuleErrors: sessionWarnings,
 		pausedSystemSets,
 		setSystemSetPaused(id, paused) {
 			const next = new Set(pausedSystemSets);
@@ -118,7 +106,7 @@ export default function toolGuard(pi: ExtensionAPI) {
 		legacyBashRules.splice(0, legacyBashRules.length, ...(session.legacyBashRules ?? []));
 		sessionRuleErrors = session.errors;
 		const config = await loadConfigs(ctx);
-		const warnings = [...sessionRuleErrors, ...config.errors];
+		const warnings = [...sessionWarnings(), ...config.errors];
 		if (ctx.hasUI && warnings.length > 0) {
 			ctx.ui.notify(`tool-guard warnings:\n${warnings.join("\n")}`, "warning");
 		}

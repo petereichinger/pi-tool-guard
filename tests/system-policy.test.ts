@@ -666,7 +666,7 @@ test("CLI rules reject unsupported schema and allow matching a different executa
 		{ bashCommand: { ...entry.bashCommand, redirects: "any" } },
 		{ bashCommand: { ...entry.bashCommand, arguments: { ...entry.bashCommand.arguments, options: [{ names: ["-x", "-x"], takes: "none" }] } } },
 	]) assert.throws(() => compileStoredBashRule({ ...entry, ...change }, "session", "allow"), /Invalid Bash CLI rule/);
-	assert.throws(() => compileStoredBashRule({ ...entry, source: ".*" }, "session", "allow"), /require migration/);
+	assert.throws(() => compileStoredBashRule({ ...entry, source: ".*" }, "session", "allow"), /Full-command regex rules are unsupported/);
 	const deny = compileStoredBashRule(entry, "global", "deny");
 	assert.equal(deny.list, "deny");
 	assert.deepEqual(deny.cliRule, entry);

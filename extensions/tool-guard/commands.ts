@@ -1,10 +1,9 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { exportBashHistory } from "./bash-history-export.ts";
-import { reviewBashMigration } from "./bash-migration-ui.ts";
-import { applyPersistentBashMigration, invalidateConfigCache, loadConfigs, removePersistentRule, setSystemPolicyEnabled, setSystemPolicySetEnabled, type PersistentRuleKind } from "./config-store.ts";
+import { invalidateConfigCache, loadConfigs, removePersistentRule, setSystemPolicyEnabled, setSystemPolicySetEnabled, type PersistentRuleKind } from "./config-store.ts";
 import { formatBashRule, scopeLabels, storedBashRule } from "./rule-utils.ts";
-import type { BashRule, GitTarget, LegacyBashRule, LoadedConfigFile, LoadedConfigState, StoredBashRule, StoredWritePathRule, WritePathRule } from "./types.ts";
+import type { BashRule, GitTarget, LoadedConfigFile, LoadedConfigState, StoredWritePathRule, WritePathRule } from "./types.ts";
 
 const labels = { all: "All", ...scopeLabels, system: "System" };
 type Scope = keyof typeof labels;
@@ -16,8 +15,6 @@ interface GuardCommandState {
 	writeAllowDirectories: string[];
 	writeAllowPaths: WritePathRule[];
 	gitDenyTargets: GitTarget[];
-	legacyBashRules?: LegacyBashRule[];
-	applySessionBashMigration?: (legacy: LegacyBashRule[], replacements: (StoredBashRule | undefined)[]) => void;
 	saveSessionRules: () => void;
 	getSessionRuleErrors: () => string[];
 	pausedSystemSets: ReadonlySet<string>;
@@ -31,7 +28,6 @@ type RuleRow = {
 	source?: string;
 	action?: RuleAction;
 	setActions?: RuleAction[];
-	migrationCount?: number;
 };
 
 type RuleAction = {
@@ -70,8 +66,6 @@ const writePathDetails = ({ kind, pattern }: StoredWritePathRule) => ({ kind, pa
 
 function buildRows(ctx: ExtensionCommandContext, state: GuardCommandState, config: LoadedConfigState): RuleRow[] {
 	const rows: RuleRow[] = [];
-	addMigration("session", state.legacyBashRules ?? [], "Current session", state.applySessionBashMigration
-		? (legacy, replacements) => state.applySessionBashMigration!(legacy, replacements) : undefined);
 	const addSession = <T>(entries: T[], label: (value: T) => string, detail: (value: T) => unknown, isDeny = false) => {
 		entries.forEach((entry, index) => rows.push({
 			scope: "session", label: label(entry), details: json(detail(entry)), source: "Session rule snapshot",
@@ -124,24 +118,7 @@ function buildRows(ctx: ExtensionCommandContext, state: GuardCommandState, confi
 	}
 	return rows;
 
-	function addMigration(
-		scope: Exclude<Scope, "all" | "system">,
-		legacy: LegacyBashRule[],
-		source: string,
-		apply?: (legacy: LegacyBashRule[], replacements: (StoredBashRule | undefined)[]) => void | Promise<void>,
-	) {
-		if (!legacy.length) return;
-		const snapshot = structuredClone(legacy);
-		rows.push({ scope, migrationCount: legacy.length, label: `Bash migration · ${legacy.length} legacy rule(s)`, source,
-			details: "Legacy Bash regex rules are inactive. Review replacements and removals for this scope before applying. Cancel writes nothing.",
-			action: apply ? { name: "Review migration", confirm: false,
-				apply: () => reviewBashMigration(ctx, labels[scope], snapshot, (replacements) => apply(snapshot, replacements)) } : undefined,
-		});
-	}
-
 	function addPersistent(file: LoadedConfigFile) {
-		addMigration(file.scope, file.legacyBashRules ?? [], file.path,
-			(legacy, replacements) => applyPersistentBashMigration(ctx, file, legacy, replacements));
 		const add = <T>(kind: PersistentRuleKind, entries: T[], label: (value: T) => string, detail: (value: T) => unknown) => {
 			entries.forEach((entry, index) => rows.push({
 				scope: file.scope, label: label(entry), details: json(detail(entry)), source: file.path,
@@ -175,7 +152,7 @@ function browse(ctx: ExtensionCommandContext, config: LoadedConfigState, rows: R
 		let visible: RuleRow[] = [];
 		const updateRows = () => {
 			const scope = scopes[scopeIndex]!;
-			visible = scope === "all" ? rows.filter((row) => row.migrationCount === undefined) : rows.filter((row) => row.scope === scope);
+			visible = scope === "all" ? rows : rows.filter((row) => row.scope === scope);
 			if (warnings.length) visible = [...visible, { scope: scope === "all" ? "session" : scope,
 				label: `Warnings (${warnings.length})`, details: warnings.join("\n") }];
 			selected = Math.max(0, Math.min(selected, visible.length - 1));
@@ -201,15 +178,6 @@ function browse(ctx: ExtensionCommandContext, config: LoadedConfigState, rows: R
 				} else {
 					const tabs = scopes.map((value) => value === scope ? theme.fg("accent", `[${labels[value]}]`) : labels[value]);
 					lines.push(width >= 52 ? tabs.join("  ") : `← ${tabs[scopeIndex]} →`);
-					if (scope === "all") {
-						const status = (value: "session" | "directory" | "repo" | "global") => {
-							const count = rows.find((row) => row.scope === value && row.migrationCount !== undefined)?.migrationCount ?? 0;
-							const unavailable = ((value === "directory" || value === "repo") && !ctx.isProjectTrusted()) || (value === "repo" && !config.repo);
-							return `${labels[value]}: ${unavailable ? "unavailable" : count ? `${count} pending` : "none"}`;
-						};
-						lines.push(theme.fg("dim", `Bash migration · ${status("session")} · ${status("directory")}`));
-						lines.push(theme.fg("dim", `Bash migration · ${status("repo")} · ${status("global")} · Select a scope tab to review`));
-					}
 					const file = scope === "global" ? config.global : scope === "directory" && ctx.isProjectTrusted() ? config.directory : scope === "repo" ? config.repo : undefined;
 					if (file) lines.push(theme.fg("dim", display(file.path)));
 					if (visible.length === (warnings.length ? 1 : 0)) lines.push(emptyScope(ctx, config, scope));

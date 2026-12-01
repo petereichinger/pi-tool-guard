@@ -46,7 +46,7 @@ for (const scope of ["directory", "repo", "global"] as PersistentBashRuleScope[]
 	});
 }
 
-test("legacy strings and regex objects require migration rather than a normal rule update", async () => {
+test("legacy strings and regex objects are preserved but cannot be compiled", async () => {
 	const cwd = join(root, "legacy");
 	const path = join(cwd, ".pi", "tool-guard.json");
 	await mkdir(join(cwd, ".pi"), { recursive: true });
@@ -59,7 +59,7 @@ test("legacy strings and regex objects require migration rather than a normal ru
 		assert.deepEqual(loaded.allowRules, []);
 		assert.deepEqual(loaded.legacyBashRules?.map(({ entry }) => entry), [original]);
 		assert.equal(await readFile(path, "utf8"), content);
-		assert.throws(() => compileStoredBashRule(original, "directory", "allow"), /require migration/);
+		assert.throws(() => compileStoredBashRule(original, "directory", "allow"), /Full-command regex rules are unsupported/);
 	}
 });
 

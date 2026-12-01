@@ -1,9 +1,8 @@
 import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
-import { compileStoredBashRules } from "./rule-utils.ts";
-import { legacyBashRules } from "./bash-rule-migration.ts";
+import { compileStoredBashRules, isLegacyBashRule } from "./rule-utils.ts";
 import { compileStoredWritePathRules } from "./write-path-rules.ts";
-import type { BashRuleScope, GitTarget, PermissionConfig, StoredWriteDirectoryRule } from "./types.ts";
+import type { BashRuleScope, GitTarget, LegacyBashRule, PermissionConfig, StoredWriteDirectoryRule } from "./types.ts";
 
 export function defaultPermissionConfig(): PermissionConfig {
 	return { version: 1, bash: { allow: [], deny: [] }, write: { allowDirectories: [] }, git: { denyTargets: [] } };
@@ -83,13 +82,22 @@ export function decodeWriteDirectory(entry: StoredWriteDirectoryRule): { path?: 
 	};
 }
 
+export function findLegacyBashRules(config: PermissionConfig): LegacyBashRule[] {
+	return (["allow", "deny"] as const).flatMap((list) =>
+		(config.bash?.[list] ?? []).flatMap((entry, index) => isLegacyBashRule(entry) ? [{ list, index, entry }] : []));
+}
+
+export function legacyBashWarnings(label: string, rules: readonly LegacyBashRule[] = []): string[] {
+	return rules.map(({ list, index }) => `${label}: unsupported full-command regex in bash.${list} #${index + 1}; ${list === "deny" ? "Bash is blocked" : "allow is inactive"} until replaced or removed`);
+}
+
 export function compilePermissionRules(config: PermissionConfig, scope: BashRuleScope, label: string) {
 	const allow = compileStoredBashRules(config.bash?.allow, scope, "allow", label);
 	const deny = compileStoredBashRules(config.bash?.deny, scope, "deny", label);
 	const writePaths = compileStoredWritePathRules(config.write?.allowPaths, scope, label);
 	const gitDeny = compileStoredGitDenyTargets(config.git?.denyTargets, scope === "session" ? label : `${label}: ${scope}`);
 	return {
-		rules: { legacyBashRules: legacyBashRules(config), allowRules: allow.rules, denyRules: deny.rules,
+		rules: { legacyBashRules: findLegacyBashRules(config), allowRules: allow.rules, denyRules: deny.rules,
 			writeAllowPaths: writePaths.rules, gitDenyTargets: gitDeny.targets },
 		bashErrors: [...allow.errors, ...deny.errors],
 		pathErrors: [...writePaths.errors, ...gitDeny.errors],

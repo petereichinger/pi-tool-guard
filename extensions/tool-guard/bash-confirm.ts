@@ -68,7 +68,7 @@ export async function confirmShell(
 				["repo", activeConfig.repo?.legacyBashRules], ["global", activeConfig.global?.legacyBashRules]] as const;
 			const pendingDenies = incomplete.filter(([, rules]) => rules?.some(({ list }) => list === "deny"));
 			if (pendingDenies.length) return block("blocked-rule-error",
-				`Bash is blocked until legacy deny rules are migrated in /guard (${pendingDenies.map(([scope]) => scope).join(", ")}).`);
+				`Bash is blocked by unsupported full-command regex denies (${pendingDenies.map(([scope]) => scope).join(", ")}). Replace them with structured rules in the affected config or session snapshot.`);
 			const policy = activeConfig.trustedGitTarget && ctx.isProjectTrusted?.() !== true
 				? { ...activeConfig, trustedGitTarget: undefined } : activeConfig;
 			const directoryAllows = directory ? bashDirectoryAllows(workspace, analysis, policy, directory) : undefined;

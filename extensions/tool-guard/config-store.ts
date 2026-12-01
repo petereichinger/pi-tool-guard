@@ -6,17 +6,15 @@ import { canonicalizeForPolicy, stripAtPrefix } from "./path-policy.ts";
 import { resolveCurrentGitTarget } from "./git-analysis.ts";
 import { loadSystemPolicy, systemSetForRule, validateGlobalSystemConfig, type SystemOverrides } from "./system-policy.ts";
 import { compileWritePathRule } from "./write-path-rules.ts";
-import { compilePermissionRules, compileStoredGitDenyTargets, decodeWriteDirectory, defaultPermissionConfig, normalizePermissionConfig } from "./permission-config.ts";
+import { compilePermissionRules, compileStoredGitDenyTargets, decodeWriteDirectory, defaultPermissionConfig, legacyBashWarnings, normalizePermissionConfig } from "./permission-config.ts";
 import type { BashDeclarativeRuleSpec } from "./bash-cli-rule.ts";
 import type { BashArgumentPattern } from "./bash-argument-rules.ts";
 import { compileStoredBashRule, storedBashRule } from "./rule-utils.ts";
-import { applyBashMigration } from "./bash-rule-migration.ts";
 import type {
 	BashRule,
 	BashRuleList,
 	BashRuleScope,
 	GitTarget,
-	LegacyBashRule,
 	LoadedConfigFile,
 	LoadedConfigState,
 	PermissionConfig,
@@ -204,6 +202,9 @@ export async function loadConfigs(ctx: any): Promise<LoadedConfigState> {
 				...(repoConfig?.errors ?? []),
 				...globalConfig.errors,
 				...system.errors,
+				...legacyBashWarnings(directoryConfig.path, directoryConfig.legacyBashRules),
+				...(repoConfig ? legacyBashWarnings(repoConfig.path, repoConfig.legacyBashRules) : []),
+				...legacyBashWarnings(globalConfig.path, globalConfig.legacyBashRules),
 			]),
 		],
 	};
@@ -255,19 +256,6 @@ export async function addPersistentRule(ctx: any, scope: PersistentBashRuleScope
 	file.config.bash.deny ??= [];
 	file.config.bash[list]!.push(storedBashRule(rule));
 	await saveConfigFile(file.path, file.config);
-}
-
-export async function applyPersistentBashMigration(
-	ctx: any,
-	expected: LoadedConfigFile,
-	legacy: LegacyBashRule[],
-	replacements: (StoredBashRule | undefined)[],
-): Promise<void> {
-	const file = await loadWritableConfig(ctx, expected.scope);
-	if ((file.sourcePath ?? file.path) !== expected.path || !isDeepStrictEqual(file.config.bash, expected.config.bash)) {
-		throw new Error("The Bash policy changed while the migration was open");
-	}
-	await saveConfigFile(file.path, applyBashMigration(file.config, expected.scope, legacy, replacements));
 }
 
 export async function setSystemPolicyEnabled(ctx: any, action: "disable" | "restore", target: string): Promise<void> {

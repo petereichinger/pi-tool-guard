@@ -63,7 +63,7 @@ test("session rules use the latest recognized entry and support old entries with
 	assert.deepEqual(loaded.gitDenyTargets, []);
 	assert.equal("gitAllowTargets" in loaded, false);
 	assert.deepEqual(loaded.allowRules, []);
-	assert.deepEqual(loaded.legacyBashRules, [{ list: "allow", index: 0, entry: "^old$", source: "^old$" }]);
+	assert.deepEqual(loaded.legacyBashRules, [{ list: "allow", index: 0, entry: "^old$" }]);
 	assert.deepEqual(loaded.errors, []);
 	const empty = loadSessionRules({ sessionManager: { getEntries: () => [] } });
 	assert.deepEqual(empty.gitDenyTargets, []);

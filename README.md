@@ -77,15 +77,15 @@ The extension registers exactly two commands: `/guard` and `/yolo`.
 
 The **System** tab shows set controls first, then individual rules. Select a set, press **Enter** for details, then **Enter** for **Manage set**. Choose **Pause for this session** or **Resume for this session** without confirmation, or **Disable globally** or **Enable globally** with confirmation. Session pauses survive `/reload` and quitting/resuming the same session; they do not change global config. Resuming a set does not override global disables. Pausing a set removes only its System approvals: user allows still apply, and denies still win.
 
-The browser shows file-path rules and directory allows and denies alongside other rules and can remove them individually. Except during legacy migration, it does not create rules, clear scopes, or bulk-remove rules. Save allow rules from normal approval dialogs, or edit persistent config files to add allows and denies manually.
+The browser shows file-path rules and directory allows and denies alongside other rules and can remove them individually. It does not create rules, clear scopes, or bulk-remove rules. Save allow rules from normal approval dialogs, or edit persistent config files to add allows and denies manually.
 
 Rules match each parsed Bash sub-command, not the whole compound line. Operators such as `&&`, `||`, and `|` are only display context in the Bash dialog. Exact invocation rules match the executable and ordered arguments. Literal `2>&1` does not change the match, and supported output paths are checked separately. Session rules are stored in the current pi session log, so they survive `/reload` and quitting/resuming that session, but they do not become project-wide or global defaults.
 
 ### Migrate legacy Bash rules
 
-Full-command regexes are no longer used for Bash authorization. If a scope contains legacy rules, **All** shows the status. Select that scope's tab, open **Bash migration**, and review each proposed replacement or removal. Simple anchored commands get an exact invocation proposal. For other rules, choose **Suggest with AI** to preview or redact the regex and explicitly send it to the current model. AI examples are unverified; compare the old rule and proposal before applying.
+Tool Guard preserves full-command regexes and lists them in the `/guard` warnings without showing their contents. Legacy allows grant no approval. A legacy deny in any loaded scope blocks Bash until it is replaced or removed.
 
-Apply replaces or removes the legacy rules in that scope only. Cancel leaves it unchanged. An unmapped allow no longer grants approval. Bash is blocked while any loaded scope has an unresolved legacy deny; removing a legacy deny requires separate confirmation. The **System** tab has nothing to migrate.
+Ask an agent to draft structured replacements on demand, then review the diff before applying it. Tool Guard does not migrate rules or send them to a model.
 
 ### Git command rules and target denies
 

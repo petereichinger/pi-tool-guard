@@ -41,7 +41,7 @@ export type BashCliRule = Omit<BashRuleCommon, "scope"> & {
 export type BashRule = BashInvocationRule | BashArgumentRule | BashCliRule;
 
 export type StoredBashRule = string | { source?: unknown; argumentPattern?: unknown; description?: unknown; id?: unknown; bashCommand?: unknown; bashAssignment?: unknown; bashInvocation?: unknown };
-export type LegacyBashRule = { list: BashRuleList; index: number; entry: StoredBashRule; source: string };
+export type LegacyBashRule = { list: BashRuleList; index: number; entry: StoredBashRule };
 export type StoredWriteDirectoryRule = string | { path?: unknown; description?: unknown };
 export type StoredWritePathRule = { kind: "exact" | "glob" | "regex"; pattern: string };
 export type WritePathRule = StoredWritePathRule & { scope: BashRuleScope; regex: RegExp };

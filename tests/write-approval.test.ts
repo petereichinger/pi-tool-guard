@@ -478,7 +478,7 @@ test("raw, normalized, pipeline redirect, and Git-target denies precede every pr
 		[{ bash: { deny: [invocation("wc", "-l")] } }, "custom-tool | wc -l > ../outside/report", /denied by/],
 		[{ bash: { deny: [invocation("wc", "-l")] } }, "pwd | wc -l > report 2>/dev/null", /denied by/],
 		[{ bash: { deny: [invocation("git", "-C", ".", "status")] } }, "pwd | git -C . status > report", /denied by/],
-		[{ bash: { deny: ["^> \\.\\./outside/report$"] } }, "custom-tool | wc -l > ../outside/report", /legacy deny rules are migrated/],
+		[{ bash: { deny: ["^> \\.\\./outside/report$"] } }, "custom-tool | wc -l > ../outside/report", /blocked by unsupported full-command regex denies \(session\)/],
 		[{ git: { denyTargets: [{ gitDir: join(cwd, ".git"), workTree: cwd }] } }, "git status > ../outside/report", /Git target denied/],
 	] as const;
 	for (const [rule, command, reason] of cases) {

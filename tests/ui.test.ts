@@ -8,7 +8,9 @@ import { editShellAllowRuleTui } from "../extensions/tool-guard/shell-rule-tui.t
 import { editShellAllowRule } from "../extensions/tool-guard/shell-rule-ui.ts";
 import { editWriteAllowRuleTui } from "../extensions/tool-guard/write-rule-tui.ts";
 import { analyzeBash } from "../extensions/tool-guard/bash-analysis.ts";
+import { confirmShell } from "../extensions/tool-guard/bash-confirm.ts";
 import { selectBashDecision } from "../extensions/tool-guard/ui.ts";
+import type { BashRule, LoadedConfigState } from "../extensions/tool-guard/types.ts";
 
 type Custom = ExtensionContext["ui"]["custom"];
 type Screen = Awaited<ReturnType<Parameters<Custom>[0]>>;
@@ -403,6 +405,45 @@ test("TUI path group patterns constrain each repeated path to the selected direc
 		"tool /docs/a --output result.txt", "tool docs/a --output changed.txt", "tool --output result.txt",
 	]) assert.equal(matchesBashArgumentPattern(compiled, (await parseBashArgumentCommand(source))!), false, source);
 });
+
+for (const operation of ["view 13310", "list"] as const) {
+	test(`TUI Bash approval creates and extends approved sets for gh pr ${operation}`, async () => {
+		const rules: BashRule[] = [];
+		const config = { allowRules: [], denyRules: [] } as unknown as LoadedConfigState;
+		let prompts = 0;
+		let editors = 0;
+		let saves = 0;
+		const editor = customUI((screen) => {
+			const { view, select } = control(screen);
+			if (++editors === 1) {
+				assert.match(view(), /\[Approved set\] +--json state,title/);
+				assert.match(view(), /\[Approved set\] +--jq '\{state,title\}'/);
+				select("Save & allow · Session");
+			} else {
+				assert.match(view(), /\[Approved set\] +--json state,body +Add: body/);
+				assert.match(view(), /\[Approved set\] +--jq '\{state,body\}' +Add: body/);
+				select("Update rule · Session");
+			}
+		});
+		const ui = { ...bashApprovalWithEditor(editor, (screen) => {
+			prompts++;
+			control(screen).press(down, enter);
+		}), notify() {} };
+		const run = (options: string, hasUI = true) => confirmShell({ cwd: process.cwd(), mode: "tui", hasUI, ui },
+			`gh pr ${operation} ${options}`, rules, [], config, () => { saves++; });
+
+		assert.equal(await run("--json state,title --jq '{state,title}'"), undefined);
+		assert.equal(rules.length, 1);
+		assert.equal(rules[0]!.invocation, undefined);
+		assert.equal(await run("--json title,state --jq '{title}'", false), undefined);
+		assert.equal((await run("--json state,body --jq '{state,body}'", false))?.block, true);
+		assert.equal(await run("--json state,body --jq '{state,body}'"), undefined);
+		assert.equal(rules.length, 1);
+		assert.equal(await run("--json body,title --jq '{body,title}'", false), undefined);
+		assert.equal((await run("--json body,title --jq '{title: .body}'", false))?.block, true);
+		assert.deepEqual({ prompts, editors, saves }, { prompts: 2, editors: 2, saves: 2 });
+	});
+}
 
 test("TUI aligns new approved-set values beside the affected arguments", async () => {
 	const command = "gh pr view 13310 --json state,title --jq '{state,title}'";

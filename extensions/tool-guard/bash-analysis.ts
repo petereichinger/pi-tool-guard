@@ -1,3 +1,4 @@
+import { bashArgumentCommandFromNode, bashArgumentCommandFromRoot, bashArgumentCommandReader, type BashArgumentCommand } from "./bash-argument-rules.ts";
 import { standaloneAssignments } from "./bash-assignment.ts";
 import { expandLiteralBraceArgument, MAX_BRACE_WORDS } from "./bash-brace-expansion.ts";
 import { analyzeGitInvocation, type GitAnalysisDetails } from "./git-analysis.ts";
@@ -363,15 +364,25 @@ function sshCommandParts(node: any, env: NodeJS.ProcessEnv): { transport: string
 	return { transport: node.text.slice(0, transportEnd).trim(), transportArgc, remote };
 }
 
+function isStandaloneSegment(node: any, command: string, root: any): boolean {
+	// Recovery and compound syntax can change how a child parses on its own.
+	if (root.hasError || node.text !== command) return false;
+	for (let parent = node.parent; parent; parent = parent.parent) {
+		if (!["program", "list", "pipeline", "redirected_statement"].includes(parent.type)) return false;
+	}
+	return true;
+}
+
 async function risksForParsedCommand(command: string, parser: any, depth = 0, cwd?: string, separateWrites = false, startupEnv?: NodeJS.ProcessEnv): Promise<BashCommandRisk[]> {
 	const tree = parser.parse(command);
+	const root = tree.rootNode;
 	const nodes: any[] = [];
-	collectCommandNodes(tree.rootNode, nodes);
+	collectCommandNodes(root, nodes);
 	const risks: PositionedRisk[] = [];
 	const representedRedirects = new Set<string>();
 	const redirectOwners = new Map<number, BashRedirectOwner>();
 	const cdDestinations = new Map<number, string>();
-	const contexts = await bashCommandContexts(tree.rootNode, cwd, separateWrites ? redirectOwners : undefined, startupEnv, cdDestinations);
+	const contexts = await bashCommandContexts(root, cwd, separateWrites ? redirectOwners : undefined, startupEnv, cdDestinations);
 	const workspace = cwd ? await shellDirectory(cwd).catch(() => undefined) : undefined;
 	const separateRedirects = new Set<number>();
 	const separatedLists = new Set<number>();
@@ -388,7 +399,7 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 		}
 		return { writes, removed };
 	};
-	for (const owner of tree.rootNode.descendantsOfType("redirected_statement")) {
+	for (const owner of root.descendantsOfType("redirected_statement")) {
 		const ending = redirectOwners.get(owner.endIndex);
 		if (!ending) continue;
 		const redirects = directFileRedirects(owner);
@@ -424,6 +435,7 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 		if (facts?.withoutBraceExpansion && risk.reason === "command arguments use unresolved shell expansion") {
 			risk.reason = "no matching Bash allow rule";
 		}
+		let argumentCommand: BashArgumentCommand | null | undefined;
 		if (risk.name === "git") {
 			if (facts) risk.originalCliFacts = facts;
 			const details: GitAnalysisDetails = {};
@@ -431,9 +443,11 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 			if (facts && git.target) {
 				const normalized = parser.parse(git.command);
 				try {
+					const normalizedRoot = normalized.rootNode;
 					const normalizedNodes: any[] = [];
-					collectCommandNodes(normalized.rootNode, normalizedNodes);
-					const argv = normalizedNodes.length === 1 && !normalized.rootNode.hasError
+					collectCommandNodes(normalizedRoot, normalizedNodes);
+					argumentCommand = bashArgumentCommandFromRoot(git.command, normalizedRoot) ?? null;
+					const argv = normalizedNodes.length === 1 && !normalizedRoot.hasError
 						? commandArgumentNodes(normalizedNodes[0]).map((argument) => staticShellWord(argument.text, context?.env))
 						: undefined;
 					facts = argv && argv.every((value) => value !== undefined)
@@ -472,6 +486,10 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 			if (segmentNode.type === "redirected_statement") representedRedirects.add(redirectStatementKey(segmentNode));
 			if (facts) risk = { ...risk, cliFacts: facts };
 		}
+		if (argumentCommand === undefined && isStandaloneSegment(segmentNode, risk.command, root)) {
+			argumentCommand = bashArgumentCommandFromNode(segmentNode) ?? null;
+		}
+		risk.getArgumentCommand = bashArgumentCommandReader(parser, risk.command, argumentCommand);
 		const rows = [risk];
 		if (sshParts) {
 			const remoteRisks = await risksForParsedCommand(sshParts.remote, parser, depth + 1);
@@ -482,9 +500,13 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 		}
 		risks.push({ start: node.startIndex, end: segmentNode.endIndex, rows });
 	}
-	if (!tree.rootNode.hasError) collectUnrepresentedRisks(tree.rootNode, risks, representedRedirects, contexts, separateRedirects, startupEnv ?? {});
-	const ordered = sourceOrderedRisks(tree.rootNode, risks);
-	if (tree.rootNode.hasError) ordered.push({ command, name: "unknown", reason: "bash syntax contains parser errors" });
+	if (!root.hasError) collectUnrepresentedRisks(root, risks, representedRedirects, contexts, separateRedirects, startupEnv ?? {});
+	const ordered = sourceOrderedRisks(root, risks);
+	for (const item of ordered) {
+		item.getArgumentCommand ??= bashArgumentCommandReader(parser, item.command,
+			item.command === command ? bashArgumentCommandFromRoot(command, root) ?? null : undefined);
+	}
+	if (root.hasError) ordered.push({ command, name: "unknown", reason: "bash syntax contains parser errors" });
 	return ordered;
 }
 

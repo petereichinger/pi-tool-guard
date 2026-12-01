@@ -26,7 +26,8 @@ async function pattern() {
 }
 
 async function matches(rule: BashRule, source: string) {
-	return matchingBashRule([rule], await parseBashArgumentCommand(source)) === rule;
+	const command = await parseBashArgumentCommand(source);
+	return matchingBashRule([rule], () => command) === rule;
 }
 
 test("GraphQL rules pin the request and normalize only query formatting", async () => {

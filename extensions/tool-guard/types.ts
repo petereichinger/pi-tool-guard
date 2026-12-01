@@ -1,4 +1,4 @@
-import type { BashArgumentPattern, CompiledBashArgumentPattern } from "./bash-argument-rules.ts";
+import type { BashArgumentCommand, BashArgumentPattern, CompiledBashArgumentPattern } from "./bash-argument-rules.ts";
 import type { BashAssignmentFacts, BashDeclarativeRuleSpec, CliCommandFacts } from "./bash-cli-rule.ts";
 import type { GhGraphqlPattern } from "./gh-graphql-rule.ts";
 import type { SystemPolicySet } from "./system-policy.ts";
@@ -124,6 +124,7 @@ export type LoadedSessionRuleState = {
 
 export type BashCommandRisk = {
 	command: string;
+	getArgumentCommand?: () => BashArgumentCommand | undefined;
 	writeRedirects?: import("./bash-write-redirect.ts").BashWriteRedirect[];
 	cliFacts?: CliCommandFacts;
 	originalCliFacts?: CliCommandFacts;

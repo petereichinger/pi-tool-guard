@@ -82,49 +82,67 @@ function isOpaqueExpansion(raw: string): boolean {
 		(/^"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})"$/.test(raw) && !CONTROL.test(raw));
 }
 
-export async function parseBashArgumentCommand(command: string): Promise<BashArgumentCommand | undefined> {
+export function bashArgumentCommandFromNode(node: any): BashArgumentCommand | undefined {
+	if (node.type !== "command") return undefined;
+	const { text, startIndex } = node;
+	if (CONTROL.test(text)) return undefined;
+	const name = node.childForFieldName("name");
+	if (!name || name.namedChildren.length !== 1 || !isLiteralNode(name.namedChildren[0])) return undefined;
+	const executable = name.text;
+	const executableValue = literalValue(executable);
+	if (executableValue === undefined || DECLARATIONS.has(executableValue)) return undefined;
+	const args: BashArgument[] = [];
+	let previousEnd = name.endIndex;
+	for (const child of node.children) {
+		if (child.startIndex === name.startIndex && child.endIndex === name.endIndex) continue;
+		if (!child.isNamed || !/^[ \t]+$/.test(text.slice(previousEnd - startIndex, child.startIndex - startIndex))) return undefined;
+		const raw = child.text;
+		const literal = isLiteralNode(child);
+		if ((child.type === "string" || literal) && isOpaqueExpansion(raw)) {
+			args.push({ raw, value: raw, kind: "expansion" });
+		} else {
+			const value = literal ? literalValue(raw) : undefined;
+			if (value === undefined) return undefined;
+			const kind = candidateKind(raw, value);
+			args.push(kind ? { raw, value, kind } : { raw, value });
+		}
+		previousEnd = child.endIndex;
+	}
+	if (!/^[ \t]*$/.test(text.slice(previousEnd - startIndex))) return undefined;
+	return { executable, arguments: args };
+}
+
+export function bashArgumentCommandFromRoot(command: string, root: any): BashArgumentCommand | undefined {
+	if (root.hasError || root.namedChildCount !== 1) return undefined;
+	const node = root.firstNamedChild;
+	if (/[^ \t]/.test(command.slice(0, node.startIndex)) || /[^ \t]/.test(command.slice(node.endIndex))) return undefined;
+	return bashArgumentCommandFromNode(node);
+}
+
+function parseArgumentCommand(parser: any, command: string): BashArgumentCommand | undefined {
 	if (CONTROL.test(command)) return undefined;
-	const { parser } = await getBashParser();
-	if (!parser) return undefined;
 	let tree: any;
 	try {
 		tree = parser.parse(command);
-		if (!tree) return undefined;
-		const root = tree.rootNode;
-		if (root.hasError || root.namedChildren.length !== 1) return undefined;
-		const simple = root.namedChildren[0];
-		if (simple.type !== "command" || !/^[ \t]*$/.test(command.slice(0, simple.startIndex)) ||
-			!/^[ \t]*$/.test(command.slice(simple.endIndex))) return undefined;
-		const name = simple.childForFieldName("name");
-		if (!name || name.namedChildren.length !== 1 || !isLiteralNode(name.namedChildren[0])) return undefined;
-		const executable = name.text;
-		const executableValue = literalValue(executable);
-		if (executableValue === undefined || DECLARATIONS.has(executableValue)) return undefined;
-		const args: BashArgument[] = [];
-		let previousEnd = name.endIndex;
-		for (const child of simple.children) {
-			if (child.startIndex === name.startIndex && child.endIndex === name.endIndex) continue;
-			if (!child.isNamed || !/^[ \t]+$/.test(command.slice(previousEnd, child.startIndex))) return undefined;
-			const raw = child.text;
-			if ((child.type === "string" || isLiteralNode(child)) && isOpaqueExpansion(raw)) {
-				args.push({ raw, value: raw, kind: "expansion" });
-			} else {
-				if (!isLiteralNode(child)) return undefined;
-				const value = literalValue(raw);
-				if (value === undefined) return undefined;
-				const kind = candidateKind(raw, value);
-				args.push(kind ? { raw, value, kind } : { raw, value });
-			}
-			previousEnd = child.endIndex;
-		}
-		if (!/^[ \t]*$/.test(command.slice(previousEnd, simple.endIndex))) return undefined;
-		return { executable, arguments: args };
+		return tree ? bashArgumentCommandFromRoot(command, tree.rootNode) : undefined;
 	} catch {
 		return undefined;
 	} finally {
-		// Native nodes cannot outlive the tree that owns them.
 		tree?.delete?.();
 	}
+}
+
+export function bashArgumentCommandReader(parser: any, command: string, snapshot?: BashArgumentCommand | null) {
+	// Null means the command was checked and has no snapshot.
+	return () => {
+		if (snapshot === undefined) snapshot = parseArgumentCommand(parser, command) ?? null;
+		return snapshot ?? undefined;
+	};
+}
+
+export async function parseBashArgumentCommand(command: string): Promise<BashArgumentCommand | undefined> {
+	const { parser } = await getBashParser();
+	return parser ? parseArgumentCommand(parser, command) : undefined;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -267,6 +285,14 @@ export function compileBashArgumentPattern(pattern: unknown): CompiledBashArgume
 	};
 }
 
+function validateArguments(args: BashArgument[]): void {
+	for (const { raw, value, kind } of args) {
+		if (typeof raw !== "string" || typeof value !== "string" || (kind === "expansion"
+			? !isOpaqueExpansion(raw) || value !== raw
+			: literalValue(raw) !== value)) throw new Error("Invalid Bash argument.");
+	}
+}
+
 export function createBashArgumentPattern(
 	command: BashArgumentCommand,
 	choices: ReadonlyMap<number, BashArgumentChoice>,
@@ -280,13 +306,7 @@ export function createBashArgumentPattern(
 	for (const index of choices.keys()) {
 		if (!Number.isInteger(index) || index < 0 || index >= prefixLength) throw new Error("Invalid Bash argument index.");
 	}
-	for (const argument of command.arguments) {
-		if (typeof argument.raw !== "string" || typeof argument.value !== "string" || (argument.kind === "expansion"
-			? !isOpaqueExpansion(argument.raw) || argument.value !== argument.raw
-			: literalValue(argument.raw) !== argument.value)) {
-			throw new Error("Invalid Bash argument.");
-		}
-	}
+	validateArguments(command.arguments);
 	const compiled = compileBashArgumentPattern({
 		executable: command.executable,
 		arguments: command.arguments.slice(0, prefixLength).map((argument, index) => choices.has(index) ? choices.get(index) : { kind: "exact", raw: argument.raw }),
@@ -314,12 +334,7 @@ export function createBashGroupedArgumentPattern(
 		if (!Number.isInteger(index) || index < 0 || index >= command.arguments.length ||
 			sorted.some((group) => index >= group.start && index < group.end)) throw new Error("Invalid Bash argument index.");
 	}
-	// Validate the snapshot even when every argument belongs to a group.
-	for (const argument of command.arguments) {
-		if (typeof argument.raw !== "string" || typeof argument.value !== "string" || (argument.kind === "expansion"
-			? !isOpaqueExpansion(argument.raw) || argument.value !== argument.raw
-			: literalValue(argument.raw) !== argument.value)) throw new Error("Invalid Bash argument.");
-	}
+	validateArguments(command.arguments);
 	const entries: BashArgumentPattern["arguments"] = [];
 	let index = 0;
 	for (const group of sorted) {

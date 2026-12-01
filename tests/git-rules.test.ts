@@ -10,8 +10,8 @@ import { invocation } from "./fixtures/bash-rules.ts";
 const root = await realpath(await mkdtemp(join(tmpdir(), "guard-git-rules-")));
 const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-const { canonicalizeGitTarget, compileStoredGitDenyTargets, addPersistentRule, invalidateConfigCache, loadConfigs } =
-	await import("../extensions/tool-guard/config-store.ts");
+const { addPersistentRule, invalidateConfigCache, loadConfigs } = await import("../extensions/tool-guard/config-store.ts");
+const { canonicalizeGitTarget, compileStoredGitDenyTargets } = await import("../extensions/tool-guard/permission-config.ts");
 const { loadSessionRules, persistedSessionRules } = await import("../extensions/tool-guard/session-rules.ts");
 test.after(async () => {
 	if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;

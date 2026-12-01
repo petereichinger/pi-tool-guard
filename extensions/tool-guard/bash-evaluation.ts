@@ -1,5 +1,4 @@
 import { isCliRuleBlockedOnlyByGitHelpers, type BashAssignmentFacts, type CliCommandFacts } from "./bash-cli-rule.ts";
-import type { BashArgumentCommand } from "./bash-argument-rules.ts";
 import { matchingBashRule } from "./rule-utils.ts";
 import { systemSetForRule } from "./system-policy.ts";
 import type { BashAnalysis, BashAnalysisEvaluation, BashCommandRisk, BashRule, BashRuleScope, EvaluatedBashCommand, LoadedConfigState } from "./types.ts";
@@ -11,7 +10,6 @@ function evaluateCommandRules(
 	config: LoadedConfigState,
 	pausedSystemSets: ReadonlySet<string> | undefined,
 	allowedOnce: boolean,
-	argumentCommand: BashArgumentCommand | undefined,
 	facts?: CliCommandFacts,
 	assignmentFacts?: BashAssignmentFacts,
 ): Pick<EvaluatedBashCommand, "reason" | "ruleDecision"> {
@@ -37,7 +35,7 @@ function evaluateCommandRules(
 	});
 	if (unresolvedDeny) return { reason: "Cannot rule out an explicit deny for unresolved arguments", ruleDecision: { type: "deny", rule: unresolvedDeny } };
 	const allowRules = [...sessionAllowRules, ...availableAllows];
-	const allow = matchingBashRule(allowRules, argumentCommand, gitFacts, assignmentFacts);
+	const allow = matchingBashRule(allowRules, item.getArgumentCommand, gitFacts, assignmentFacts);
 	if (allow) return { reason, ruleDecision: { type: "allow", rule: allow } };
 	if (!allowedOnce && git && reason === "no matching Bash allow rule") {
 		if (!gitTarget) return { reason: "Git target could not be resolved" };
@@ -55,7 +53,6 @@ export function evaluateBashAnalysis(
 	sessionAllowRules: BashRule[],
 	sessionDenyRules: BashRule[],
 	config: LoadedConfigState,
-	argumentCommands?: ReadonlyMap<string, BashArgumentCommand | undefined>,
 	pausedSystemSets?: ReadonlySet<string>,
 	directoryAllows?: ReadonlyMap<number, BashRuleScope>,
 ): BashAnalysisEvaluation {
@@ -68,7 +65,7 @@ export function evaluateBashAnalysis(
 			directoryAllowScope: directoryAllows?.get(index),
 			...evaluateCommandRules(
 				item, sessionAllowRules, sessionDenyRules, config, pausedSystemSets, allowedOnce,
-				argumentCommands?.get(item.command), analysis.parserAvailable ? item.cliFacts : undefined,
+				analysis.parserAvailable ? item.cliFacts : undefined,
 				analysis.parserAvailable ? item.assignmentFacts : undefined,
 			),
 		};

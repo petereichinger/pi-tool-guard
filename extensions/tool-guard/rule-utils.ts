@@ -1,5 +1,4 @@
 import { compileBashArgumentPattern, formatBashArgumentPattern, matchesBashArgumentPattern } from "./bash-argument-rules.ts";
-import type { BashArgumentCommand } from "./bash-argument-rules.ts";
 import { compileGhGraphqlPattern, matchesGhGraphqlPattern } from "./gh-graphql-rule.ts";
 import { compileBashDeclarativeRule, matchesBashAssignmentRule, matchesCliRule, type BashAssignmentFacts, type CliCommandFacts } from "./bash-cli-rule.ts";
 import type { BashCommandRisk, BashInvocation, BashRule, BashRuleList, BashRuleScope, StoredBashRule } from "./types.ts";
@@ -100,13 +99,14 @@ export function storedBashRule(rule: BashRule): StoredBashRule {
 		: { bashInvocation: structuredClone(rule.invocation), ...description };
 }
 
-export function matchingBashRule(rules: BashRule[], argumentCommand?: BashArgumentCommand, facts?: CliCommandFacts, assignmentFacts?: BashAssignmentFacts): BashRule | undefined {
+export function matchingBashRule(rules: BashRule[], getArgumentCommand?: BashCommandRisk["getArgumentCommand"], facts?: CliCommandFacts, assignmentFacts?: BashAssignmentFacts): BashRule | undefined {
 	return rules.find((rule) => {
 		if (rule.cliRule) return "bashAssignment" in rule.cliRule
 			? assignmentFacts !== undefined && matchesBashAssignmentRule(rule.cliRule, assignmentFacts)
 			: facts !== undefined && matchesCliRule(rule.cliRule, facts);
 		if (rule.argumentPattern !== undefined) {
-			if (rule.list !== "allow" || argumentCommand === undefined) return false;
+			const argumentCommand = rule.list === "allow" && getArgumentCommand?.();
+			if (!argumentCommand) return false;
 			return "graphqlPattern" in rule.argumentPattern ? matchesGhGraphqlPattern(rule.argumentPattern.graphqlPattern, argumentCommand)
 				: matchesBashArgumentPattern(rule.argumentPattern, argumentCommand);
 		}

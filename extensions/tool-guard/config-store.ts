@@ -1,16 +1,16 @@
 import { createScopedJsonStore, resolveScopedConfigLocations } from "pi-scoped-config";
-import { realpathSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
-import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { canonicalizeForPolicy, stripAtPrefix } from "./path-policy.ts";
 import { resolveCurrentGitTarget } from "./git-analysis.ts";
 import { loadSystemPolicy, systemSetForRule, validateGlobalSystemConfig, type SystemOverrides } from "./system-policy.ts";
-import { compileStoredWritePathRules, compileWritePathRule } from "./write-path-rules.ts";
+import { compileWritePathRule } from "./write-path-rules.ts";
+import { compilePermissionRules, compileStoredGitDenyTargets, decodeWriteDirectory, defaultPermissionConfig, normalizePermissionConfig } from "./permission-config.ts";
 import type { BashDeclarativeRuleSpec } from "./bash-cli-rule.ts";
 import type { BashArgumentPattern } from "./bash-argument-rules.ts";
-import { compileStoredBashRule, compileStoredBashRules, storedBashRule } from "./rule-utils.ts";
-import { applyBashMigration, legacyBashRules } from "./bash-rule-migration.ts";
+import { compileStoredBashRule, storedBashRule } from "./rule-utils.ts";
+import { applyBashMigration } from "./bash-rule-migration.ts";
 import type {
 	BashRule,
 	BashRuleList,
@@ -30,74 +30,6 @@ import type {
 	WritePathRule,
 } from "./types.ts";
 
-function defaultConfig(): PermissionConfig {
-	return { version: 1, bash: { allow: [], deny: [] }, write: { allowDirectories: [] }, git: { denyTargets: [] } };
-}
-
-export function canonicalizeGitTarget(value: unknown): GitTarget {
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("expected a Git target object");
-	const target = value as GitTarget;
-	const canonicalize = (path: unknown): string => {
-		if (typeof path !== "string" || path.includes("\0")) {
-			throw new Error("Git target paths must be absolute strings, optionally using environment variables");
-		}
-		const expanded = path.replace(/\$([A-Za-z_][A-Za-z0-9_]*)|\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, bareName: string | undefined, bracedName: string | undefined) => {
-			const name = bareName ?? bracedName!;
-			const value = process.env[name];
-			if (value === undefined) throw new Error(`Environment variable $${name} is not set`);
-			return value;
-		});
-		if (!isAbsolute(expanded)) throw new Error("Git target paths must resolve to absolute paths");
-		let current = resolve(expanded);
-		const missing: string[] = [];
-		while (true) {
-			try {
-				return resolve(realpathSync(current), ...missing);
-			} catch (error: any) {
-				if (error.code !== "ENOENT") throw error;
-				const parent = dirname(current);
-				if (parent === current) throw error;
-				missing.unshift(basename(current));
-				current = parent;
-			}
-		}
-	};
-	return {
-		gitDir: canonicalize(target.gitDir),
-		...(target.workTree === undefined ? {} : { workTree: canonicalize(target.workTree) }),
-	};
-}
-
-export function compileStoredGitDenyTargets(entries: unknown, label: string): { targets: GitTarget[]; errors: string[] } {
-	const targets: GitTarget[] = [];
-	const errors: string[] = [];
-	if (entries === undefined) return { targets, errors };
-	if (!Array.isArray(entries)) return { targets, errors: [`${label}: Git denyTargets must be an array`] };
-	for (const [index, entry] of entries.entries()) {
-		try {
-			targets.push(canonicalizeGitTarget(entry));
-		} catch (error: any) {
-			errors.push(`${label}: ignored Git target #${index + 1}: ${error.message}`);
-		}
-	}
-	return { targets, errors };
-}
-
-function normalizeConfig(value: unknown): PermissionConfig {
-	const config = value && typeof value === "object" && !Array.isArray(value) ? (value as PermissionConfig) : defaultConfig();
-	config.version ??= 1;
-	config.bash = config.bash && typeof config.bash === "object" && !Array.isArray(config.bash) ? config.bash : {};
-	config.bash.allow = Array.isArray(config.bash.allow) ? config.bash.allow : [];
-	config.bash.deny = Array.isArray(config.bash.deny) ? config.bash.deny : [];
-	config.write = config.write && typeof config.write === "object" && !Array.isArray(config.write) ? config.write : {};
-	if (config.write.allowDirectories === undefined) config.write.allowDirectories = [];
-	if (Array.isArray(config.bashAllowRules) && config.bash.allow.length === 0) {
-		config.bash.allow = config.bashAllowRules;
-	}
-	delete config.bashAllowRules;
-	return config;
-}
-
 const configStore = createScopedJsonStore<PermissionConfig>({
 	name: "tool-guard",
 	legacyNames: ["simple-permissions"],
@@ -114,21 +46,12 @@ const configStore = createScopedJsonStore<PermissionConfig>({
 			try { validateGlobalSystemConfig(value); }
 			catch (error) { warnings.push(error instanceof Error ? error.message : String(error)); }
 		}
-		return { value: normalizeConfig(value), warnings };
+		return { value: normalizePermissionConfig(value, "persistent"), warnings };
 	},
 });
 
 function projectIsTrusted(ctx: any): boolean {
 	return typeof ctx?.isProjectTrusted === "function" && ctx.isProjectTrusted();
-}
-
-function storedWriteDirectoryPath(entry: StoredWriteDirectoryRule): { path?: string; description?: string } {
-	if (typeof entry === "string") return { path: entry };
-	if (!entry || typeof entry !== "object" || Array.isArray(entry)) return {};
-	return {
-		path: typeof entry.path === "string" ? entry.path : undefined,
-		description: typeof entry.description === "string" ? entry.description : undefined,
-	};
 }
 
 async function compileStoredWriteDirectories(
@@ -140,7 +63,7 @@ async function compileStoredWriteDirectories(
 	const errors: string[] = [];
 	if (entries !== undefined && !Array.isArray(entries)) return { rules, errors: [`${path}: write allowDirectories must be an array`] };
 	for (const [index, entry] of ((entries ?? []) as StoredWriteDirectoryRule[]).entries()) {
-		const { path: sourcePath, description } = storedWriteDirectoryPath(entry);
+		const { path: sourcePath, description } = decodeWriteDirectory(entry);
 		if (!sourcePath || sourcePath.includes("\0")) {
 			errors.push(`${path}: ignored ${scope} write allow directory #${index + 1}: missing string path`);
 			continue;
@@ -184,33 +107,24 @@ async function compileConfigFile(
 	scope: PersistentBashRuleScope,
 ): Promise<LoadedConfigFile> {
 	const path = file.sourcePath ?? file.writePath;
-	const config = structuredClone(file.value ?? defaultConfig()) as PermissionConfig;
-	const allow = compileStoredBashRules(config.bash?.allow, scope, "allow", path);
-	const deny = compileStoredBashRules(config.bash?.deny, scope, "deny", path);
+	const config = structuredClone(file.value ?? defaultPermissionConfig()) as PermissionConfig;
+	const { rules, bashErrors, pathErrors } = compilePermissionRules(config, scope, path);
 	const writeAllowDirectories = await compileStoredWriteDirectories(config.write?.allowDirectories, scope, path);
-	const writeAllowPaths = compileStoredWritePathRules(config.write?.allowPaths, scope, path);
-	const gitDeny = compileStoredGitDenyTargets(config.git?.denyTargets, `${path}: ${scope}`);
 	const directoryDenies = scope === "global" ? await compileDirectoryDenies(config.directory, path)
 		: { rules: [], errors: config.directory === undefined ? [] : [`${path}: directory denies are global-only`] };
 	return {
 		path,
 		scope,
 		config,
-		legacyBashRules: legacyBashRules(config),
-		allowRules: allow.rules,
-		denyRules: deny.rules,
+		...rules,
 		writeAllowDirectories: writeAllowDirectories.rules,
-		writeAllowPaths: writeAllowPaths.rules,
-		gitDenyTargets: gitDeny.targets,
 		directoryDenies: directoryDenies.rules,
 		errors: [
 			...file.warnings,
 			...file.errors,
-			...allow.errors,
-			...deny.errors,
+			...bashErrors,
 			...writeAllowDirectories.errors,
-			...writeAllowPaths.errors,
-			...gitDeny.errors,
+			...pathErrors,
 			...directoryDenies.errors,
 		],
 	};
@@ -319,7 +233,7 @@ async function loadWritableConfig(
 	return {
 		path: file.writePath,
 		sourcePath: file.sourcePath,
-		config: structuredClone(file.value ?? defaultConfig()) as PermissionConfig,
+		config: structuredClone(file.value ?? defaultPermissionConfig()) as PermissionConfig,
 	};
 }
 

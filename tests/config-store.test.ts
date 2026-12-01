@@ -14,11 +14,11 @@ process.env.PI_CODING_AGENT_DIR = agentDir;
 
 const {
 	addPersistentRule,
-	canonicalizeGitTarget,
 	invalidateConfigCache,
 	loadConfigs,
 	saveGlobalDirectoryDecision,
 } = await import("../extensions/tool-guard/config-store.ts");
+const { canonicalizeGitTarget } = await import("../extensions/tool-guard/permission-config.ts");
 
 test.after(() => rm(root, { recursive: true, force: true }));
 

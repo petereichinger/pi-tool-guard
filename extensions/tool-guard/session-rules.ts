@@ -1,37 +1,16 @@
 import { LEGACY_SESSION_RULES_ENTRY_TYPE, SESSION_RULES_ENTRY_TYPE, SESSION_SYSTEM_SETS_ENTRY_TYPE } from "./constants.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { bundledSystemPolicySets } from "./system-policy.ts";
-import { compileStoredBashRules, storedBashRule } from "./rule-utils.ts";
-import { legacyBashRules } from "./bash-rule-migration.ts";
-import { canonicalizeGitTarget, compileStoredGitDenyTargets } from "./config-store.ts";
+import { storedBashRule } from "./rule-utils.ts";
+import { canonicalizeGitTarget, compilePermissionRules, decodeWriteDirectory, normalizePermissionConfig } from "./permission-config.ts";
 import type { BashRule, GitTarget, LegacyBashRule, LoadedSessionRuleState, PermissionConfig, StoredWriteDirectoryRule, StoredWritePathRule } from "./types.ts";
-import { compileStoredWritePathRules, compileWritePathRule } from "./write-path-rules.ts";
-
-function normalizeConfig(value: unknown): PermissionConfig {
-	const config = value && typeof value === "object" && !Array.isArray(value) ? (value as PermissionConfig) : { version: 1, bash: {} };
-	config.version ??= 1;
-	config.bash = config.bash && typeof config.bash === "object" && !Array.isArray(config.bash) ? config.bash : {};
-	config.bash.allow = Array.isArray(config.bash.allow) ? config.bash.allow : [];
-	config.bash.deny = Array.isArray(config.bash.deny) ? config.bash.deny : [];
-	config.write = config.write && typeof config.write === "object" && !Array.isArray(config.write) ? config.write : {};
-	config.write.allowDirectories = Array.isArray(config.write.allowDirectories) ? config.write.allowDirectories : [];
-	if (Array.isArray(config.bashAllowRules) && config.bash.allow.length === 0) {
-		config.bash.allow = config.bashAllowRules;
-	}
-	return config;
-}
-
-function storedWriteDirectoryPath(entry: StoredWriteDirectoryRule): string | undefined {
-	if (typeof entry === "string") return entry;
-	if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
-	return typeof entry.path === "string" ? entry.path : undefined;
-}
+import { compileWritePathRule } from "./write-path-rules.ts";
 
 function compileWriteDirectories(entries: StoredWriteDirectoryRule[] | undefined): { directories: string[]; errors: string[] } {
 	const directories: string[] = [];
 	const errors: string[] = [];
 	for (const [index, entry] of (entries ?? []).entries()) {
-		const path = storedWriteDirectoryPath(entry);
+		const { path } = decodeWriteDirectory(entry);
 		if (!path) {
 			errors.push(`session tool-guard entry: ignored session write allow directory #${index + 1}: missing string path`);
 			continue;
@@ -52,21 +31,10 @@ export function loadSessionRules(ctx: any): LoadedSessionRuleState {
 	}
 	if (latest === undefined) return { allowRules: [], denyRules: [], writeAllowDirectories: [], writeAllowPaths: [], gitDenyTargets: [], errors: [] };
 
-	const config = normalizeConfig(latest);
-	const allow = compileStoredBashRules(config.bash?.allow, "session", "allow", "session tool-guard entry");
-	const deny = compileStoredBashRules(config.bash?.deny, "session", "deny", "session tool-guard entry");
-	const writeAllowDirectories = compileWriteDirectories(config.write?.allowDirectories);
-	const writeAllowPaths = compileStoredWritePathRules(config.write?.allowPaths, "session", "session tool-guard entry");
-	const gitDeny = compileStoredGitDenyTargets(config.git?.denyTargets, "session tool-guard entry");
-	return {
-		legacyBashRules: legacyBashRules(config),
-		allowRules: allow.rules,
-		denyRules: deny.rules,
-		writeAllowDirectories: writeAllowDirectories.directories,
-		writeAllowPaths: writeAllowPaths.rules,
-		gitDenyTargets: gitDeny.targets,
-		errors: [...allow.errors, ...deny.errors, ...writeAllowDirectories.errors, ...writeAllowPaths.errors, ...gitDeny.errors],
-	};
+	const config = normalizePermissionConfig(latest, "session");
+	const { rules, bashErrors, pathErrors } = compilePermissionRules(config, "session", "session tool-guard entry");
+	const { directories, errors } = compileWriteDirectories(config.write?.allowDirectories);
+	return { ...rules, writeAllowDirectories: directories, errors: [...bashErrors, ...errors, ...pathErrors] };
 }
 
 export function loadPausedSystemSets(ctx: ExtensionContext): string[] {

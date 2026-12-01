@@ -39,7 +39,7 @@ test("a structured session rule roundtrips and requires a parsed Bash command to
 	const loaded = session(stored);
 	assert.deepEqual(loaded.errors, []);
 	assert.equal(matchingBashRule(loaded.allowRules), undefined);
-	assert.equal(matchingBashRule(loaded.allowRules, variant), loaded.allowRules[0]);
+	assert.equal(matchingBashRule(loaded.allowRules, () => variant), loaded.allowRules[0]);
 	assert.match(formatBashRule(loaded.allowRules[0]), /gh run view <regex .*--run-id=/);
 });
 

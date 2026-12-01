@@ -698,7 +698,8 @@ test("TUI Advanced has no whole-command regex editor and retains scope", async (
 
 test("the approval prompt opens the custom TUI and Escape discards the draft", async () => {
 	const command = "npm install foo bar";
-	const evaluated = { index: 0, command, name: "npm", reason: "test", allowedOnce: false };
+	const item = (await analyzeBash(command)).commands[0]!;
+	const evaluated = { ...item, index: 0, reason: "test", allowedOnce: false };
 	const commands = [evaluated];
 	let prompts = 0;
 	const ui = customUI((screen) => {
@@ -804,8 +805,8 @@ test("TUI Ctrl+Enter does not save in submenus or pattern forms", async () => {
 });
 
 test("TUI Ctrl+Enter saves only the selected pending command", async () => {
-	const commands = ["tool a.txt b.txt", "tool c.txt d.txt"].map((command, index) => ({
-		index, command, name: "tool", reason: "test", allowedOnce: false,
+	const commands = (await analyzeBash("tool a.txt b.txt; tool c.txt d.txt")).commands.map((item, index) => ({
+		...item, index, allowedOnce: false,
 	}));
 	let prompts = 0;
 	const ui = customUI((screen) => control(screen).press(ctrlEnter));
@@ -959,10 +960,9 @@ test("the batch session option uses the pending command indicators", async () =>
 test("RPC rule creation offers no whole-command regex editor", async () => {
 	const requests: Array<{ title: string; options: string[] }> = [];
 	const responses = ["Save allow rule…", "Save & allow"];
-	const command = "npm install foo";
 	const evaluatedCommand = {
-		index: 0, command, name: "npm",
-		reason: "unknown command", allowedOnce: false,
+		...(await analyzeBash("npm install foo")).commands[0]!,
+		index: 0, reason: "unknown command", allowedOnce: false,
 	};
 	const decision = await selectBashDecision(
 		{ mode: "rpc", ui: {

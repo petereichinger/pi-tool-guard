@@ -1,6 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { dirname } from "node:path";
-import { parseBashArgumentCommand } from "./bash-argument-rules.ts";
 import { editShellAllowRuleTui } from "./shell-rule-tui.ts";
 import { editShellAllowRule } from "./shell-rule-ui.ts";
 import { literalControls } from "./rule-editor-tui.ts";
@@ -207,8 +206,6 @@ export async function selectBashDecision(
 		if (action === "once") return { type: "allow-once" };
 		if (action !== "save" || !targetCommand) return { type: "block" };
 
-		const argumentCommand = analysis.parserAvailable
-			? await parseBashArgumentCommand(targetCommand.command) : undefined;
 		let update = setUpdate;
 		if (setUpdate?.mismatch) {
 			const { previous, current } = setUpdate.mismatch;
@@ -227,7 +224,7 @@ export async function selectBashDecision(
 		}
 		scopes.push("global");
 		const editRule = ctx.mode === "tui" ? editShellAllowRuleTui : editShellAllowRule;
-		const decision = await editRule(ctx.ui, targetCommand.command, argumentCommand, scopes, canSaveBatch, update);
+		const decision = await editRule(ctx.ui, targetCommand.command, targetCommand.getArgumentCommand?.(), scopes, canSaveBatch, update);
 		if (decision) return decision;
 	}
 }

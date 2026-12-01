@@ -354,7 +354,7 @@ test("Git approval reasons survive manual approval and history export", async (t
 		["git -C repo push", "no matching Bash allow rule"],
 	]) {
 		const history = captureBashDecision({ toolCallId: "git-approval" }, source);
-		f.answers.push("Allow once");
+		f.answers.push("Inspect command…", "Back to approval", "Allow once");
 		assert.equal(await confirmShell(f.ctx, source, [], [], f.config,
 			undefined, undefined, undefined, undefined, [], history), undefined);
 		const exported = JSON.parse(buildBashHistoryExport({
@@ -365,9 +365,11 @@ test("Git approval reasons survive manual approval and history export", async (t
 		assert.equal(exported.records[0].outcome, "allowed");
 		assert.equal(exported.records[0].items[0].approvalReason, reason);
 		assert.equal(exported.records[0].items[0].decision, "approved-once");
-		assert.ok(f.prompts.at(-1)?.title.includes(`Approval required: ${reason}`));
+		const inspection = f.prompts.at(-2)?.title;
+		assert.match(inspection ?? "", /^Inspect command/);
+		assert.ok(inspection?.includes(`Approval required: ${reason}`));
 	}
-	assertOperationPrompts(f.prompts, 3);
+	assertOperationPrompts(f.prompts.filter(({ title }) => !title.startsWith("Inspect command")), 6);
 });
 
 test("Git diagnostics retain existing syntax reasons", async (t) => {

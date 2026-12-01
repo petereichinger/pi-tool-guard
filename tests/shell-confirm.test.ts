@@ -51,7 +51,7 @@ test("recognized field sets update one session rule only after explicit approval
 	const changed = "--json title,state --jq '{state,title}'";
 	action = "Deny";
 	assert.equal((await run(changed))?.block, true);
-	assert.deepEqual(prompts.at(-3)?.options, ["Allow for this session", "Save allow rule…", "Allow once", "Deny"]);
+	assert.deepEqual(prompts.at(-3)?.options, ["Allow for this session", "Save allow rule…", "Allow once", "Deny", "Inspect command…"]);
 	assert.ok(prompts.at(-2)?.options.includes("Update rule · Session"));
 	assert.ok(prompts.at(-2)?.options.includes("Scope: session"));
 	assert.equal(prompts.at(-2)?.options.some((option) => /Save & allow|Save as new rule|Advanced|Allow all pending|Allow and update/.test(option)), false);
@@ -251,7 +251,7 @@ test("Bash session approval saves exact commands", async () => {
 		ui: {
 			select: async (_title: string, options: string[]) => {
 				prompts++;
-				if (prompts === 1) assert.deepEqual(options, ["Allow for this session", "Save allow rule…", "Allow once", "Deny"]);
+				if (prompts === 1) assert.deepEqual(options, ["Allow for this session", "Save allow rule…", "Allow once", "Deny", "Inspect command…"]);
 				return prompts === 1 ? "Save allow rule…" : "Allow all pending for this session (exact commands)";
 			},
 			notify: () => {},
@@ -282,7 +282,7 @@ test("default session approval remembers only the highlighted sub-command", asyn
 		cwd: process.cwd(), hasUI: true,
 		ui: {
 			select: async (_title: string, options: string[]) => {
-				assert.deepEqual(options, ["Allow for this session", "Save allow rule…", "Allow once", "Deny"]);
+				assert.deepEqual(options, ["Allow for this session", "Save allow rule…", "Allow once", "Deny", "Inspect command…"]);
 				return options[prompts++ === 0 ? 0 : 2];
 			},
 			notify: () => {},
@@ -560,7 +560,7 @@ test("an unsavable highlighted command defaults to Allow once and saves no rules
 		cwd: process.cwd(), hasUI: true,
 		ui: {
 			select: async (_title: string, options: string[]) => {
-				assert.deepEqual(options, ["Allow once", "Save allow rule…", "Deny"]);
+				assert.deepEqual(options, ["Allow once", "Save allow rule…", "Deny", "Inspect command…"]);
 				return options[0];
 			},
 			notify: () => {},

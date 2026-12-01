@@ -3,7 +3,8 @@ import { dirname } from "node:path";
 import { editShellAllowRuleTui } from "./shell-rule-tui.ts";
 import { editShellAllowRule } from "./shell-rule-ui.ts";
 import { literalControls } from "./rule-editor-tui.ts";
-import { compileStoredBashRule, exactInvocationRule, formatDisplayedBashCommand, matchingBashRule, scopeLabels } from "./rule-utils.ts";
+import { selectBashApproval } from "./bash-approval-ui.ts";
+import { compileStoredBashRule, exactInvocationRule, matchingBashRule, scopeLabels } from "./rule-utils.ts";
 import { compileWritePathRule, exactWriteGlob, exactWriteRegex, matchesWritePathRule } from "./write-path-rules.ts";
 import { editWriteAllowRuleTui } from "./write-rule-tui.ts";
 import type {
@@ -168,40 +169,15 @@ export async function selectBashDecision(
 	};
 	const canSaveTarget = canSave(targetCommand);
 	const canSaveBatch = evaluation.pendingDangerous.length > 1 && evaluation.pendingDangerous.every(canSave);
-	const pendingIndexes = new Set(evaluation.pendingDangerous.map((item) => item.index));
-	const commandLines = evaluation.commands.length === 0
-		? [themed(ctx, "muted", " No executable commands detected")]
-		: evaluation.commands.map((item) => {
-			const approved = !pendingIndexes.has(item.index) && item.ruleDecision?.type !== "deny";
-			const active = item.index === targetIndex;
-			const marker = active ? (approved ? "→ " : "→ 󰹆") : approved ? "  " : "  󰹆";
-			const stateColor = approved ? "success" : active ? "warning" : "muted";
-			const command = `${themed(ctx, stateColor, marker)} ${themed(ctx, "mdCode", formatDisplayedBashCommand(item), active)}`;
-			return pendingIndexes.has(item.index)
-				? `${command}\n    ${themed(ctx, "muted", `Approval required: ${literalControls(item.reason)}`)}`
-				: command;
-		});
-	const parserLines = analysis.parserAvailable || !analysis.error
-		? []
-		: [themed(ctx, "error", `Parser error: ${analysis.error}`)];
-	const title = [
-		"Allow bash command?",
-		"",
-		...commandLines,
-		"",
+	const notices = [
 		canSaveTarget
-			? `Session approval saves the highlighted command.${canSaveBatch ? " For all pending commands, open Save allow rule…" : ""}`
-			: "The highlighted command cannot be safely saved as an exact rule. Allow once does not save rules.",
+			? `Session saves only the target (*).${canSaveBatch ? " For all pending: Save allow rule…" : ""}`
+			: "An exact rule is not available for this command.",
 		...(evaluation.commands.some(({ writeRedirects }) => writeRedirects?.length) ? ["File redirects are checked separately."] : []),
-		...parserLines,
-	].join("\n");
+		...(!analysis.parserAvailable && analysis.error ? [`Parser error: ${literalControls(analysis.error)}`] : []),
+	];
 	while (true) {
-		const action = await selectAction(ctx, title, [
-			canSaveTarget ? { label: "Allow for this session", value: "session" } : { label: "Allow once", value: "once" },
-			{ label: "Save allow rule…", value: "save" },
-			...(canSaveTarget ? [{ label: "Allow once", value: "once" }] : []),
-			{ label: "Deny", value: "deny" },
-		]);
+		const action = await selectBashApproval(ctx, evaluation, targetIndex, canSaveTarget, notices);
 		if (action === "session") return { type: "save", scope: "session", mode: "exact" };
 		if (action === "once") return { type: "allow-once" };
 		if (action !== "save" || !targetCommand) return { type: "block" };

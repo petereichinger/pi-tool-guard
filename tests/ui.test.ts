@@ -19,7 +19,7 @@ function customUI(use: (screen: Screen, isClosed: () => boolean) => void, fg = (
 			assert.deepEqual(options?.blocked, { kind: "permission", message });
 			const { promise, resolve } = Promise.withResolvers<Parameters<Parameters<typeof factory>[3]>[0]>();
 			let closed = false;
-			const screen = await factory({ requestRender() {} } as any, { fg } as any, getKeybindings() as any, (result) => {
+			const screen = await factory({ terminal: { rows: 24 }, requestRender() {} } as any, { fg } as any, getKeybindings() as any, (result) => {
 				closed = true;
 				resolve(result);
 			});
@@ -40,6 +40,15 @@ const esc = "\x1b";
 const paste = (text: string) => `\x1b[200~${text}\x1b[201~`;
 const right = "\x1b[C";
 const left = "\x1b[D";
+const pageDown = "\x1b[6~";
+
+function bashApprovalWithEditor(
+	ui: Pick<ExtensionContext["ui"], "custom">,
+	approve: (screen: Screen) => void,
+): Pick<ExtensionContext["ui"], "custom"> {
+	const approval = customUI(approve, undefined, "Allow bash command?");
+	return { custom: (factory, options) => (options?.blocked?.message === "Allow bash command?" ? approval : ui).custom(factory, options) };
+}
 
 function control(screen: Screen) {
 	const content = () => stripTerminalSequences(screen.render(100).join("\n"))
@@ -715,7 +724,8 @@ test("the approval prompt opens the custom TUI and Escape discards the draft", a
 		assert.match(view(), /^> \[Wildcard\] foo bar$/m);
 		press(esc);
 	});
-	const decision = await selectBashDecision({ mode: "tui", ui: { ...ui, select: async () => ++prompts === 1 ? "Save allow rule…" : "Deny" } },
+	const approval = bashApprovalWithEditor(ui, (screen) => control(screen).press(...(++prompts === 1 ? [down, enter] : [esc])));
+	const decision = await selectBashDecision({ mode: "tui", ui: approval },
 		{ commands, pendingDangerous: commands }, { parserAvailable: true, commands }, 0, {} as any);
 	assert.deepEqual(decision, { type: "block" });
 	assert.equal(prompts, 2);
@@ -808,24 +818,23 @@ test("TUI Ctrl+Enter saves only the selected pending command", async () => {
 	const commands = (await analyzeBash("tool a.txt b.txt; tool c.txt d.txt")).commands.map((item, index) => ({
 		...item, index, allowedOnce: false,
 	}));
-	let prompts = 0;
-	const ui = customUI((screen) => control(screen).press(ctrlEnter));
-	const decision = await selectBashDecision({ mode: "tui", ui: { ...ui, select: async () => {
-		prompts++;
-		return "Save allow rule…";
-	} } }, { commands, pendingDangerous: commands }, { parserAvailable: true, commands }, 0, {} as any);
+	const editor = customUI((screen) => {
+		const { view, press } = control(screen);
+		assert.match(view(), /a\.txt b\.txt/);
+		assert.doesNotMatch(view(), /c\.txt d\.txt/);
+		press(ctrlEnter);
+	});
+	const ui = bashApprovalWithEditor(editor, (screen) => control(screen).press(right, down, enter));
+	const decision = await selectBashDecision({ mode: "tui", ui }, { commands, pendingDangerous: commands }, { parserAvailable: true, commands }, 0, {} as any);
 	assert.ok(decision?.type === "save" && decision.mode === "arguments");
-	assert.equal(prompts, 1);
 });
 
 test("direct session approval remains exact without opening the editor", async () => {
 	const command = "tool a.txt b.txt";
 	const cliFacts = (await analyzeBash(command, process.cwd())).commands[0]!.cliFacts;
 	const commands = [{ index: 0, command, name: "tool", reason: "test", allowedOnce: false, cliFacts }];
-	const decision = await selectBashDecision({ mode: "tui", ui: {
-		select: async () => "Allow for this session",
-		custom: async () => { assert.fail("Direct approval must not open the editor"); },
-	} }, { commands, pendingDangerous: commands }, { parserAvailable: true, commands }, 0, {} as any);
+	const ui = customUI((screen) => control(screen).press(enter), undefined, "Allow bash command?");
+	const decision = await selectBashDecision({ mode: "tui", ui }, { commands, pendingDangerous: commands }, { parserAvailable: true, commands }, 0, {} as any);
 	assert.deepEqual(decision, { type: "save", scope: "session", mode: "exact" });
 });
 
@@ -884,45 +893,97 @@ test("TUI aligns against off-screen wide modes and preserves values on narrow pa
 	assert.equal(await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session"], false), undefined);
 });
 
-test("interactive permissions use Pi's native selector with permission status", async () => {
-	let request: { title: string; options: string[]; status: unknown } | undefined;
-	const theme = {
-		fg: (color: string, text: string) => `<${color}>${text}</${color}>`,
-		bold: (text: string) => `<bold>${text}</bold>`,
-	};
-	const ctx = {
-		mode: "tui",
-		ui: {
-			theme,
-			select: async (title: string, options: string[], status: unknown) => {
-				request = { title, options, status };
-				return options[3];
-			},
-			custom: async () => { throw new Error("custom UI should not be used"); },
+test("Bash approval bounds the command table and opens a scrollable inspection overlay", async () => {
+	const command = `tool ${"資料".repeat(80)}\ncommand-tail\x1b[31m${" ".repeat(20)}indent`;
+	const reason = `${"long reason ".repeat(12)}reason-tail`;
+	const commands = Array.from({ length: 24 }, (_, index) => ({
+		command: index === 13 ? command : `tool item-${index}`,
+		name: "tool", index, allowedOnce: index < 12,
+		reason: index === 13 ? reason : "No matching rule",
+	}));
+	const { promise: inspected, resolve: finishInspect } = Promise.withResolvers<unknown>();
+	const ui: Pick<ExtensionContext["ui"], "custom"> = {
+		async custom(factory, options) {
+			assert.deepEqual(options?.blocked, { kind: "permission", message: "Allow bash command?" });
+			const { promise, resolve } = Promise.withResolvers<Parameters<Parameters<typeof factory>[3]>[0]>();
+			const screen = await factory({ terminal: { rows: 16 }, requestRender() {} } as any,
+				{ fg: (_color: string, text: string) => text } as any, getKeybindings() as any, resolve);
+			const press = (...keys: string[]) => keys.forEach((key) => screen.handleInput!(key));
+			const render = (width: number) => {
+				const lines = screen.render(width);
+				assert.ok(lines.every((line) => visibleWidth(line) <= width));
+				assert.ok(lines.length <= 16);
+				return stripTerminalSequences(lines.join("\n"));
+			};
+			if (options?.overlay) {
+				try {
+					assert.match(render(40), /Inspect command · 14 of 24/);
+					press(enter, pageDown, down, pageDown);
+					const details = render(40);
+					assert.match(details, /command-tail\\x1b\[31m {17}│\n│ {5}indent/);
+					assert.match(details, /reason-tail/);
+					finishInspect(undefined);
+				} catch (error) {
+					finishInspect(error);
+				} finally {
+					press(esc);
+				}
+			} else {
+				assert.match(render(100), /^▶\* tool item-12 +Approval required: No matching rule$/m);
+				press(right, down);
+				const overview = render(80);
+				assert.match(overview, /^ \* tool item-12 /m);
+				assert.match(overview, /^▶  tool 資料.*\(\.\.\.\) +Pending: long reason.*\(\.\.\.\)$/m);
+				assert.doesNotMatch(overview, /command-tail|item-23/);
+				assert.match(render(24), /→ Save allow rule…/);
+				press("i");
+				const failure = await inspected;
+				if (failure) throw failure;
+				await new Promise<void>((ready) => setImmediate(ready));
+				assert.equal(render(80), overview);
+				press(...Array<string>(10).fill(right));
+				assert.match(render(80), /▶  tool item-23/);
+				press(esc);
+			}
+			return promise;
 		},
 	};
-	const evaluatedCommand = {
-		index: 0,
-		command: "npm install foo",
-		cliFacts: (await analyzeBash("npm install foo", process.cwd())).commands[0]!.cliFacts,
-		name: "npm",
-		reason: "unknown command",
-		allowedOnce: false,
-	};
+	assert.deepEqual(await selectBashDecision({ mode: "tui", ui },
+		{ commands, pendingDangerous: commands.slice(12) }, { parserAvailable: false, commands }, 12, {} as any), { type: "block" });
+});
 
-	const decision = await selectBashDecision(
-		ctx,
-		{ commands: [evaluatedCommand], pendingDangerous: [evaluatedCommand] },
-		{ parserAvailable: true, commands: [evaluatedCommand] },
-		0,
-		{ repoLocation: undefined } as any,
-	);
+test("Bash approval aligns commands after shell separators", async () => {
+	const analysis = await analyzeBash("tool first | tool second; tool third || tool fourth && tool fifth\ntool sixth");
+	const commands = analysis.commands.map((item, index) => ({ ...item, index, allowedOnce: false }));
+	const ui = customUI((screen) => {
+		const lines = screen.render(100);
+		assert.deepEqual(lines.filter((line) => /tool (first|second|third|fourth|fifth|sixth)/.test(line)).map((line) => [
+			line.indexOf("tool "), line.slice(3, 5).trim(),
+		]), [[6, ""], [6, "|"], [6, ";"], [6, "||"], [6, "&&"], [6, ""]]);
+		assert.ok(screen.render(24).every((line) => visibleWidth(line) <= 24));
+		screen.handleInput!(esc);
+	}, undefined, "Allow bash command?");
+	assert.deepEqual(await selectBashDecision({ mode: "tui", ui }, { commands, pendingDangerous: commands }, analysis, 0, {} as any), { type: "block" });
+});
 
-	assert.deepEqual(decision, { type: "block" });
-	assert.match(request!.title, /^Allow bash command\?\n/);
-	assert.match(request!.title, /<mdCode><bold>npm install foo<\/bold><\/mdCode>/);
-	assert.deepEqual(request!.options, ["Allow for this session", "Save allow rule…", "Allow once", "Deny"]);
-	assert.deepEqual(request!.status, { blockedKind: "permission" });
+test("RPC permission prompts can inspect a full command and return without approving", async () => {
+	const command = `tool ${"long-".repeat(100)}tail`;
+	const rows = ["pwd", command].map((line, index) => ({ command: line, reason: "No matching rule", name: "tool", index, allowedOnce: index === 0 }));
+	const requests: string[] = [];
+	const responses = ["Inspect command…", 1, "Back to approval", "Deny"] as const;
+	const ui = { select: async (title: string, options: string[], status: unknown) => {
+		assert.deepEqual(status, { blockedKind: "permission" });
+		const response = responses[requests.length];
+		requests.push(title);
+		return typeof response === "number" ? options[response] : response;
+	} };
+	assert.deepEqual(await selectBashDecision({ mode: "rpc", ui },
+		{ commands: rows, pendingDangerous: rows.slice(1) }, { parserAvailable: false, commands: rows }, 1, {} as any), { type: "block" });
+	assert.equal(requests.length, 4);
+	assert.match(requests[0]!, /^ \* tool .*\(\.\.\.\) +Approval required: No matching rule$/m);
+	assert.match(requests[1]!, /^Inspect which command\?$/);
+	assert.ok(requests[2]!.includes(command));
+	assert.equal(requests[0], requests[3]);
 });
 
 test("the batch session option uses the pending command indicators", async () => {
@@ -938,7 +999,7 @@ test("the batch session option uses the pending command indicators", async () =>
 			calls++;
 			if (calls === 1) {
 				title = value;
-				assert.deepEqual(options, ["Allow for this session", "Save allow rule…", "Allow once", "Deny"]);
+				assert.deepEqual(options, ["Allow for this session", "Save allow rule…", "Allow once", "Deny", "Inspect command…"]);
 				return "Save allow rule…";
 			}
 			assert.ok(options.includes("Allow all pending for this session (exact commands)"));
@@ -949,11 +1010,11 @@ test("the batch session option uses the pending command indicators", async () =>
 	);
 	assert.deepEqual(decision, { type: "allow-session" });
 	assert.equal(calls, 2);
-	assert.match(title, /^→ 󰹆 npm install foo\n    Approval required: no matching Bash allow rule$/m);
-	assert.match(title, /^  󰹆 npm test\n    Approval required: test approval$/m);
+	assert.match(title, /^ \* npm install foo +Approval required: no matching Bash allow rule$/m);
+	assert.match(title, /^   npm test +Approval required: test approval$/m);
 	assert.doesNotMatch(title, /not shown/);
-	assert.match(title, /^   pwd$/m);
-	assert.match(title, /^   already allowed$/m);
+	assert.match(title, /^   pwd +Allowed$/m);
+	assert.match(title, /^   already allowed +Allowed once$/m);
 	assert.doesNotMatch(title, /\[remember for session\]/);
 });
 
@@ -995,7 +1056,7 @@ test("unsafe pending commands offer Allow once first and no batch save", async (
 		select: async (_title: string, options: string[]) => {
 			assert.equal(options.some((label) => /Allow for this session|Allow all pending/.test(label)), false);
 			if (++prompts === 1) {
-				assert.deepEqual(options, ["Allow once", "Save allow rule…", "Deny"]);
+				assert.deepEqual(options, ["Allow once", "Save allow rule…", "Deny", "Inspect command…"]);
 				return "Save allow rule…";
 			}
 			if (prompts === 2) return "Cancel";

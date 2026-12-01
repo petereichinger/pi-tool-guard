@@ -281,7 +281,12 @@ System rules match stages independently. With controlled startup and known shell
 
 Use `/guard` and select the **System** tab to inspect sets, shipped rules, and their status. Open a rule's details to view its JSON; press **Enter** there to request confirmation to disable or restore it globally. To customize a shipped rule, copy its JSON into `bash.allow` in a user config. System rules themselves remain read-only. Removing user rules does not restore disabled System rules.
 
-When a potentially harmful agent Bash tool call is requested, interactive and RPC modes begin with the same approval prompt. The prompt shows analyzed commands and standalone assignments in source order, including any parser error. It explains why each pending item needs approval, including [Git target and helper restrictions](docs/implemented/bash-decision-history.md#git-approval-reasons). It shows only separators present in the source (`;`, newlines, `&&`, `||`, or `|`), without adding synthetic separators. Each rule-saving request repeats the current sub-command so it remains visible as one dialog replaces the next. Rule saving happens per dangerous parsed sub-command: if some dangerous parts are already allowed by rules, only the remaining dangerous parts are prompted for. For each prompted sub-command, the dialog offers:
+When a potentially harmful agent Bash tool call is requested, the approval prompt lists analyzed commands and standalone assignments in source order. Each item takes one line, with its status or [approval reason](docs/implemented/bash-decision-history.md#git-approval-reasons) beside it. The prompt also reports parser errors when present. Long commands and reasons end in `(...)`; the full text is available through inspection.
+
+- In the terminal, **←/→** browse command rows and **i** opens the selected row in a scrollable popup. **Esc** returns to the prompt. **↑/↓** still select an approval action, and **Enter** confirms it.
+- In RPC mode, select **Inspect command…** to see a full command and its reason.
+
+The `*` marks the approval target. Browsing or inspecting another command does not move it. Each rule-saving request repeats the command it applies to. Rule saving happens per pending sub-command. The dialog offers:
 
 - `Allow for this session` is first when the highlighted command is representable. It saves its exact executable and ordered arguments without extra dialogs.
 - `Save allow rule…` opens the rule editor for the highlighted command.

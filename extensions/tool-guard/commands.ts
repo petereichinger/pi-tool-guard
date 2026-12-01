@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { exportBashHistory } from "./bash-history-export.ts";
 import { invalidateConfigCache, loadConfigs, removePersistentRule, setSystemPolicyEnabled, setSystemPolicySetEnabled, type PersistentRuleKind } from "./config-store.ts";
+import { legacyBashWarnings } from "./permission-config.ts";
 import { formatBashRule, scopeLabels, storedBashRule } from "./rule-utils.ts";
 import type { BashRule, GitTarget, LoadedConfigFile, LoadedConfigState, StoredWritePathRule, WritePathRule } from "./types.ts";
 
@@ -240,7 +241,9 @@ export function registerGuardCommands(pi: ExtensionAPI, state: GuardCommandState
 			while (true) {
 				invalidateConfigCache();
 				const config = await loadConfigs(ctx);
-				const warnings = [...new Set([...state.getSessionRuleErrors(), ...config.errors])];
+				const legacyWarnings = [config.directory, config.repo, config.global]
+					.flatMap((file) => file ? legacyBashWarnings(file.path, file.legacyBashRules) : []);
+				const warnings = [...new Set([...state.getSessionRuleErrors(), ...config.errors, ...legacyWarnings])];
 				const row = await browse(ctx, config, buildRows(ctx, state, config), warnings, cursor);
 				if (!row) break;
 				const choices = row.setActions;

@@ -49,6 +49,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
 		const hooks = new Map<string, Array<(event: any, ctx: any) => any>>();
 		const entries = structuredClone(initialEntries);
 		const selections: Selection[] = [];
+		const notices: { message: string; level: string }[] = [];
 		let enterPattern: (prefill?: string) => string | undefined = () => assert.fail("Unexpected path pattern prompt");
 		let choose: (options: string[], title: string) => string | undefined = () => {
 			assert.fail("Unexpected permission prompt");
@@ -82,7 +83,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
 					return choose(options, title);
 				},
 				async input(_title: string, prefill?: string) { return enterPattern(prefill); },
-				notify() {},
+				notify(message: string, level: string) { notices.push({ message, level }); },
 				setWorkingMessage() {},
 				setWorkingIndicator() {},
 			},
@@ -102,6 +103,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
 			entries,
 			ctx,
 			selections,
+			notices,
 			selectUsing(handler: typeof choose) { choose = handler; },
 			inputUsing(handler: typeof enterPattern) { enterPattern = handler; },
 			call(path: string, toolName = "write") { return callTool(toolName, { path }); },
@@ -121,6 +123,20 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
 	}
 	return { root, cwd, outside, agentDir, start };
 }
+
+test("startup reports only the total number of unsupported full-command regex rules", async (t) => {
+	const f = await fixture(t);
+	const configDir = join(f.agentDir, "extensions");
+	await mkdir(configDir);
+	await writeFile(join(configDir, "tool-guard.json"), JSON.stringify({ bash: { allow: ["^ls$"], deny: ["^rm"] } }));
+	const snapshot = sessionEntry({ bash: { allow: ["^pwd$"] } });
+	const guard = await f.start([snapshot]);
+	assert.deepEqual(guard.notices, [{
+		message: "Tool Guard: 3 Bash rules are unsupported because full-command regex support ended.",
+		level: "warning",
+	}]);
+	assert.deepEqual((await f.start([snapshot], false)).notices, []);
+});
 
 test("outside-CWD approval offers the exact actions, with session approval first", async (t) => {
 	const f = await fixture(t);

@@ -6,7 +6,7 @@ import { canonicalizeForPolicy, stripAtPrefix } from "./path-policy.ts";
 import { resolveCurrentGitTarget } from "./git-analysis.ts";
 import { loadSystemPolicy, systemSetForRule, validateGlobalSystemConfig, type SystemOverrides } from "./system-policy.ts";
 import { compileWritePathRule } from "./write-path-rules.ts";
-import { compilePermissionRules, compileStoredGitDenyTargets, decodeWriteDirectory, defaultPermissionConfig, legacyBashWarnings, normalizePermissionConfig } from "./permission-config.ts";
+import { compilePermissionRules, compileStoredGitDenyTargets, decodeWriteDirectory, defaultPermissionConfig, normalizePermissionConfig } from "./permission-config.ts";
 import type { BashDeclarativeRuleSpec } from "./bash-cli-rule.ts";
 import type { BashArgumentPattern } from "./bash-argument-rules.ts";
 import { compileStoredBashRule, storedBashRule } from "./rule-utils.ts";
@@ -202,9 +202,6 @@ export async function loadConfigs(ctx: any): Promise<LoadedConfigState> {
 				...(repoConfig?.errors ?? []),
 				...globalConfig.errors,
 				...system.errors,
-				...legacyBashWarnings(directoryConfig.path, directoryConfig.legacyBashRules),
-				...(repoConfig ? legacyBashWarnings(repoConfig.path, repoConfig.legacyBashRules) : []),
-				...legacyBashWarnings(globalConfig.path, globalConfig.legacyBashRules),
 			]),
 		],
 	};

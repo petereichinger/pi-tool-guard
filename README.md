@@ -83,7 +83,7 @@ Rules match each parsed Bash sub-command, not the whole compound line. Operators
 
 ### Migrate legacy Bash rules
 
-Tool Guard preserves full-command regexes and lists them in the `/guard` warnings without showing their contents. Legacy allows grant no approval. A legacy deny in any loaded scope blocks Bash until it is replaced or removed.
+Tool Guard preserves full-command regexes but no longer supports them. At startup it reports only how many such rules it found. The `/guard` warnings list the affected entries without showing their contents. Legacy allows grant no approval. A legacy deny in any loaded scope blocks Bash until it is replaced or removed.
 
 Ask an agent to draft structured replacements on demand, then review the diff before applying it. Tool Guard does not migrate rules or send them to a model.
 

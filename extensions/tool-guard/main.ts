@@ -106,9 +106,16 @@ export default function toolGuard(pi: ExtensionAPI) {
 		legacyBashRules.splice(0, legacyBashRules.length, ...(session.legacyBashRules ?? []));
 		sessionRuleErrors = session.errors;
 		const config = await loadConfigs(ctx);
-		const warnings = [...sessionWarnings(), ...config.errors];
-		if (ctx.hasUI && warnings.length > 0) {
+		if (!ctx.hasUI) return;
+		const warnings = [...sessionRuleErrors, ...config.errors];
+		if (warnings.length > 0) {
 			ctx.ui.notify(`tool-guard warnings:\n${warnings.join("\n")}`, "warning");
+		}
+		const legacyCount = legacyBashRules.length + [config.directory, config.repo, config.global]
+			.reduce((count, file) => count + (file?.legacyBashRules?.length ?? 0), 0);
+		if (legacyCount > 0) {
+			const rules = legacyCount === 1 ? "Bash rule is" : "Bash rules are";
+			ctx.ui.notify(`Tool Guard: ${legacyCount} ${rules} unsupported because full-command regex support ended.`, "warning");
 		}
 	});
 

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import fs, { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -66,27 +65,23 @@ test.after(async () => {
 	await rm(root, { recursive: true, force: true });
 });
 
-for (const source of scopes) {
-	for (const destination of scopes) {
-		test(`updates ${source} -> ${destination} without losing metadata or other rules`, async () => {
-			const f = await fixture(source);
-			const untouchedSession = f.sessionRules[0];
-			await updateBashAllowRule(f.ctx, f.rule, pattern, destination, f.sessionRules, f.changed);
-			for (const scope of scopes) {
-				const expected = source === destination && scope === source ? [beforeRule, updated, afterRule]
-					: scope === source ? [beforeRule, afterRule]
-						: scope === destination ? [otherRule, updated] : [otherRule];
-				assert.deepEqual(await f.allow(scope), expected);
-				if (scope !== "session") assert.deepEqual(JSON.parse(await readFile(f.paths[scope], "utf8")), f.config(expected));
-			}
-			assert.equal(f.sessionRules[0], untouchedSession);
-			assert.equal(f.events.length, source === "session" || destination === "session" ? 1 : 0);
-			const reloaded = destination === "session" ? f.sessionRules : (await loadConfigs(f.ctx))[destination]!.allowRules;
-			const result = reloaded.find((rule) => rule.argumentPattern !== undefined)!;
-			assert.equal(result.scope, destination);
-			assert.deepEqual(storedBashRule(result), updated);
-		});
-	}
+for (const scope of scopes) {
+	test(`updates ${scope} in place without losing metadata or other rules`, async () => {
+		const f = await fixture(scope);
+		const untouchedSession = f.sessionRules[0];
+		await updateBashAllowRule(f.ctx, f.rule, pattern, f.sessionRules, f.changed);
+		for (const current of scopes) {
+			const expected = current === scope ? [beforeRule, updated, afterRule] : [otherRule];
+			assert.deepEqual(await f.allow(current), expected);
+			if (current !== "session") assert.deepEqual(JSON.parse(await readFile(f.paths[current], "utf8")), f.config(expected));
+		}
+		assert.equal(f.sessionRules[0], untouchedSession);
+		assert.equal(f.events.length, scope === "session" ? 1 : 0);
+		const reloaded = scope === "session" ? f.sessionRules : (await loadConfigs(f.ctx))[scope]!.allowRules;
+		const result = reloaded.find((rule) => rule.argumentPattern !== undefined)!;
+		assert.equal(result.scope, scope);
+		assert.deepEqual(storedBashRule(result), updated);
+	});
 }
 
 for (const scope of scopes) {
@@ -95,28 +90,16 @@ for (const scope of scopes) {
 			const f = await fixture(scope, entries);
 			const stale = compileStoredBashRule(original, scope, "allow");
 			const before = await f.snapshot();
-			await assert.rejects(updateBashAllowRule(f.ctx, stale, pattern, "directory", f.sessionRules, f.changed), /no longer exists or has changed, or is not unique/);
+			await assert.rejects(updateBashAllowRule(f.ctx, stale, pattern, f.sessionRules, f.changed), /no longer exists or has changed, or is not unique/);
 			assert.deepEqual(await f.snapshot(), before);
 			assert.deepEqual(f.events, []);
 		}
 	});
 
-	test(`does not overwrite an existing ${scope} destination rule with different metadata`, async () => {
-		const source = scope === "session" ? "directory" : "session";
-		const f = await fixture(source);
-		const duplicate = { argumentPattern: pattern, description: "Destination metadata wins", extra: 99 };
-		if (scope === "session") f.sessionRules.push(compileStoredBashRule(duplicate, "session", "allow"));
-		else await writeFile(f.paths[scope], JSON.stringify(f.config([otherRule, duplicate])));
-		const before = await f.snapshot();
-		await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, scope, f.sessionRules, f.changed), /already contains/);
-		assert.deepEqual(await f.snapshot(), before);
-		assert.deepEqual(f.events, []);
-	});
-
 	test(`rejects a duplicate in the same ${scope} scope`, async () => {
 		const f = await fixture(scope, [original, updated]);
 		const before = await f.snapshot();
-		await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, scope, f.sessionRules, f.changed), /already contains/);
+		await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, f.sessionRules, f.changed), /already contains/);
 		assert.deepEqual(await f.snapshot(), before);
 	});
 }
@@ -125,7 +108,7 @@ test("updates exact invocation rules to argument rules without retaining the inv
 	for (const scope of scopes) {
 		const entry = { ...invocation("review-tool", "123"), description: "Keep" };
 		const f = await fixture(scope, [entry]);
-		await updateBashAllowRule(f.ctx, f.rule, pattern, scope, f.sessionRules, f.changed);
+		await updateBashAllowRule(f.ctx, f.rule, pattern, f.sessionRules, f.changed);
 		assert.deepEqual((await f.allow(scope))[1], { argumentPattern: pattern, description: "Keep" });
 	}
 });
@@ -140,51 +123,25 @@ test("legacy session rules stay outside the normal rule-update list with metadat
 	}
 });
 
-test("rejects invalid patterns, deny rules, unavailable and untrusted destinations before removing the source", async () => {
-	const f = await fixture("session");
-	const before = await f.snapshot();
-	await assert.rejects(updateBashAllowRule(f.ctx, f.rule, {} as BashArgumentPattern, "directory", f.sessionRules, f.changed), /Invalid Bash argument pattern/);
-	await assert.rejects(updateBashAllowRule(f.ctx, compileStoredBashRule(invocation("blocked"), "session", "deny"), pattern, "directory", f.sessionRules, f.changed), /Only Bash allow/);
-	await assert.rejects(updateBashAllowRule({ ...f.ctx, isProjectTrusted: () => false }, f.rule, pattern, "directory", f.sessionRules, f.changed), /untrusted project/);
-	await rm(join(f.ctx.cwd, ".git"), { recursive: true });
-	await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, "repo", f.sessionRules, f.changed), /repo scope is unavailable/);
-	assert.deepEqual(await f.allow("session"), before.session);
-	assert.deepEqual(f.events, []);
-});
-
-test("refuses malformed destination configs without deleting the source or overwriting the config", async () => {
+test("rejects invalid patterns, deny rules, and untrusted or unavailable scopes", async () => {
 	const f = await fixture("directory");
-	await writeFile(f.paths.repo, "{invalid");
 	const before = await f.snapshot();
-	await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, "repo", f.sessionRules, f.changed), /failed to parse JSON/);
+	await assert.rejects(updateBashAllowRule(f.ctx, f.rule, {} as BashArgumentPattern, f.sessionRules, f.changed), /Invalid Bash argument pattern/);
+	await assert.rejects(updateBashAllowRule(f.ctx, compileStoredBashRule(invocation("blocked"), "directory", "deny"), pattern, f.sessionRules, f.changed), /Only Bash allow/);
+	await assert.rejects(updateBashAllowRule({ ...f.ctx, isProjectTrusted: () => false }, f.rule, pattern, f.sessionRules, f.changed), /untrusted project/);
+	const repo = await fixture("repo");
+	await rm(join(repo.ctx.cwd, ".git"), { recursive: true });
+	await assert.rejects(updateBashAllowRule(repo.ctx, repo.rule, pattern, repo.sessionRules, repo.changed), /repo scope is unavailable/);
 	assert.deepEqual(await f.snapshot(), before);
 });
 
-for (const alias of ["symlink", "hardlink", "parent-symlink"] as const) {
-	test(`refuses cross-scope moves between ${alias} aliases of the same config`, async (t) => {
-		const f = await fixture("directory");
-		await rm(f.paths.global);
-		try {
-			if (alias === "parent-symlink") {
-				await rm(dirname(f.paths.global), { recursive: true });
-				await symlink(dirname(f.paths.directory), dirname(f.paths.global), "junction");
-			} else if (alias === "symlink") await symlink(f.paths.directory, f.paths.global);
-			else await link(f.paths.directory, f.paths.global);
-		} catch (error: any) {
-			if (error.code !== "EPERM" && error.code !== "ENOTSUP") throw error;
-			t.skip(`File aliases unavailable: ${error.code}`);
-			return;
-		}
-		try {
-			const before = await f.snapshot();
-			await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, "global", f.sessionRules, f.changed), /same config file/);
-			assert.deepEqual(await f.snapshot(), before);
-		} finally {
-			if (alias === "parent-symlink") await rm(dirname(f.paths.global));
-			else await rm(f.paths.global);
-		}
-	});
-}
+test("refuses a malformed source config without overwriting it", async () => {
+	const f = await fixture("directory");
+	await writeFile(f.paths.directory, "{invalid");
+	const before = await f.snapshot();
+	await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, f.sessionRules, f.changed), /failed to parse JSON/);
+	assert.deepEqual(await f.snapshot(), before);
+});
 
 function interceptRename(t: any, intercept: (destination: string) => Promise<void> | void) {
 	const rename = fs.rename;
@@ -196,86 +153,15 @@ function interceptRename(t: any, intercept: (destination: string) => Promise<voi
 	t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
 }
 
-test("does not save a destination when persistent source removal fails", async (t) => {
-	const f = await fixture("directory");
-	const before = await f.snapshot();
-	const writes: string[] = [];
-	interceptRename(t, (path) => {
-		writes.push(path);
-		if (path === f.paths.directory) throw new Error("source removal failed");
-	});
-	await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, "repo", f.sessionRules, f.changed), /source removal failed/);
-	assert.deepEqual(writes, [f.paths.directory]);
-	assert.deepEqual(await f.snapshot(), before);
-});
-
-for (const source of scopes) {
-	for (const destination of scopes.filter((scope) => scope !== source)) {
-		test(`restores ${source} when saving ${destination} fails, after removing the source first`, async (t) => {
-			const f = await fixture(source);
-			const before = await f.snapshot();
-			let destinationAttempted = false;
-			const failDestination = async () => {
-				assert.deepEqual(await f.allow(source), [beforeRule, afterRule]);
-				destinationAttempted = true;
-				throw new Error("destination save failed");
-			};
-			let sessionCalls = 0;
-			const changed = () => {
-				f.changed();
-				if (destination === "session" && sessionCalls++ === 0) {
-					assert.deepEqual(JSON.parse(readFileSync(f.paths[source as Exclude<BashRuleScope, "session">], "utf8")).bash.allow, [beforeRule, afterRule]);
-					destinationAttempted = true;
-					throw new Error("destination save failed");
-				}
-			};
-			if (destination !== "session") interceptRename(t, async (path) => {
-				if (path === f.paths[destination]) await failDestination();
-			});
-			await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, destination, f.sessionRules, changed), /destination save failed/);
-			assert.equal(destinationAttempted, true);
-			assert.deepEqual(await f.snapshot(), before);
-			if (destination === "session") assert.equal(sessionCalls, 2);
-		});
-	}
-}
-
 test("restores a same-scope session update when its persistence callback fails", async () => {
 	const f = await fixture("session");
 	const before = await f.snapshot();
 	let calls = 0;
-	await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, "session", f.sessionRules, () => {
+	await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, f.sessionRules, () => {
 		if (calls++ === 0) throw new Error("session save failed");
 	}), /session save failed/);
 	assert.deepEqual(await f.snapshot(), before);
 	assert.equal(calls, 2);
-});
-
-test("does not save a destination when session source persistence fails", async () => {
-	const f = await fixture("session");
-	const before = await f.snapshot();
-	let calls = 0;
-	await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, "directory", f.sessionRules, () => {
-		if (calls++ === 0) throw new Error("session removal failed");
-	}), /session removal failed/);
-	assert.deepEqual(await f.snapshot(), before);
-});
-
-test("reports persistent rollback failure explicitly and leaves the source removed", async (t) => {
-	const f = await fixture("directory");
-	let sourceWrites = 0;
-	interceptRename(t, (path) => {
-		if (path === f.paths.directory && sourceWrites++ > 0) throw new Error("restore failed");
-		if (path === f.paths.repo) throw new Error("destination failed");
-	});
-	await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, "repo", f.sessionRules, f.changed), (error: any) => {
-		assert.ok(error instanceof AggregateError);
-		assert.match(error.message, /rollback failed to restore/);
-		assert.deepEqual(error.errors.map((cause: Error) => cause.message), ["destination failed", "restore failed"]);
-		return true;
-	});
-	assert.deepEqual(await f.allow("directory"), [beforeRule, afterRule]);
-	assert.deepEqual(await f.allow("repo"), [otherRule]);
 });
 
 for (const scope of ["directory", "repo", "global"] as const) {
@@ -283,54 +169,32 @@ for (const scope of ["directory", "repo", "global"] as const) {
 		const f = await fixture(scope);
 		const before = await f.snapshot();
 		interceptRename(t, () => { throw new Error("update save failed"); });
-		await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, scope, f.sessionRules, f.changed), /update save failed/);
+		await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, f.sessionRules, f.changed), /update save failed/);
 		assert.deepEqual(await f.snapshot(), before);
 	});
 }
 
-test("keeps a legacy allow list empty after moving its last rule out", async () => {
+test("updates a legacy allow list without restoring its old entry", async () => {
 	const f = await fixture("directory");
 	await writeFile(f.paths.directory, JSON.stringify({ bashAllowRules: [original], extraConfig: { preserve: true } }));
 	invalidateConfigCache();
 	const rule = (await loadConfigs(f.ctx)).directory.allowRules[0];
-	await updateBashAllowRule(f.ctx, rule, pattern, "session", f.sessionRules, f.changed);
-	const loaded = await loadConfigs(f.ctx);
-	assert.deepEqual(loaded.directory.allowRules, []);
+	await updateBashAllowRule(f.ctx, rule, pattern, f.sessionRules, f.changed);
+	assert.deepEqual((await loadConfigs(f.ctx)).directory.allowRules.map(storedBashRule), [updated]);
 	const saved = JSON.parse(await readFile(f.paths.directory, "utf8"));
-	assert.equal(saved.bashAllowRules, undefined);
-	assert.deepEqual(saved.bash.allow, []);
-	assert.deepEqual((await f.allow("session"))[1], updated);
+	assert.deepEqual(saved.bash.allow, [updated]);
 });
 
-test("preserves invalid and unrelated source entries during a move", async () => {
+test("preserves invalid and unrelated entries during an update", async () => {
 	const invalid = { argumentPattern: {} };
 	const f = await fixture("directory", [original, invalid]);
-	await updateBashAllowRule(f.ctx, f.rule, pattern, "repo", f.sessionRules, f.changed);
-	assert.deepEqual(await f.allow("directory"), [beforeRule, invalid, afterRule]);
-	assert.deepEqual(await f.allow("repo"), [otherRule, updated]);
-});
-
-test("reports failure to restore a session source after a destination failure", async (t) => {
-	const f = await fixture("session");
-	interceptRename(t, (path) => {
-		if (path === f.paths.directory) throw new Error("destination save failed");
-	});
-	let calls = 0;
-	await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, "directory", f.sessionRules, () => {
-		if (++calls === 2) throw new Error("session restore failed");
-	}), (error: any) => {
-		assert.ok(error instanceof AggregateError);
-		assert.match(error.message, /rollback failed to restore/);
-		assert.deepEqual(error.errors.map((cause: Error) => cause.message), ["destination save failed", "session restore failed"]);
-		return true;
-	});
-	assert.deepEqual(await f.allow("session"), [beforeRule, afterRule]);
-	assert.deepEqual(await f.allow("directory"), [otherRule]);
+	await updateBashAllowRule(f.ctx, f.rule, pattern, f.sessionRules, f.changed);
+	assert.deepEqual(await f.allow("directory"), [beforeRule, updated, invalid, afterRule]);
 });
 
 test("reports session rollback failure explicitly", async () => {
 	const f = await fixture("session");
-	await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, "session", f.sessionRules, () => {
+	await assert.rejects(updateBashAllowRule(f.ctx, f.rule, pattern, f.sessionRules, () => {
 		throw new Error("session storage unavailable");
 	}), (error: any) => {
 		assert.ok(error instanceof AggregateError);

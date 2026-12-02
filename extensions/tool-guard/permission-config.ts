@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
-import { compileStoredBashRules, isLegacyBashRule } from "./rule-utils.ts";
+import { compileStoredBashRules, isLegacyBashRule, isLegacyRegexRule } from "./rule-utils.ts";
 import { compileStoredWritePathRules } from "./write-path-rules.ts";
 import type { BashRuleScope, GitTarget, LegacyBashRule, PermissionConfig, StoredWriteDirectoryRule } from "./types.ts";
 
@@ -88,7 +88,11 @@ export function findLegacyBashRules(config: PermissionConfig): LegacyBashRule[] 
 }
 
 export function legacyBashWarnings(label: string, rules: readonly LegacyBashRule[] = []): string[] {
-	return rules.map(({ list, index }) => `${label}: unsupported full-command regex in bash.${list} #${index + 1}; ${list === "deny" ? "Bash is blocked" : "allow is inactive"} until replaced or removed`);
+	return rules.map(({ list, index, entry }) => {
+		const regex = isLegacyRegexRule(entry);
+		const kind = regex ? "full-command regex" : "tool-specific Bash argument-set rule";
+		return `${label}: unsupported ${kind} in bash.${list} #${index + 1}; ${regex && list === "deny" ? "Bash is blocked" : `${list} is inactive`} until replaced or removed`;
+	});
 }
 
 export function compilePermissionRules(config: PermissionConfig, scope: BashRuleScope, label: string) {

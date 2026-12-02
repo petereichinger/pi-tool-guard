@@ -9,6 +9,7 @@ import { addPersistentRule, invalidateConfigCache, loadConfigs } from "../extens
 import { recognizeGhGraphqlRequest } from "../extensions/tool-guard/gh-graphql-rule.ts";
 import { compileStoredBashRule, matchingBashRule, storedBashRule } from "../extensions/tool-guard/rule-utils.ts";
 import { invocationFromCommand } from "./fixtures/bash-rules.ts";
+import { bashTui, control } from "./fixtures/rule-tui.ts";
 import type { BashRule } from "../extensions/tool-guard/types.ts";
 
 const query = "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){title author{login}}}}";
@@ -101,15 +102,16 @@ test("unsupported or dynamic GraphQL commands require normal approval", async ()
 test("saving a GraphQL rule in the confirmation flow allows only the approved request shape", async () => {
 	const rules: BashRule[] = [];
 	const config = { allowRules: [], denyRules: [] } as unknown as Awaited<ReturnType<typeof loadConfigs>>;
-	const responses = ["Save allow rule…", "PR variable: number=13310 (Int)  [Exact]", "Any number", "Save & allow"];
+	const responses = ["Save allow rule…"];
 	let saves = 0;
-	const ctx = { cwd: process.cwd(), hasUI: true, ui: {
-		select: async (_title: string, options: string[]) => {
-			const response = responses.shift()!;
-			assert.ok(options.includes(response), `${response} not in ${options}`);
+	const ctx = { cwd: process.cwd(), mode: "tui", hasUI: true, ui: {
+		...bashTui(responses, (screen) => {
 			assert.equal(rules.length, 0);
-			return response;
-		},
+			const { select } = control(screen);
+			select("[Exact] PR variable: number=13310 (Int)");
+			select("Any number");
+			select("Save & allow · Session");
+		}),
 		notify() {},
 	} };
 	assert.equal(await confirmShell(ctx, baseline, rules, [], config, () => saves++), undefined);

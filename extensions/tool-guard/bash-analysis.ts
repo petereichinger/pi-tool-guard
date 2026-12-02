@@ -1,6 +1,7 @@
 import { bashArgumentCommandFromNode, bashArgumentCommandFromRoot, bashArgumentCommandReader, type BashArgumentCommand } from "./bash-argument-rules.ts";
 import { standaloneAssignments } from "./bash-assignment.ts";
 import { expandLiteralBraceArgument, MAX_BRACE_WORDS } from "./bash-brace-expansion.ts";
+import { analyzeBashRemove } from "./bash-remove.ts";
 import { analyzeGitInvocation, type GitAnalysisDetails } from "./git-analysis.ts";
 import { bashCommandContexts, type BashCommandContext, type BashRedirectOwner } from "./bash-context.ts";
 import type { CliCommandFacts } from "./bash-cli-rule.ts";
@@ -432,6 +433,10 @@ async function risksForParsedCommand(command: string, parser: any, depth = 0, cw
 			risk = { ...risk, command: withoutRedirects(segmentNode, detached), originalCommand: rawCommand };
 		}
 		let facts = cliCommandFacts(node, context, separateRedirects, separatedLists);
+		if (facts?.executable === "rm" && context) {
+			const removal = await analyzeBashRemove(facts, context);
+			if (removal) risk.removal = removal;
+		}
 		if (facts?.withoutBraceExpansion && risk.reason === "command arguments use unresolved shell expansion") {
 			risk.reason = "no matching Bash allow rule";
 		}

@@ -1,7 +1,7 @@
 import { isCliRuleBlockedOnlyByGitHelpers, type BashAssignmentFacts, type CliCommandFacts } from "./bash-cli-rule.ts";
 import { matchingBashRule } from "./rule-utils.ts";
 import { systemSetForRule } from "./system-policy.ts";
-import type { BashAnalysis, BashAnalysisEvaluation, BashCommandRisk, BashRule, BashRuleScope, EvaluatedBashCommand, LoadedConfigState } from "./types.ts";
+import type { BashAnalysis, BashAnalysisEvaluation, BashCommandRisk, BashDirectoryAllowScope, BashRule, EvaluatedBashCommand, LoadedConfigState } from "./types.ts";
 
 function evaluateCommandRules(
 	item: BashCommandRisk,
@@ -54,7 +54,7 @@ export function evaluateBashAnalysis(
 	sessionDenyRules: BashRule[],
 	config: LoadedConfigState,
 	pausedSystemSets?: ReadonlySet<string>,
-	directoryAllows?: ReadonlyMap<number, BashRuleScope>,
+	directoryAllows?: ReadonlyMap<number, BashDirectoryAllowScope>,
 ): BashAnalysisEvaluation {
 	const commands = analysis.commands.map((item, index) => {
 		const allowedOnce = allowedOnceIndexes.has(index);

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import test from "node:test";
 
-import { isBashDiscardDestination, isWindowsBashFilePath } from "../extensions/tool-guard/bash-write-redirect.ts";
+import { isBashDiscardDestination } from "../extensions/tool-guard/bash-write-redirect.ts";
+import { isWindowsBashFilePath } from "../extensions/tool-guard/bash-path-entry.ts";
 import { normalizeShellPathForHost, physicalShellPath, shellDirectory } from "../extensions/tool-guard/shell-path.ts";
 
 test("maps MSYS drive paths only on Windows", () => {

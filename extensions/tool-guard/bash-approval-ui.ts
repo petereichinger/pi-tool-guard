@@ -32,7 +32,7 @@ function approvalRows(evaluation: BashAnalysisEvaluation): Row[] {
 		if (item.ruleDecision?.type === "deny") return { ...display, status: `Denied: ${item.reason}`, color: "error" };
 		if (pending.has(item.index)) return { ...display, status: `Approval required: ${item.reason}`, color: "warning" };
 		const scope = item.ruleDecision?.rule.scope ?? item.directoryAllowScope;
-		const label = scope === "system" ? "System" : scope && scopeLabels[scope];
+		const label = scope === "workspace" ? "Workspace" : scope === "system" ? "System" : scope && scopeLabels[scope];
 		return { ...display, status: label ? `Allowed · ${label}` : item.allowedOnce ? "Allowed once" : "Allowed", color: "success" };
 	});
 }
@@ -153,7 +153,10 @@ export async function selectBashApproval(
 ): Promise<Action | undefined> {
 	const rows = approvalRows(evaluation);
 	const target = evaluation.commands.findIndex((item) => item.index === targetIndex);
-	const choices: Action[] = canSave ? ["session", "save", "once", "deny"] : ["once", "save", "deny"];
+	const choices: Action[] = canSave ? ["session"] : ["once"];
+	if (ctx.mode === "tui") choices.push("save");
+	if (canSave) choices.push("once");
+	choices.push("deny");
 	const renderTable = table(rows, target);
 	if (ctx.mode === "tui") {
 		return ctx.ui.custom<Action | undefined>((tui, theme, keys, done) => {

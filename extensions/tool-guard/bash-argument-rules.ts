@@ -1,4 +1,4 @@
-import { parseBashArgumentSet, suggestArgumentSets } from "./bash-argument-sets.ts";
+import { listOptionName, suggestArgumentSets, validListMembers, type BashArgumentSet } from "./bash-argument-sets.ts";
 import { escapeRegExp, fullMatchRegex } from "./regex.ts";
 import { staticShellWord } from "./shell-word.ts";
 import { getBashParser } from "./tree-sitter.ts";
@@ -6,7 +6,7 @@ import { getBashParser } from "./tree-sitter.ts";
 export type BashArgument = { raw: string; value: string; kind?: "number" | "path" | "expansion" };
 export type BashArgumentCommand = { executable: string; arguments: BashArgument[] };
 export type BashArgumentChoice =
-	| { kind: "set"; syntax: "csv-fields" | "jq-fields"; values: string[] }
+	| { kind: "unordered-list"; option: string; form: "separate" | "attached"; format: "csv" | "braces" | "json"; values: string[] }
 	| { kind: "number" }
 	| { kind: "path"; pattern: string }
 	| { kind: "regex" | "expansion-regex"; source: string };
@@ -20,9 +20,11 @@ export type BashArgumentPattern = {
 	arguments: ({ kind: "exact"; raw: string } | BashArgumentChoice | BashArgumentGroup)[];
 	repeat?: BashArgumentRepeat;
 };
+type ArgumentMatcher = (argument: BashArgument, candidate?: BashArgumentSet) => boolean;
+
 export type CompiledBashArgumentPattern = {
 	pattern: BashArgumentPattern;
-	segments: readonly { items: readonly ((argument: BashArgument) => boolean)[]; repeated: boolean; optional?: true }[];
+	segments: readonly { items: readonly ArgumentMatcher[]; repeated: boolean; optional?: true }[];
 	repeatMatches?: (argument: BashArgument) => boolean;
 };
 
@@ -154,20 +156,18 @@ function hasKeys(value: Record<string, unknown>, keys: string[]): boolean {
 	return actual.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
 
-function compileChoice(value: unknown, matchDecodedPath = false): { choice: BashArgumentChoice; matches: (argument: BashArgument) => boolean } {
+function compileChoice(value: unknown, matchDecodedPath = false): { choice: BashArgumentChoice; matches: ArgumentMatcher } {
 	if (!record(value)) throw new Error("Invalid Bash argument choice.");
-	if (value.kind === "set" && hasKeys(value, ["kind", "syntax", "values"]) &&
-		(value.syntax === "csv-fields" || value.syntax === "jq-fields") && Array.isArray(value.values) &&
-		value.values.length > 0 && value.values.every((field) => typeof field === "string" && /^[A-Za-z_][A-Za-z0-9_]*(?![\s\S])/.test(field)) &&
-		new Set(value.values).size === value.values.length) {
-		const syntax = value.syntax;
+	if (value.kind === "set") throw new Error("Unsupported legacy Bash argument set.");
+	if (value.kind === "unordered-list" && hasKeys(value, ["kind", "option", "form", "format", "values"]) &&
+		typeof value.option === "string" && listOptionName.test(value.option) &&
+		(value.form === "separate" || value.form === "attached") &&
+		(value.format === "csv" || value.format === "braces" || value.format === "json") && validListMembers(value.format, value.values)) {
+		const { option, form, format } = value;
 		const values: string[] = [...value.values];
 		const allowed = new Set(values);
-		return {
-			choice: { kind: "set", syntax, values },
-			matches: (argument) => argument.kind !== "expansion" &&
-				parseBashArgumentSet(syntax, argument.value)?.every((field) => allowed.has(field)) === true,
-		};
+		return { choice: { kind: "unordered-list", option, form, format, values },
+			matches: (_argument, candidate) => candidate !== undefined && candidate.values.every((field) => allowed.has(field)) };
 	}
 	if (value.kind === "number" && hasKeys(value, ["kind"])) {
 		const regex = fullMatchRegex("[0-9]+");
@@ -217,7 +217,7 @@ function compileGroupItem(value: unknown, once: boolean): { item: BashGroupItem;
 		};
 	}
 	const compiled = compileChoice(value, true);
-	if (compiled.choice.kind === "set") throw new Error("Set arguments require a fixed recognized position.");
+	if (compiled.choice.kind === "unordered-list") throw new Error("Set arguments require a fixed recognized position.");
 	if (compiled.choice.kind === "expansion-regex") throw new Error("Grouped arguments must have known literal values.");
 	return {
 		item: compiled.choice,
@@ -272,10 +272,19 @@ export function compileBashArgumentPattern(pattern: unknown): CompiledBashArgume
 			throw new Error("Invalid Bash argument repeat bounds.");
 		}
 		const compiled = compileChoice(value.choice);
-		if (compiled.choice.kind === "set") throw new Error("Set arguments require a fixed recognized position.");
+		if (compiled.choice.kind === "unordered-list") throw new Error("Set arguments require a fixed recognized position.");
 		if (compiled.choice.kind === "expansion-regex") throw new Error("Repeated arguments must have known literal values.");
 		repeat = { choice: compiled.choice, min, ...(typeof max === "number" ? { max } : {}) };
 		repeatMatches = (argument) => argument.kind !== "expansion" && !argument.value.startsWith("-") && compiled.matches(argument);
+	}
+	if (entries.some((entry) => entry.kind === "unordered-list")) {
+		if (repeat || entries.some((entry) => entry.kind !== "unordered-list" &&
+			(entry.kind !== "exact" || literalValue(entry.raw) === undefined))) throw new Error("Unordered lists require fixed literal arguments.");
+		for (const [index, entry] of entries.entries()) {
+			if (entry.kind !== "unordered-list" || entry.form !== "separate") continue;
+			const previous = entries[index - 1];
+			if (!previous || previous.kind !== "exact" || literalValue(previous.raw) !== entry.option) throw new Error("Unordered list requires its exact preceding option.");
+		}
 	}
 	if (!repeat && !entries.some((entry) => entry.kind !== "exact")) throw new Error("Select at least one argument.");
 	return {
@@ -363,28 +372,29 @@ export function createBashGroupedArgumentPattern(
 export function matchesBashArgumentPattern(compiled: CompiledBashArgumentPattern, command: BashArgumentCommand): boolean {
 	if (compiled.pattern.executable !== command.executable) return false;
 	const args = command.arguments;
-	const recognized = compiled.pattern.arguments.some(({ kind }) => kind === "set") ? suggestArgumentSets(command) : undefined;
-	const matchesSetPosition = (segmentIndex: number, argIndex: number) => {
-		const entry = compiled.pattern.arguments[segmentIndex];
-		return entry.kind !== "set" || recognized?.get(argIndex)?.syntax === entry.syntax;
-	};
+	const recognized = compiled.pattern.arguments.some(({ kind }) => kind === "unordered-list") ? suggestArgumentSets(command) : undefined;
+
 	const repeat = compiled.pattern.repeat;
 	if (!compiled.pattern.arguments.some(({ kind }) => kind === "group")) {
 		const count = args.length - compiled.segments.length;
 		if (repeat ? count < repeat.min || (repeat.max !== undefined && count > repeat.max) : count !== 0) return false;
-		return compiled.segments.every(({ items }, index) => matchesSetPosition(index, index) && items[0](args[index])) &&
+		return compiled.segments.every(({ items }, index) => {
+			const entry = compiled.pattern.arguments[index];
+			const candidate = recognized?.get(index);
+			return (entry.kind !== "unordered-list" || sameListBinding(entry, candidate)) && items[0](args[index], candidate);
+		}) &&
 			(!repeat || args.slice(compiled.segments.length).every(compiled.repeatMatches!));
 	}
 	let reachable = new Uint8Array(args.length + 1);
 	let next = new Uint8Array(args.length + 1);
 	reachable[0] = 1;
-	for (const [index, segment] of compiled.segments.entries()) {
+	for (const segment of compiled.segments) {
 		if (segment.optional) next.set(reachable);
 		else next.fill(0);
 		const width = segment.items.length;
 		for (let start = 0; start + width <= args.length; start += 1) {
 			if (!(reachable[start] || (segment.repeated && next[start]))) continue;
-			if (matchesSetPosition(index, start) && segment.items.every((matches, offset) => matches(args[start + offset]))) next[start + width] = 1;
+			if (segment.items.every((matches, offset) => matches(args[start + offset]))) next[start + width] = 1;
 		}
 		[reachable, next] = [next, reachable];
 	}
@@ -409,13 +419,10 @@ export function bindBashArgumentPattern(
 			: undefined;
 	}
 	const args = command.arguments;
-	const recognized = compiled.pattern.arguments.some(({ kind }) => kind === "set") ? suggestArgumentSets(command) : undefined;
-	const units = compiled.segments.map((segment, index) => {
+	const units = compiled.segments.map((segment) => {
 		const matches = new Uint8Array(args.length + 1);
-		const entry = compiled.pattern.arguments[index];
 		for (let start = 0; start + segment.items.length <= args.length; start += 1) {
-			if ((entry.kind !== "set" || recognized?.get(start)?.syntax === entry.syntax) &&
-				segment.items.every((match, offset) => match(args[start + offset]))) matches[start] = 1;
+			if (segment.items.every((match, offset) => match(args[start + offset]))) matches[start] = 1;
 		}
 		return matches;
 	});
@@ -467,33 +474,32 @@ export function bindBashArgumentPattern(
 	return bindings;
 }
 
+function sameListBinding(saved: BashArgumentSet, candidate?: BashArgumentSet): candidate is BashArgumentSet {
+	return candidate !== undefined && saved.option === candidate.option && saved.form === candidate.form && saved.format === candidate.format;
+}
+
 export function expandBashArgumentSets(
 	compiled: CompiledBashArgumentPattern,
 	command: BashArgumentCommand,
 ): { pattern: BashArgumentPattern; additions: { index: number; values: string[] }[] } | undefined {
 	const { pattern } = compiled;
-	if (pattern.executable !== command.executable || !pattern.arguments.some(({ kind }) => kind === "set")) return undefined;
-	const recognized = [...suggestArgumentSets(command)];
+	if (pattern.executable !== command.executable || pattern.arguments.length !== command.arguments.length ||
+		!pattern.arguments.some(({ kind }) => kind === "unordered-list")) return undefined;
+	const recognized = suggestArgumentSets(command);
 	const additions: { index: number; values: string[] }[] = [];
-	const used = new Set<number>();
 	const entries = [...pattern.arguments];
 	for (const [index, entry] of pattern.arguments.entries()) {
-		if (entry.kind !== "set") continue;
-		const flag = pattern.arguments[index - 1];
-		if (flag?.kind !== "exact") return undefined;
-		const matches = recognized.filter(([argIndex, set]) => set.syntax === entry.syntax && command.arguments[argIndex - 1]?.raw === flag.raw);
-		if (matches.length !== 1 || used.has(matches[0][0])) return undefined;
-		const [argIndex, candidate] = matches[0];
-		used.add(argIndex);
-		const values = candidate.values.filter((field) => !entry.values.includes(field));
+		if (entry.kind === "exact" && entry.raw === command.arguments[index].raw) continue;
+		if (entry.kind !== "unordered-list") return undefined;
+		const candidate = recognized.get(index);
+		if (!sameListBinding(entry, candidate)) return undefined;
+		const approved = new Set(entry.values);
+		const values = candidate.values.filter((field) => !approved.has(field));
 		if (!values.length) continue;
-		additions.push({ index: argIndex, values });
+		additions.push({ index, values });
 		entries[index] = { ...entry, values: [...entry.values, ...values] };
 	}
-	if (!additions.length) return undefined;
-	const expanded = compileBashArgumentPattern({ ...pattern, arguments: entries });
-	if (!matchesBashArgumentPattern(expanded, command)) return undefined;
-	return { pattern: expanded.pattern, additions };
+	return additions.length ? { pattern: { ...pattern, arguments: entries }, additions } : undefined;
 }
 
 export function formatBashArgumentPattern(pattern: BashArgumentPattern): string {
@@ -503,7 +509,7 @@ export function formatBashArgumentPattern(pattern: BashArgumentPattern): string 
 		if (entry.kind === "wildcard") return "<literal wildcard>";
 		if (entry.kind === "attached-option") return `${entry.name}=<regex ${JSON.stringify(entry.source)}>`;
 		if (entry.kind === "exact") return entry.raw;
-		if (entry.kind === "set") return `<${entry.syntax} ${entry.values.join(",")}>`;
+		if (entry.kind === "unordered-list") return `<${entry.option} ${entry.form} ${entry.format} ${JSON.stringify(entry.values)}>`;
 		if (entry.kind === "number") return "<number>";
 		if (entry.kind === "path") return entry.pattern;
 		return `<${entry.kind === "expansion-regex" ? "expansion regex" : "regex"} ${JSON.stringify(entry.source)}>`;

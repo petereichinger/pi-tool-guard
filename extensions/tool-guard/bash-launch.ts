@@ -69,6 +69,7 @@ export function installControlledBash(pi: ExtensionAPI, authorize?: ControlledBa
 						}
 						if (signal?.aborted) throw new Error("aborted");
 						const reason = await authorize?.({ ctx, toolCallId, command, env: options.env, signal });
+						if (signal?.aborted) throw new Error("aborted");
 						if (reason != null) throw new Error(reason);
 						return local.exec(source, cwd, options);
 					},

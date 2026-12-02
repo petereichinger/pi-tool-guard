@@ -5,11 +5,6 @@ import type { BashCommandRisk, BashInvocation, BashRule, BashRuleList, BashRuleS
 
 export const scopeLabels = { session: "Session", directory: "Directory", repo: "Repo", global: "Global" };
 
-export function updateRuleLabel(source: BashRuleScope, destination: BashRuleScope): string {
-	return source === destination ? `Update rule · ${scopeLabels[source]}` :
-		`Move and update rule · ${scopeLabels[source]} → ${scopeLabels[destination]}`;
-}
-
 const originalStoredRules = new WeakMap<BashRule, StoredBashRule>();
 
 function exactArguments(facts: CliCommandFacts): boolean {
@@ -37,7 +32,8 @@ export function compileStoredBashRule(entry: unknown, scope: BashRuleScope | "sy
 		? entry as Record<string, unknown> : undefined;
 	const description = typeof object?.description === "string" ? object.description : undefined;
 	let rule: BashRule;
-	if (isLegacyBashRule(entry)) throw new Error("Full-command regex rules are unsupported; use structured Bash rules");
+	if (isLegacyRegexRule(entry)) throw new Error("Full-command regex rules are unsupported; use structured Bash rules");
+	if (isLegacyArgumentSetRule(entry)) throw new Error("Tool-specific Bash argument-set rules are unsupported; save a new unordered-list rule");
 	if (object && ("bashCommand" in object || "bashAssignment" in object)) {
 		const cliRule = compileBashDeclarativeRule(object);
 		if (list === "deny" && (scope === "system" || "bashAssignment" in cliRule)) throw new Error("A declarative deny must match a Bash command");
@@ -59,9 +55,18 @@ export function compileStoredBashRule(entry: unknown, scope: BashRuleScope | "sy
 	return rule;
 }
 
-export function isLegacyBashRule(entry: unknown): boolean {
+export function isLegacyRegexRule(entry: unknown): boolean {
 	return typeof entry === "string" ||
 		(entry !== null && typeof entry === "object" && !Array.isArray(entry) && "source" in entry);
+}
+
+function isLegacyArgumentSetRule(entry: unknown): boolean {
+	const args = (entry as { argumentPattern?: { arguments?: unknown } } | undefined)?.argumentPattern?.arguments;
+	return Array.isArray(args) && args.some((argument) => argument?.kind === "set");
+}
+
+export function isLegacyBashRule(entry: unknown): boolean {
+	return isLegacyRegexRule(entry) || isLegacyArgumentSetRule(entry);
 }
 
 export function compileStoredBashRules(

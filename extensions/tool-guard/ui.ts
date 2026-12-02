@@ -1,7 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { dirname } from "node:path";
 import { editShellAllowRuleTui } from "./shell-rule-tui.ts";
-import { editShellAllowRule } from "./shell-rule-ui.ts";
 import { literalControls } from "./rule-editor-tui.ts";
 import { selectBashApproval } from "./bash-approval-ui.ts";
 import { compileStoredBashRule, exactInvocationRule, matchingBashRule, scopeLabels } from "./rule-utils.ts";
@@ -168,7 +167,7 @@ export async function selectBashDecision(
 		}
 	};
 	const canSaveTarget = canSave(targetCommand);
-	const canSaveBatch = evaluation.pendingDangerous.length > 1 && evaluation.pendingDangerous.every(canSave);
+	const canSaveBatch = ctx.mode === "tui" && evaluation.pendingDangerous.length > 1 && evaluation.pendingDangerous.every(canSave);
 	const notices = [
 		canSaveTarget
 			? `Session saves only the target (*).${canSaveBatch ? " For all pending: Save allow rule…" : ""}`
@@ -180,27 +179,12 @@ export async function selectBashDecision(
 		const action = await selectBashApproval(ctx, evaluation, targetIndex, canSaveTarget, notices);
 		if (action === "session") return { type: "save", scope: "session", mode: "exact" };
 		if (action === "once") return { type: "allow-once" };
-		if (action !== "save" || !targetCommand) return { type: "block" };
+		if (action !== "save" || ctx.mode !== "tui" || !targetCommand) return { type: "block" };
 
-		let update = setUpdate;
-		if (setUpdate?.mismatch) {
-			const { previous, current } = setUpdate.mismatch;
-			const action = await selectAction(ctx, `Similar ${setUpdate.scope} rule\n\n${targetCommand.command}\n\nPR number: ${previous} → ${current}`, [
-				{ label: "Review existing rule…", value: "review" },
-				{ label: "Create a new rule…", value: "new" },
-				{ label: "Back", value: "back" },
-			]);
-			if (!action || action === "back") continue;
-			if (action === "new") update = undefined;
-		}
-		const scopes: BashRuleScope[] = ["session"];
-		if (!update || ctx.isProjectTrusted?.()) {
-			scopes.push("directory");
-			if (config.repoLocation) scopes.push("repo");
-		}
+		const scopes: BashRuleScope[] = ["session", "directory"];
+		if (config.repoLocation) scopes.push("repo");
 		scopes.push("global");
-		const editRule = ctx.mode === "tui" ? editShellAllowRuleTui : editShellAllowRule;
-		const decision = await editRule(ctx.ui, targetCommand.command, targetCommand.getArgumentCommand?.(), scopes, canSaveBatch, update);
+		const decision = await editShellAllowRuleTui(ctx.ui, targetCommand.command, targetCommand.getArgumentCommand?.(), scopes, canSaveBatch, setUpdate);
 		if (decision) return decision;
 	}
 }

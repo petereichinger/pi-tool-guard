@@ -1,8 +1,9 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { BashDecisionOutcome } from "./bash-decision-history.ts";
 import { directoryDenial, type DirectoryPolicy } from "./directory-policy.ts";
+import { isInside } from "./path-policy.ts";
 import { formatDisplayedBashCommand } from "./rule-utils.ts";
-import type { BashAnalysis, BashCommandRisk, BashRuleScope, LoadedConfigState } from "./types.ts";
+import type { BashAnalysis, BashCommandRisk, BashDirectoryAllowScope, LoadedConfigState } from "./types.ts";
 import { confirmDirectoryAccess } from "./ui.ts";
 
 export type BashDirectoryFailure = {
@@ -36,12 +37,25 @@ export function deniedBashDirectory(
 			const denied = check(path, [index], command);
 			if (denied) return denied;
 		}
+		for (const { path, recursive } of command.removal?.targets ?? []) {
+			const denied = check(path, [index], command);
+			if (denied) return denied;
+			if (!recursive) continue;
+			const child = config.directoryDenies?.find((root) => isInside(path, root.path));
+			if (child) return {
+				outcome: "denied-directory", path: child.path, indexes: [index],
+				reason: `Directory denied: ${child.path} (inside recursive removal target ${path}); command: ${formatDisplayedBashCommand(command)}`,
+			};
+		}
 	}
 }
 
-function directoryApprovesCommand(command: BashCommandRisk): boolean {
-	const facts = command.cliFacts;
-	return facts?.executable === "cd" && ["none", "read", "discard"].includes(facts.redirects);
+function directoryApprovesCd(command: BashCommandRisk): boolean {
+	return command.cliFacts?.executable === "cd" && hasSupportedRedirects(command);
+}
+
+function hasSupportedRedirects({ cliFacts }: BashCommandRisk): boolean {
+	return cliFacts !== undefined && ["none", "read", "discard"].includes(cliFacts.redirects);
 }
 
 export function bashDirectoryAllows(
@@ -49,12 +63,18 @@ export function bashDirectoryAllows(
 	analysis: BashAnalysis,
 	config: LoadedConfigState,
 	policy: DirectoryPolicy,
-): Map<number, BashRuleScope> {
-	const allows = new Map<number, BashRuleScope>();
+): Map<number, BashDirectoryAllowScope> {
+	const allows = new Map<number, BashDirectoryAllowScope>();
 	for (const [index, command] of analysis.commands.entries()) {
-		if (!command.cdDestination || !directoryApprovesCommand(command)) continue;
-		const state = policy.decision(workspace, command.cdDestination, config);
-		if (state.type === "allowed") allows.set(index, state.scope);
+		if (command.cdDestination && directoryApprovesCd(command)) {
+			const state = policy.decision(workspace, command.cdDestination, config);
+			if (state.type === "allowed") allows.set(index, state.scope);
+		} else if (command.removal?.complete && hasSupportedRedirects(command)) {
+			const states = command.removal.targets.map(({ parent }) => policy.decision(workspace, parent, config));
+			if (states.every((state) => state.type === "allowed" || state.type === "workspace")) {
+				allows.set(index, states.find((state) => state.type === "allowed")?.scope ?? "workspace");
+			}
+		}
 	}
 	return allows;
 }
@@ -82,7 +102,7 @@ export async function nextBashDirectoryApproval(
 		return {
 			indexes, commandIndexes: indexes.filter((candidate) => {
 				const item = analysis.commands[candidate]!;
-				return directoryApprovesCommand(item) || (!path && ["no matching Bash allow rule", "command arguments use unresolved shell expansion"].includes(item.reason));
+				return directoryApprovesCd(item) || (!path && ["no matching Bash allow rule", "command arguments use unresolved shell expansion"].includes(item.reason));
 			}),
 			path, saved: choice.type === "saved-allow",
 		};

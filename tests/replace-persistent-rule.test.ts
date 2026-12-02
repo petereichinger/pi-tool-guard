@@ -36,7 +36,7 @@ for (const scope of ["directory", "repo", "global"] as PersistentBashRuleScope[]
 		invalidateConfigCache();
 		const loaded = await loadConfigs(ctx);
 		const rule = loaded[scope]!.allowRules[1];
-		await updateBashAllowRule(ctx, rule, pattern, scope, [], () => {});
+		await updateBashAllowRule(ctx, rule, pattern, [], () => {});
 		assert.deepEqual(JSON.parse(await readFile(path, "utf8")), {
 			...config,
 			bash: { ...config.bash, allow: [invalid, invocation("before"), { ...original, argumentPattern: pattern }, invocation("after")] },
@@ -73,10 +73,10 @@ test("rejects stale rules, invalid patterns, and deny rules without writing", as
 	const rule = (await loadConfigs(ctx)).directory.allowRules[0];
 	const changed = JSON.stringify({ bash: { allow: [{ argumentPattern: previousPattern, description: "changed" }] } });
 	await writeFile(path, changed);
-	await assert.rejects(updateBashAllowRule(ctx, rule, pattern, "directory", [], () => {}), /no longer exists or has changed/);
-	await assert.rejects(updateBashAllowRule(ctx, rule, {} as BashArgumentPattern, "directory", [], () => {}), /Invalid Bash argument pattern/);
-	await assert.rejects(updateBashAllowRule(ctx, compileStoredBashRule(invocation("test"), "directory", "deny"), pattern, "directory", [], () => {}), /Only Bash allow/);
+	await assert.rejects(updateBashAllowRule(ctx, rule, pattern, [], () => {}), /no longer exists or has changed/);
+	await assert.rejects(updateBashAllowRule(ctx, rule, {} as BashArgumentPattern, [], () => {}), /Invalid Bash argument pattern/);
+	await assert.rejects(updateBashAllowRule(ctx, compileStoredBashRule(invocation("test"), "directory", "deny"), pattern, [], () => {}), /Only Bash allow/);
 	assert.equal(await readFile(path, "utf8"), changed);
-	await assert.rejects(updateBashAllowRule({ ...ctx, isProjectTrusted: () => false }, rule, pattern, "directory", [], () => {}), /untrusted project/);
+	await assert.rejects(updateBashAllowRule({ ...ctx, isProjectTrusted: () => false }, rule, pattern, [], () => {}), /untrusted project/);
 	assert.equal(await readFile(path, "utf8"), changed);
 });

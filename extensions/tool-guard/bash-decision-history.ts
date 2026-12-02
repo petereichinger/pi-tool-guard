@@ -1,4 +1,4 @@
-import type { BashAnalysisEvaluation, BashRule, BashRuleScope } from "./types.ts";
+import type { BashAnalysisEvaluation, BashDirectoryAllowScope, BashRule, BashRuleScope } from "./types.ts";
 
 export const BASH_HISTORY_ENTRY_TYPE = "tool-guard:bash-decision";
 
@@ -18,7 +18,7 @@ export type BashDecisionOutcome = typeof BASH_DECISION_OUTCOMES[number];
 type ItemDecision = typeof BASH_ITEM_DECISIONS[number];
 
 export type BashDecisionRule = {
-	scope: BashRuleScope | "system";
+	scope: BashDirectoryAllowScope | "system";
 	kind: typeof BASH_RULE_KINDS[number];
 	id?: string;
 };

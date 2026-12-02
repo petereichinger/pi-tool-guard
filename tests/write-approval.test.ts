@@ -345,6 +345,79 @@ function sessionEntry(data: unknown): Entry {
 	return { type: "custom", customType: SESSION_RULES_ENTRY_TYPE, data: { version: 1, ...data as object } };
 }
 
+test("POSIX rm uses workspace and scoped folder approvals for every literal target", posixRedirects, async (t) => {
+	const f = await fixture(t);
+	const allowed = join(f.outside, "allowed");
+	await mkdir(allowed);
+	const guard = await f.start([sessionEntry({ write: {
+		allowDirectories: [allowed],
+		allowPaths: [{ kind: "exact", pattern: join(f.outside, "exact") }],
+	} })], false);
+	for (const command of ["rm file", "rm -rf dir", "rm -f -- 'space name' ../outside/allowed/file", "cd ../outside/allowed && rm file"]) {
+		assert.equal(await guard.bash(command), undefined, command);
+	}
+	for (const command of ["rm ../outside/exact", "rm file ../outside/other", "rm -rf ../outside/allowed", "rm -rf ../outside/allowed ../outside/other"]) {
+		assert.equal((await guard.bash(command))?.block, true, command);
+	}
+	const { records } = JSON.parse(buildBashHistoryExport(guard.ctx as any, { all: true }));
+	assert.deepEqual(records.find(({ command }: { command: string }) => command === "rm file")?.items[0]?.rule, { scope: "workspace", kind: "directory" });
+});
+
+test("POSIX rm directory and Bash denies override automatic and exact command allows", posixRedirects, async (t) => {
+	const f = await fixture(t);
+	const denied = join(f.cwd, "tree", "blocked");
+	await mkdir(denied, { recursive: true });
+	await mkdir(join(f.agentDir, "extensions"));
+	await writeFile(join(f.agentDir, "extensions", "tool-guard.json"), JSON.stringify({ directory: { deny: [denied] } }));
+	invalidateConfigCache();
+	const guard = await f.start([sessionEntry({ bash: {
+		allow: [invocation("rm", "-rf", "tree"), invocation("rm", "tree/blocked/file")],
+		deny: [invocation("rm", "other")],
+	} })], false);
+	for (const command of ["rm -rf tree", "rm tree/blocked/file", "rm missing-parent/file tree/blocked/file"]) {
+		assert.match((await guard.bash(command))?.reason ?? "", /Directory denied/, command);
+	}
+	assert.match((await guard.bash("rm other"))?.reason ?? "", /denied by/);
+	assert.equal(guard.selections.length, 0);
+});
+
+test("POSIX rm does not automatically approve unknown targets or unsupported options", posixRedirects, async (t) => {
+	const f = await fixture(t);
+	const guard = await f.start([], false);
+	for (const command of ["rm *.txt", "rm \"$TARGET\"", "rm {a,b}", "rm --unknown file", "rm file -f", "rm -rf /", "rm -rf .", "rm", "command rm file", "/bin/rm file"]) {
+		assert.equal((await guard.bash(command))?.block, true, command);
+	}
+});
+
+test("POSIX rm resolves symlink parents but unlinks final symlinks without traversing them", posixRedirects, async (t) => {
+	const f = await fixture(t);
+	await symlink(f.outside, join(f.cwd, "link"));
+	await symlink(f.cwd, join(f.outside, "inside-link"));
+	const guard = await f.start([], false);
+	assert.equal(await guard.bash("rm link"), undefined);
+	assert.equal((await guard.bash("rm link/file"))?.block, true);
+	assert.equal((await guard.bash("rm -rf link/"))?.block, true);
+	assert.equal(await guard.bash("rm ../outside/inside-link/file"), undefined);
+	assert.equal(await guard.bash("rm link/../project/file"), undefined);
+	assert.equal((await guard.bash("rm ../outside/inside-link"))?.block, true);
+});
+
+test("POSIX rm automatic approval does not approve output redirects", posixRedirects, async (t) => {
+	const f = await fixture(t);
+	const guard = await f.start([], false);
+	assert.equal(await guard.bash("rm file > report"), undefined);
+	assert.equal((await guard.bash("rm file > ../outside/report"))?.block, true);
+	const allowed = await f.start([sessionEntry({ write: { allowPaths: [{ kind: "exact", pattern: join(f.outside, "report") }] } })], false);
+	assert.equal(await allowed.bash("rm file > ../outside/report"), undefined);
+	assert.equal((await allowed.bash("rm ../outside/report > report"))?.block, true);
+});
+
+test("Windows does not automatically approve rm from directory policy", { skip: process.platform !== "win32" }, async (t) => {
+	const f = await fixture(t);
+	const guard = await f.start([], false);
+	assert.equal((await guard.bash("rm -rf file"))?.block, true);
+});
+
 test("Bash command and redirect approvals are independent", async (t) => {
 	const f = await fixture(t);
 	const guard = await f.start();

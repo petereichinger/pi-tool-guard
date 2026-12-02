@@ -2,77 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { getKeybindings, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { compileBashArgumentPattern, createBashArgumentPattern, matchesBashArgumentPattern, parseBashArgumentCommand, type BashArgumentChoice } from "../extensions/tool-guard/bash-argument-rules.ts";
-import { suggestArgumentSets } from "../extensions/tool-guard/bash-argument-sets.ts";
+import { compileBashArgumentPattern, matchesBashArgumentPattern, parseBashArgumentCommand } from "../extensions/tool-guard/bash-argument-rules.ts";
 import { editShellAllowRuleTui } from "../extensions/tool-guard/shell-rule-tui.ts";
-import { editShellAllowRule } from "../extensions/tool-guard/shell-rule-ui.ts";
 import { editWriteAllowRuleTui } from "../extensions/tool-guard/write-rule-tui.ts";
 import { analyzeBash } from "../extensions/tool-guard/bash-analysis.ts";
 import { confirmShell } from "../extensions/tool-guard/bash-confirm.ts";
 import { selectBashDecision } from "../extensions/tool-guard/ui.ts";
 import type { BashRule, LoadedConfigState } from "../extensions/tool-guard/types.ts";
 
-type Custom = ExtensionContext["ui"]["custom"];
-type Screen = Awaited<ReturnType<Parameters<Custom>[0]>>;
-
-function customUI(use: (screen: Screen, isClosed: () => boolean) => void, fg = (_color: string, text: string) => text, message = "Review shell allow rule"): Pick<ExtensionContext["ui"], "custom"> {
-	return {
-		async custom(factory, options) {
-			assert.deepEqual(options?.blocked, { kind: "permission", message });
-			const { promise, resolve } = Promise.withResolvers<Parameters<Parameters<typeof factory>[3]>[0]>();
-			let closed = false;
-			const screen = await factory({ terminal: { rows: 24 }, requestRender() {} } as any, { fg } as any, getKeybindings() as any, (result) => {
-				closed = true;
-				resolve(result);
-			});
-			use(screen, () => closed);
-			assert.ok(closed, "The test should close the rule editor");
-			return promise;
-		},
-	};
-}
-
-const down = "\x1b[B";
-const up = "\x1b[A";
-const enter = "\r";
-const ctrlEnter = "\x1b[13;5u";
-const tab = "\t";
-const backTab = "\x1b[Z";
-const esc = "\x1b";
-const paste = (text: string) => `\x1b[200~${text}\x1b[201~`;
-const right = "\x1b[C";
-const left = "\x1b[D";
-const pageDown = "\x1b[6~";
-
-function bashApprovalWithEditor(
-	ui: Pick<ExtensionContext["ui"], "custom">,
-	approve: (screen: Screen) => void,
-): Pick<ExtensionContext["ui"], "custom"> {
-	const approval = customUI(approve, undefined, "Allow bash command?");
-	return { custom: (factory, options) => (options?.blocked?.message === "Allow bash command?" ? approval : ui).custom(factory, options) };
-}
-
-function control(screen: Screen) {
-	const content = () => stripTerminalSequences(screen.render(100).join("\n"))
-		.replace(/^(> |  )(\[[^\n]*?\]) +/gm, "$1$2 ");
-	return {
-		press: (...keys: string[]) => keys.forEach((key) => screen.handleInput!(key)),
-		view: content,
-		rows: () => content().split("\n")
-			.filter((line) => /^(?:> |  (?!Scope   ))/.test(line)).map((line) => line.slice(2)),
-		select: (label: string) => {
-			for (let i = 0; i < 100; i++) {
-				const selected = content().split("\n").find((line) => line.startsWith("> "))?.slice(2);
-				if (selected === label || (selected?.startsWith(label) && selected.slice(label.length).trim() === "[Ctrl+Enter]")) {
-					screen.handleInput!(enter);
-					return;
-				}
-				screen.handleInput!(down);
-			}
-			assert.fail(`Menu row not found: ${label}`);
-		},
-	};
-}
+import { bashApprovalWithEditor, control, customUI, down, up, enter, ctrlEnter, tab, backTab, esc, paste, right, left, pageDown } from "./fixtures/rule-tui.ts";
 
 test("write rule editor shares scope navigation, keeps separate drafts, and rejects a nonmatching pattern", async () => {
 	const target = "/notes/project/todo.md";
@@ -140,41 +78,9 @@ for (const modes of [[], ["Any number"], ["Any number", "Exact"]]) {
 		});
 	});
 
-	test(`select fallback GraphQL separates request fields and saves ${label}`, async () => {
-		const responses = modes.flatMap((mode, index) => [
-			`PR variable: number=13310 (Int)  [${index ? modes[index - 1] : "Exact"}]`, mode,
-		]);
-		responses.push("Save & allow");
-		let current = "Exact";
-		const result = await editShellAllowRule({
-			select: async (_title, options) => {
-				const choice = responses.shift()!;
-				assert.ok(options.includes(choice), `${choice} not in ${options}`);
-				if (choice === "Exact" || choice === "Any number") {
-					assert.deepEqual(options, ["Exact", "Any number", "Back"]);
-					current = choice;
-				} else {
-					assert.deepEqual(options.slice(0, 4), [
-						"Host: github.com  [Exact]",
-						"Repository: octocat/example  [Exact]",
-						`Query: ${normalizedGraphqlQuery}  [Exact]`,
-						`PR variable: number=13310 (Int)  [${current}]`,
-					]);
-					assert.equal(options.some((option) => option.startsWith("Argument ")), false);
-				}
-				return choice;
-			},
-			editor: async () => { throw new Error("GraphQL number matching must not open a text editor"); },
-		}, graphqlCommand, await parseBashArgumentCommand(graphqlCommand), ["session"], false);
-		assert.deepEqual(result, {
-			type: "save", scope: "session", mode: "graphql",
-			pattern: { kind: "gh-graphql", host: "github.com", owner: "octocat", repo: "example", query: normalizedGraphqlQuery, number },
-		});
-		assert.deepEqual(responses, []);
-	});
 }
 
-test("TUI and fallback make one exact flag optional without widening the rest", async () => {
+test("TUI makes one exact flag optional without widening the rest", async () => {
 	const command = "fd -H -d 3 . ~/docs";
 	const parsed = await parseBashArgumentCommand(command);
 	const tui = customUI((screen) => {
@@ -183,17 +89,7 @@ test("TUI and fallback make one exact flag optional without widening the rest", 
 		select("Make flag optional");
 		press(ctrlEnter);
 	});
-	const responses = ["Argument 1: -H  [Exact]", "Make flag optional", "Save & allow"];
-	const fallback = {
-		async select(_title: string, options: string[]) {
-			const response = responses.shift()!;
-			assert.ok(options.includes(response), `${response} not in ${options}`);
-			return response;
-		},
-		async editor() { assert.fail("Unexpected regex editor"); },
-	};
 	const result = await editShellAllowRuleTui(tui, command, parsed, ["session"], false);
-	assert.deepEqual(await editShellAllowRule(fallback, command, parsed, ["session"], false), result);
 	assert.ok(result?.type === "save" && result.mode === "arguments");
 	const compiled = compileBashArgumentPattern(JSON.parse(JSON.stringify(result.pattern)));
 	for (const source of [command, "fd -d 3 . ~/docs"]) {
@@ -406,275 +302,57 @@ test("TUI path group patterns constrain each repeated path to the selected direc
 	]) assert.equal(matchesBashArgumentPattern(compiled, (await parseBashArgumentCommand(source))!), false, source);
 });
 
-for (const operation of ["view 13310", "list"] as const) {
-	test(`TUI Bash approval creates and extends approved sets for gh pr ${operation}`, async () => {
-		const rules: BashRule[] = [];
-		const config = { allowRules: [], denyRules: [] } as unknown as LoadedConfigState;
-		let prompts = 0;
-		let editors = 0;
-		let saves = 0;
-		const editor = customUI((screen) => {
-			const { view, select } = control(screen);
-			if (++editors === 1) {
-				assert.match(view(), /\[Approved set\] +--json state,title/);
-				assert.match(view(), /\[Approved set\] +--jq '\{state,title\}'/);
-				select("Save & allow · Session");
-			} else {
-				assert.match(view(), /\[Approved set\] +--json state,body +Add: body/);
-				assert.match(view(), /\[Approved set\] +--jq '\{state,body\}' +Add: body/);
-				select("Update rule · Session");
-			}
-		});
-		const ui = { ...bashApprovalWithEditor(editor, (screen) => {
-			prompts++;
-			control(screen).press(down, enter);
-		}), notify() {} };
-		const run = (options: string, hasUI = true) => confirmShell({ cwd: process.cwd(), mode: "tui", hasUI, ui },
-			`gh pr ${operation} ${options}`, rules, [], config, () => { saves++; });
-
-		assert.equal(await run("--json state,title --jq '{state,title}'"), undefined);
-		assert.equal(rules.length, 1);
-		assert.equal(rules[0]!.invocation, undefined);
-		assert.equal(await run("--json title,state --jq '{title}'", false), undefined);
-		assert.equal((await run("--json state,body --jq '{state,body}'", false))?.block, true);
-		assert.equal(await run("--json state,body --jq '{state,body}'"), undefined);
-		assert.equal(rules.length, 1);
-		assert.equal(await run("--json body,title --jq '{body,title}'", false), undefined);
-		assert.equal((await run("--json body,title --jq '{title: .body}'", false))?.block, true);
-		assert.deepEqual({ prompts, editors, saves }, { prompts: 2, editors: 2, saves: 2 });
-	});
-}
-
-test("TUI aligns new approved-set values beside the affected arguments", async () => {
-	const command = "gh pr view 13310 --json state,title --jq '{state,title}'";
-	const parsed = (await parseBashArgumentCommand(command))!;
-	const ui = customUI((screen) => {
-		const { view, select } = control(screen);
-		const lines = view().split("\n");
-		const json = lines.find((line) => line.includes("[Approved set]") && line.includes("--json"));
-		const jq = lines.find((line) => line.includes("[Approved set]") && line.includes("--jq"));
-		assert.match(json ?? "", /--json state,title\s+Add: title$/);
-		assert.match(jq ?? "", /--jq '\{state,title\}'\s+Add: title$/);
-		assert.equal(json!.indexOf("Add:"), jq!.indexOf("Add:"));
-		assert.equal(lines.filter((line) => line.includes("Add: title")).length, 2);
-		assert.ok(screen.render(24).every((line) => visibleWidth(line) <= 24));
-		assert.match(view(), /^> Update rule · Session\s+\[Ctrl\+Enter\]$/m);
-		assert.doesNotMatch(view(), /Save & allow|Save exact command|Save as new rule|Advanced…|Allow and update rule/);
-		select("Update rule · Session");
-	});
-	const result = await editShellAllowRuleTui(ui, command, parsed, ["session"], false, {
-		pattern: createBashArgumentPattern(parsed, suggestArgumentSets(parsed)),
-		scope: "session", additions: [{ index: 4, argument: "--json", values: ["title"] }, { index: 6, argument: "--jq", values: ["title"] }],
-	});
-	assert.deepEqual(result, { type: "expand-set-rule", scope: "session" });
-});
-
-test("TUI update starts at the source scope and Ctrl+Enter updates without editing conditions", async () => {
+test("TUI unordered lists require explicit selection", async () => {
 	const command = "gh pr view 13310 --json state,title";
 	const parsed = (await parseBashArgumentCommand(command))!;
-	const ui = customUI((screen, isClosed) => {
-		const { press, view, rows } = control(screen);
-		assert.match(view(), /Scope\s+\[Global\] \[Directory\] \[Repo\] \[Session\]/);
-		assert.match(view(), /^> Update rule · Directory\s+\[Ctrl\+Enter\]$/m);
-		assert.equal(rows().filter((label) => /^(?:Update|Move and update|Save)/.test(label)).length, 1);
-		assert.doesNotMatch(view(), /Advanced…|Allow all pending/);
-		press(up, enter);
-		assert.equal(isClosed(), false);
-		assert.match(view(), /--json state,title\nAdd: title/);
-		assert.deepEqual(rows(), ["Back"]);
-		assert.doesNotMatch(view(), /Custom regex|Keep exact|Wildcard|Pattern:/);
-		press(esc, up);
-		assert.match(view(), /^> \[Exact\] 13310$/m);
-		press(enter);
-		assert.ok(rows().includes("Any number"));
-		assert.ok(rows().includes("Custom regex…"));
-		press(esc);
-		assert.match(view(), /^> \[Exact\] 13310$/m);
-		press(ctrlEnter);
-	});
-	const result = await editShellAllowRuleTui(ui, command, parsed, ["session", "directory", "global"], true, {
-		pattern: createBashArgumentPattern(parsed, suggestArgumentSets(parsed)),
-		scope: "directory", additions: [{ index: 4, argument: "--json", values: ["title"] }],
-	});
-	assert.deepEqual(result, { type: "expand-set-rule", scope: "directory" });
-});
-
-test("TUI update scope cycling labels a whole-rule move and retains inline additions", async () => {
-	const command = "gh pr view 13310 --json state,title";
-	const parsed = (await parseBashArgumentCommand(command))!;
+	const exact = customUI((screen) => control(screen).press(ctrlEnter));
+	assert.deepEqual(await editShellAllowRuleTui(exact, command, parsed, ["session"], false), { type: "save", scope: "session", mode: "exact" });
 	const ui = customUI((screen) => {
-		const { press, view, rows } = control(screen);
-		press(tab);
-		assert.match(view(), /^> Move and update rule · Session → Global\s+\[Ctrl\+Enter\]$/m);
-		assert.match(view(), /(?:entire|whole) rule/i);
-		assert.match(view(), /previously approved/i);
-		assert.match(view(), /--json state,title\s+Add: title/);
-		assert.equal(rows().filter((label) => /^(?:Update|Move and update|Save)/.test(label)).length, 1);
-		assert.doesNotMatch(view(), /Save as new rule|Advanced…|Save & allow/);
-		press(tab);
-		assert.match(view(), /^> Move and update rule · Session → Directory\s+\[Ctrl\+Enter\]$/m);
-		press(tab);
-		assert.match(view(), /^> Update rule · Session\s+\[Ctrl\+Enter\]$/m);
-		press(tab, ctrlEnter);
+		const { select, view } = control(screen);
+		select("[Exact] state,title");
+		select("Match as unordered list");
+		assert.match(view(), /\[Unordered list\]/);
+		select("Save & allow · Session");
 	});
-	const result = await editShellAllowRuleTui(ui, command, parsed, ["session", "directory", "global"], false, {
-		pattern: createBashArgumentPattern(parsed, suggestArgumentSets(parsed)),
-		scope: "session", additions: [{ index: 4, argument: "--json", values: ["title"] }],
-	});
-	assert.deepEqual(result, { type: "expand-set-rule", scope: "global" });
+	const result = await editShellAllowRuleTui(ui, command, parsed, ["session"], false);
+	assert.ok(result?.type === "save" && result.mode === "arguments");
+	assert.ok(result.pattern.arguments.some((arg) => arg.kind === "unordered-list"));
 });
 
-test("TUI similar rule review highlights the mismatch and disables save until edited", async () => {
-	const command = "gh pr view 13311 --json state";
-	const parsed = (await parseBashArgumentCommand(command))!;
-	const pattern = createBashArgumentPattern(parsed, suggestArgumentSets(parsed));
-	pattern.arguments[2] = { kind: "exact", raw: "13310" };
-	const ui = customUI((screen, isClosed) => {
-		const { press, view, select } = control(screen);
-		assert.match(view(), /^> \[Exact\] 13311\s+Saved: 13310$/m);
-		assert.match(view(), /Update rule · Session \(resolve mismatch first\)/);
-		assert.doesNotMatch(view(), /Ctrl\+Enter/);
-		press(ctrlEnter);
-		assert.equal(isClosed(), false);
-		select("Update rule · Session (resolve mismatch first)");
-		assert.equal(isClosed(), false);
-		press(up, up, enter);
-		assert.match(view(), /Replace exact value with 13311/);
-		select("Any number");
-		assert.match(view(), /^> \[Any number\] 13311$/m);
-		press(ctrlEnter);
-	});
-	const result = await editShellAllowRuleTui(ui, command, parsed, ["session"], false, {
-		scope: "session", pattern, additions: [], mismatch: { index: 2, patternIndex: 2, previous: "13310", current: "13311" },
-	});
-	assert.ok(result?.type === "expand-set-rule" && result.pattern);
-	assert.deepEqual(result.pattern.arguments[2], { kind: "number" });
-});
-
-test("TUI update edits a number on main and preserves unrelated conditions", async () => {
-	const command = "gh pr view 13310 --json state,title --repo org/repo --jq '{state}'";
-	const parsed = (await parseBashArgumentCommand(command))!;
-	const choices = suggestArgumentSets(parsed);
-	choices.get(4)!.values.push("body");
-	const pattern = createBashArgumentPattern(parsed, new Map<number, BashArgumentChoice>([
-		...choices,
-		[6, { kind: "regex", source: "org/[a-z]+" } as const],
-	]));
-	const before = structuredClone(pattern);
-	const ui = customUI((screen, isClosed) => {
-		const { press, view, rows, select } = control(screen);
-		assert.match(view(), /^  \[Exact\] 13310$/m);
-		select("[Exact] 13310");
-		assert.ok(rows().includes("Any number"));
-		select("Any number");
-		assert.equal(isClosed(), false);
-		assert.match(view(), /^> \[Any number\] 13310$/m);
-		assert.match(view(), /--json state,title\s+Add: title/);
-		assert.equal(rows().filter((label) => /^(?:Update|Move and update|Save)/.test(label)).length, 1);
-		assert.doesNotMatch(view(), /Save & allow|Advanced…/);
-		press(tab);
-		select("[Any number] 13310");
-		press(esc);
-		assert.match(view(), /^> \[Any number\] 13310$/m);
-		select("Move and update rule · Session → Directory");
-	});
-	const result = await editShellAllowRuleTui(ui, command, parsed, ["session", "directory"], false, {
-		scope: "session", pattern, additions: [{ index: 4, argument: "--json", values: ["title"] }],
-	});
-	const expected = structuredClone(before);
-	expected.arguments[2] = { kind: "number" };
-	assert.deepEqual(result, { type: "expand-set-rule", scope: "directory", pattern: expected });
-	assert.deepEqual(pattern, before);
-});
-
-test("TUI updates a bound option group without changing its flag or field set", async () => {
-	const command = "gh pr list --label docs --label tests --json state,title";
-	const parsed = (await parseBashArgumentCommand(command))!;
-	const exact = createBashArgumentPattern(parsed, suggestArgumentSets(parsed));
-	const pattern = { ...exact, arguments: [...exact.arguments] };
-	pattern.arguments.splice(2, 4, { kind: "group", items: [{ kind: "exact", raw: "--label" }, { kind: "regex", source: "docs|tests" }] });
+test("TUI exposes grouped unordered-list candidates without combining group rules", async () => {
+	const command = "tool --tag=a,b --tag=c,d";
 	const ui = customUI((screen) => {
-		const { view, select } = control(screen);
-		select("[Regex: /docs|tests/] --label docs --label tests");
-		select("Wildcard (.*)");
-		assert.match(view(), /\[Wildcard\] --label docs --label tests/);
-		assert.match(view(), /Edited conditions apply to all approved values/);
-		select("Update rule · Session");
+		const { select, rows } = control(screen);
+		select("[Exact list] --tag=a,b --tag=c,d");
+		select("Edit individually…");
+		select("[Exact] --tag=a,b");
+		select("Match as unordered list");
+		select("[Exact] --tag=c,d");
+		assert.ok(rows().includes("Match as unordered list"));
+		assert.ok(!rows().includes("Custom regex…"));
+		select("Match as unordered list");
+		select("Save & allow · Session");
 	});
-	const result = await editShellAllowRuleTui(ui, command, parsed, ["session"], false, {
-		scope: "session", pattern, additions: [{ index: 7, argument: "--json", values: ["title"] }],
-	});
-	assert.ok(result?.type === "expand-set-rule" && result.pattern);
-	const compiled = compileBashArgumentPattern(result.pattern);
-	assert.equal(matchesBashArgumentPattern(compiled, (await parseBashArgumentCommand("gh pr list --label ui --json title"))!), true);
-	assert.equal(matchesBashArgumentPattern(compiled, (await parseBashArgumentCommand("gh pr list --author ui --json title"))!), false);
-	assert.deepEqual(result.pattern.arguments.at(-1), pattern.arguments.at(-1));
+	const result = await editShellAllowRuleTui(ui, command, await parseBashArgumentCommand(command), ["session"], false);
+	assert.ok(result?.type === "save" && result.mode === "arguments");
+	assert.equal(result.pattern.arguments.filter((arg) => arg.kind === "unordered-list").length, 2);
 });
 
-test("RPC update edits a uniquely bound numeric argument and preserves other conditions", async () => {
-	const command = "gh pr view 13310 --json state,title --repo org/repo";
+test("TUI shows decoded additions and update only the original scope", async () => {
+	const command = `tool --fields='["old","new,value",""]'`;
 	const parsed = (await parseBashArgumentCommand(command))!;
-	const pattern = createBashArgumentPattern(parsed, new Map<number, BashArgumentChoice>([
-		...suggestArgumentSets(parsed),
-		[6, { kind: "regex", source: "org/[a-z]+" } as const],
-	]));
-	const before = structuredClone(pattern);
-	const responses = ["Argument 3: 13310  [Exact]", "Any number", "Update rule · Session"];
-	const result = await editShellAllowRule({
-		select: async (_title, options) => {
-			const choice = responses.shift()!;
-			assert.ok(options.includes(choice), `${choice} not in ${options}`);
-			if (choice === "Update rule · Session") {
-				assert.ok(options.includes("Argument 3: 13310  [Any number]"));
-				assert.equal(options.filter((label) => /^(?:Update|Move and update|Save)/.test(label)).length, 1);
-			}
-			return choice;
-		},
-		editor: async () => { throw new Error("Number matching must not open a text editor"); },
-	}, command, parsed, ["session"], false, {
-		scope: "session", pattern, additions: [{ index: 4, argument: "--json", values: ["title"] }],
+	const update = { scope: "directory" as const,
+		additions: [{ index: 0, argument: "--fields", values: ["new,value", ""] }] };
+	const ui = customUI((screen) => {
+		const { press, view } = control(screen);
+		assert.match(view(), /\[Unordered list\] +--fields=/);
+		assert.match(view(), /Add: "new,value", ""/);
+		press(tab);
+		assert.match(view(), /Update rule · Directory/);
+		press(ctrlEnter);
 	});
-	const expected = structuredClone(before);
-	expected.arguments[2] = { kind: "number" };
-	assert.deepEqual(result, { type: "expand-set-rule", scope: "session", pattern: expected });
-	assert.deepEqual(pattern, before);
-	assert.deepEqual(responses, []);
-});
+	assert.deepEqual(await editShellAllowRuleTui(ui, command, parsed, ["session", "directory", "global"], true, update), { type: "expand-set-rule" });
 
-test("RPC update starts at the source scope and moves only through the scope row", async () => {
-	const command = "gh pr view 13310 --json state,title";
-	const parsed = (await parseBashArgumentCommand(command))!;
-	let calls = 0;
-	const result = await editShellAllowRule({
-		select: async (title, options) => {
-			calls++;
-			if (calls === 1) {
-				assert.ok(options.includes("Scope: directory"));
-				assert.ok(options.includes("Update rule · Directory"));
-				assert.match([title, ...options].join("\n"), /(?:--json.*(?:add|Add):? title)/);
-				assert.equal(options.some((label) => /Save & allow|Save as new rule|Advanced|Allow all pending|Allow and update/.test(label)), false);
-				return "Scope: directory";
-			}
-			if (calls === 2) {
-				assert.deepEqual(options, ["session", "directory", "global"]);
-				return "global";
-			}
-			assert.equal(calls, 3);
-			assert.ok(options.includes("Scope: global"));
-			assert.ok(options.includes("Move and update rule · Directory → Global"));
-			assert.match(title, /(?:entire|whole) rule/i);
-			assert.match(title, /previously approved/i);
-			assert.equal(options.filter((label) => /^(?:Update|Move and update|Save)/.test(label)).length, 1);
-			assert.equal(options.some((label) => /Save & allow|Save as new rule|Advanced|Allow all pending/.test(label)), false);
-			return "Move and update rule · Directory → Global";
-		},
-		editor: async () => { throw new Error("Update-only mode must not edit conditions"); },
-	}, command, parsed, ["session", "directory", "global"], true, {
-		pattern: createBashArgumentPattern(parsed, suggestArgumentSets(parsed)),
-		scope: "directory", additions: [{ index: 4, argument: "--json", values: ["title"] }],
-	});
-	assert.deepEqual(result, { type: "expand-set-rule", scope: "global" });
-	assert.equal(calls, 3);
 });
 
 test("TUI applies the built-in URL pattern without opening an editor", async () => {
@@ -1027,83 +705,67 @@ test("RPC permission prompts can inspect a full command and return without appro
 	assert.equal(requests[0], requests[3]);
 });
 
-test("the batch session option uses the pending command indicators", async () => {
+test("the terminal batch session option uses the pending command indicators", async () => {
 	const commands = await Promise.all(["pwd", "npm install foo", "npm test", "already allowed"].map(async (command, index) => ({
 		cliFacts: (await analyzeBash(command, process.cwd())).commands[0]!.cliFacts,
 		command, index, name: command.split(" ")[0]!,
 		reason: ["not shown", "no matching Bash allow rule", "test approval", "not shown"][index]!, allowedOnce: index === 3,
 	})));
-	let title = "";
-	let calls = 0;
+	const editor = customUI((screen) => {
+		const { select } = control(screen);
+		select("Advanced…");
+		select("Allow all pending for this session (exact commands)");
+	});
+	const ui = bashApprovalWithEditor(editor, (screen) => {
+		const text = stripTerminalSequences(screen.render(120).join("\n"));
+		assert.match(text, /^.\* npm install foo +Approval required: no matching Bash allow rule$/m);
+		assert.match(text, /^   npm test +Approval required: test approval$/m);
+		assert.doesNotMatch(text, /not shown/);
+		assert.match(text, /^   pwd +Allowed$/m);
+		assert.match(text, /^   already allowed +Allowed once$/m);
+		assert.match(text, /For all pending: Save allow rule…/);
+		control(screen).press(down, enter);
+	});
 	const decision = await selectBashDecision(
-		{ ui: { select: async (value: string, options: string[]) => {
-			calls++;
-			if (calls === 1) {
-				title = value;
-				assert.deepEqual(options, ["Allow for this session", "Save allow rule…", "Allow once", "Deny", "Inspect command…"]);
-				return "Save allow rule…";
-			}
-			assert.ok(options.includes("Allow all pending for this session (exact commands)"));
-			return "Allow all pending for this session (exact commands)";
-		} } },
-		{ commands, pendingDangerous: commands.slice(1, 3) },
+		{ mode: "tui", ui }, { commands, pendingDangerous: commands.slice(1, 3) },
 		{ parserAvailable: true, commands }, 1, {} as any,
 	);
 	assert.deepEqual(decision, { type: "allow-session" });
-	assert.equal(calls, 2);
-	assert.match(title, /^ \* npm install foo +Approval required: no matching Bash allow rule$/m);
-	assert.match(title, /^   npm test +Approval required: test approval$/m);
-	assert.doesNotMatch(title, /not shown/);
-	assert.match(title, /^   pwd +Allowed$/m);
-	assert.match(title, /^   already allowed +Allowed once$/m);
-	assert.doesNotMatch(title, /\[remember for session\]/);
 });
 
-test("RPC rule creation offers no whole-command regex editor", async () => {
-	const requests: Array<{ title: string; options: string[] }> = [];
-	const responses = ["Save allow rule…", "Save & allow"];
-	const evaluatedCommand = {
-		...(await analyzeBash("npm install foo")).commands[0]!,
-		index: 0, reason: "unknown command", allowedOnce: false,
-	};
+test("RPC offers exact session approval but no editor or batch action", async () => {
+	const commands = await Promise.all(["tool inspect", "tool check"].map(async (command, index) => ({
+		...(await analyzeBash(command)).commands[0]!,
+		index, reason: "unknown command", allowedOnce: false,
+		getArgumentCommand: () => assert.fail("Exact approval must not parse editor arguments"),
+	})));
+	let prompts = 0;
 	const decision = await selectBashDecision(
 		{ mode: "rpc", ui: {
 			select: async (title: string, options: string[]) => {
-				requests.push({ title, options });
-				assert.equal(options.some((label) => /full-command regex/i.test(label)), false);
-				const response = responses.shift()!;
-				assert.ok(options.includes(response));
-				return response;
+				prompts++;
+				assert.deepEqual(options, ["Allow for this session", "Allow once", "Deny", "Inspect command…"]);
+				assert.doesNotMatch(title, /Save allow rule|For all pending/);
+				return "Allow for this session";
 			},
-			editor: async () => { assert.fail("Exact approval must not open an editor"); },
-			custom: async () => { assert.fail("RPC must not use the custom TUI"); },
+			custom: async () => assert.fail("RPC must not use the custom TUI"),
 		} },
-		{ commands: [evaluatedCommand], pendingDangerous: [evaluatedCommand] },
-		{ parserAvailable: true, commands: [evaluatedCommand] },
-		0, {} as any,
+		{ commands, pendingDangerous: commands }, { parserAvailable: true, commands }, 0, {} as any,
+		{ scope: "session", additions: [{ index: 0, argument: "--fields", values: ["new"] }] },
 	);
 	assert.deepEqual(decision, { type: "save", scope: "session", mode: "exact" });
-	assert.equal(requests.length, 2);
-	assert.deepEqual(requests[1]!.options, [
-		"Argument 1: install  [Exact]", "Argument 2: foo  [Exact]",
-		"Scope: session", "Save & allow", "Cancel",
-	]);
+	assert.equal(prompts, 1);
 });
 
-test("unsafe pending commands offer Allow once first and no batch save", async () => {
-	const commands = [{ index: 0, command: "ENV=value tool inspect", name: "tool", reason: "assignment", allowedOnce: false }];
-	let prompts = 0;
-	const decision = await selectBashDecision({ ui: {
-		select: async (_title: string, options: string[]) => {
-			assert.equal(options.some((label) => /Allow for this session|Allow all pending/.test(label)), false);
-			if (++prompts === 1) {
-				assert.deepEqual(options, ["Allow once", "Save allow rule…", "Deny", "Inspect command…"]);
-				return "Save allow rule…";
-			}
-			if (prompts === 2) return "Cancel";
-			return "Allow once";
-		},
-	} }, { commands, pendingDangerous: commands }, { parserAvailable: true, commands }, 0, {} as any);
-	assert.deepEqual(decision, { type: "allow-once" });
-	assert.equal(prompts, 3);
-});
+for (const [response, type] of [["Allow once", "allow-once"], ["Save allow rule…", "block"]]) {
+	test(`RPC unsavable command offers Allow once first and handles ${response}`, async () => {
+		const commands = [{ index: 0, command: "ENV=value tool inspect", name: "tool", reason: "assignment", allowedOnce: false }];
+		const decision = await selectBashDecision({ mode: "rpc", ui: {
+			select: async (_title: string, options: string[]) => {
+				assert.deepEqual(options, ["Allow once", "Deny", "Inspect command…"]);
+				return response;
+			},
+		} }, { commands, pendingDangerous: commands }, { parserAvailable: true, commands }, 0, {} as any);
+		assert.deepEqual(decision, { type });
+	});
+}

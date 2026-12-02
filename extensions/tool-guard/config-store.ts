@@ -1,5 +1,4 @@
 import { createScopedJsonStore, resolveScopedConfigLocations } from "pi-scoped-config";
-import { stat } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { canonicalizeForPolicy, stripAtPrefix } from "./path-policy.ts";
@@ -303,28 +302,13 @@ export async function setSystemPolicySetEnabled(ctx: any, action: "disable" | "r
 
 type BashAllowRuleStore = {
 	entries: StoredBashRule[];
-	paths: string[];
 	save(entries: StoredBashRule[]): Promise<void>;
 };
-
-async function sameConfigFile(first: string, second: string): Promise<boolean> {
-	if (await canonicalizeForPolicy(first) === await canonicalizeForPolicy(second)) return true;
-	const metadata = await Promise.all([first, second].map(async (path) => {
-		try { return await stat(path, { bigint: true }); }
-		catch (error: any) {
-			if (error.code === "ENOENT") return undefined;
-			throw error;
-		}
-	}));
-	return metadata[0] !== undefined && metadata[1] !== undefined
-		&& metadata[0].dev === metadata[1].dev && metadata[0].ino === metadata[1].ino;
-}
 
 export async function updateBashAllowRule(
 	ctx: any,
 	rule: BashRule,
 	pattern: BashArgumentPattern,
-	destination: BashRuleScope,
 	sessionRules: BashRule[],
 	onSessionRulesChanged: () => void,
 ): Promise<void> {
@@ -334,7 +318,7 @@ export async function updateBashAllowRule(
 	const replacement = { ...(typeof original === "string" ? {} : original),
 		...(rule.description === undefined ? {} : { description: rule.description }), argumentPattern: pattern };
 	delete replacement.bashInvocation;
-	const compiled = compileStoredBashRule(replacement, destination, "allow");
+	const compiled = compileStoredBashRule(replacement, rule.scope, "allow");
 	const updated = storedBashRule(compiled);
 	invalidateConfigCache();
 
@@ -343,7 +327,7 @@ export async function updateBashAllowRule(
 			const rules = [...sessionRules];
 			const entries = rules.map(storedBashRule);
 			return {
-				entries, paths: [],
+				entries,
 				async save(next) {
 					const previous = [...sessionRules];
 					const nextRules = next.map((entry) => {
@@ -366,7 +350,6 @@ export async function updateBashAllowRule(
 		const file = await loadWritableConfig(ctx, scope);
 		return {
 			entries: file.config.bash?.allow ?? [],
-			paths: [...new Set([file.path, file.sourcePath].filter((path): path is string => path !== undefined))],
 			async save(entries) {
 				const config = structuredClone(file.config);
 				config.bash ??= {};
@@ -384,43 +367,20 @@ export async function updateBashAllowRule(
 			throw new Error(`The ${rule.scope} Bash allow rule no longer exists or has changed, or is not unique`);
 		}
 		const index = indices[0];
-		const target = destination === rule.scope ? source : await openStore(destination);
-		if (target !== source) {
-			for (const sourcePath of source.paths) {
-				for (const targetPath of target.paths) {
-					if (await sameConfigFile(sourcePath, targetPath)) {
-						throw new Error("Cannot move Bash allow rules between scopes that use the same config file");
-					}
-				}
-			}
-		}
-		const duplicate = target.entries.some((entry, entryIndex) => {
-			if (target === source && entryIndex === index) return false;
+		const duplicate = source.entries.some((entry, entryIndex) => {
+			if (entryIndex === index) return false;
 			try {
-				const candidate = compileStoredBashRule(entry, destination, "allow");
+				const candidate = compileStoredBashRule(entry, rule.scope, "allow");
 				return candidate.argumentPattern !== undefined && "pattern" in candidate.argumentPattern
 					&& compiled.argumentPattern !== undefined && "pattern" in compiled.argumentPattern
 					&& isDeepStrictEqual(candidate.argumentPattern.pattern, compiled.argumentPattern.pattern);
 			} catch { return false; }
 		});
-		if (duplicate) throw new Error(`The ${destination} scope already contains this Bash allow rule`);
+		if (duplicate) throw new Error(`The ${rule.scope} scope already contains this Bash allow rule`);
 
-		const remaining = source.entries.filter((_entry, entryIndex) => entryIndex !== index);
-		if (target === source) {
-			const entries = [...source.entries];
-			entries[index] = updated;
-			await source.save(entries);
-			return;
-		}
-		await source.save(remaining);
-		try { await target.save([...target.entries, updated]); }
-		catch (error) {
-			try { await source.save(source.entries); }
-			catch (rollbackError) {
-				throw new AggregateError([error, rollbackError], "Bash allow rule move failed; rollback failed to restore the original source rule", { cause: error });
-			}
-			throw error;
-		}
+		const entries = [...source.entries];
+		entries[index] = updated;
+		await source.save(entries);
 	} finally {
 		invalidateConfigCache();
 	}

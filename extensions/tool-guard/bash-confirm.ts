@@ -1,12 +1,12 @@
 import { addPersistentRule, loadConfigs, updateBashAllowRule } from "./config-store.ts";
 import { analyzeBash, formatPendingBashCommands } from "./bash-analysis.ts";
-import { compileBashArgumentPattern, expandBashArgumentSets, matchesBashArgumentPattern } from "./bash-argument-rules.ts";
-import { suggestSimilarBashRule } from "./bash-rule-similarity.ts";
+import { expandBashArgumentSets } from "./bash-argument-rules.ts";
+import { APPROVAL_CONTEXT_MISMATCH, approvalFingerprint, type ParentBashDecision } from "./bash-parent-approval.ts";
 import { evaluateBashAnalysis } from "./bash-evaluation.ts";
 import { bashDirectoryAllows, deniedBashDirectory, nextBashDirectoryApproval } from "./bash-directory-confirm.ts";
 import { confirmBashWrites, type BashWritePolicy } from "./bash-write-confirm.ts";
 import type { BashDecisionCapture, BashDecisionOutcome } from "./bash-decision-history.ts";
-import { compileStoredBashRule, exactInvocationRule, formatDisplayedBashCommand, matchingBashRule, ruleLabel } from "./rule-utils.ts";
+import { compileStoredBashRule, exactInvocationRule, formatDisplayedBashCommand, isLegacyRegexRule, matchingBashRule, ruleLabel } from "./rule-utils.ts";
 import type { DirectoryPolicy } from "./directory-policy.ts";
 import { realpathOrResolve } from "./path-policy.ts";
 import type { PermissionRequestRunner } from "./permission-queue.ts";
@@ -29,7 +29,14 @@ export async function confirmShell(
 	history?: BashDecisionCapture,
 	pausedSystemSets?: ReadonlySet<string>,
 	writePolicy?: BashWritePolicy,
-	options?: { startupEnv?: NodeJS.ProcessEnv; directory?: DirectoryPolicy; legacySessionRules?: readonly LegacyBashRule[] },
+	options?: {
+		startupEnv?: NodeJS.ProcessEnv;
+		directory?: DirectoryPolicy;
+		legacySessionRules?: readonly LegacyBashRule[];
+		signal?: AbortSignal;
+		expectedFingerprint?: string;
+		requestParent?: (fingerprint: string) => Promise<ParentBashDecision>;
+	},
 ) {
 	const allow = (outcome: "allowed" | "bypassed") => {
 		history?.finish(outcome);
@@ -39,13 +46,22 @@ export async function confirmShell(
 		history?.finish(outcome);
 		return { block: true, reason } as const;
 	};
+	const cancelled = () => block("denied-user", "Bash approval cancelled");
 	return runPermissionRequest(async () => {
-		if (isBypassed()) return allow("bypassed");
+		if (options?.signal?.aborted) return cancelled();
+		if (!options?.expectedFingerprint && isBypassed()) return allow("bypassed");
 		let activeConfig = reloadConfig ? await reloadConfig() : config;
-		if (isBypassed()) return allow("bypassed");
+		if (!options?.expectedFingerprint && isBypassed()) return allow("bypassed");
 		const directory = options?.directory;
 		const workspace = directory ? await realpathOrResolve(ctx.cwd) : ctx.cwd;
-		const analysis = await analyzeBash(command, ctx.cwd, writePolicy !== undefined, options?.startupEnv);
+		const startupEnv = options?.startupEnv;
+		const analyze = () => analyzeBash(command, ctx.cwd, writePolicy !== undefined, startupEnv);
+		let analysis = await analyze();
+		if (options?.expectedFingerprint && (!startupEnv || approvalFingerprint(ctx, startupEnv, analysis) !== options.expectedFingerprint)) {
+			return block("blocked-rule-error", APPROVAL_CONTEXT_MISMATCH);
+		}
+		let requestParent = options?.requestParent;
+		let parentApproved = false;
 
 		const allowedOnceIndexes = new Set<number>();
 		const approvedDirectoryIndexes = new Set<number>();
@@ -63,10 +79,11 @@ export async function confirmShell(
 			}
 		};
 		while (true) {
+			if (options?.signal?.aborted) return cancelled();
 			if (isBypassed()) return allow("bypassed");
 			const incomplete = [["session", options?.legacySessionRules], ["directory", activeConfig.directory?.legacyBashRules],
 				["repo", activeConfig.repo?.legacyBashRules], ["global", activeConfig.global?.legacyBashRules]] as const;
-			const pendingDenies = incomplete.filter(([, rules]) => rules?.some(({ list }) => list === "deny"));
+			const pendingDenies = incomplete.filter(([, rules]) => rules?.some(({ list, entry }) => list === "deny" && isLegacyRegexRule(entry)));
 			if (pendingDenies.length) return block("blocked-rule-error",
 				`Bash is blocked by unsupported full-command regex denies (${pendingDenies.map(([scope]) => scope).join(", ")}). Replace them with structured rules in the affected config or session snapshot.`);
 			const policy = activeConfig.trustedGitTarget && ctx.isProjectTrusted?.() !== true
@@ -105,6 +122,26 @@ export async function confirmShell(
 					history.denyGitTarget(item.index, scope);
 				}
 				return block("denied-git-target", `Git target denied: ${target.gitDir}; command: ${item.originalCommand ?? item.command}`);
+			}
+			if (parentApproved) return allow("allowed");
+			if (requestParent && startupEnv && (evaluation.pendingDangerous.length > 0 || evaluation.commands.some((item) =>
+				(directory && item.name === "cd" && (!item.cdDestination || directory.decision(workspace, item.cdDestination, policy).type === "ask")) ||
+				(writePolicy && item.writeRedirects?.some(({ target }) => !writePolicy.allows(workspace, target, policy)))))) {
+				const fingerprint = approvalFingerprint(ctx, startupEnv, analysis);
+				const result = await requestParent(fingerprint);
+				requestParent = undefined;
+				if (options?.signal?.aborted) return cancelled();
+				if (result === "deny") return block("denied-user", "Bash request denied by parent session");
+				if (result === "allow") {
+					activeConfig = reloadConfig ? await reloadConfig() : config;
+					analysis = await analyze();
+					if (approvalFingerprint(ctx, startupEnv, analysis) !== fingerprint) {
+						return block("blocked-rule-error", "Bash approval context changed while waiting for the parent session");
+					}
+					for (const { index } of evaluation.commands) allowedOnceIndexes.add(index);
+					parentApproved = true;
+					continue;
+				}
 			}
 			if (directory) {
 				const approval = await nextBashDirectoryApproval(ctx, workspace, analysis, policy, directory, approvedDirectoryIndexes, isBypassed);
@@ -146,21 +183,21 @@ export async function confirmShell(
 			}
 
 			const target = evaluation.pendingDangerous[0]!;
-			const candidates = [...bashAllowRules, ...activeConfig.allowRules].flatMap((rule) => {
-				if (!rule.argumentPattern || "graphqlPattern" in rule.argumentPattern) return [];
+			const candidates = ctx.mode === "tui" ? [...bashAllowRules, ...policy.allowRules].flatMap((rule) => {
+				const pattern = rule.argumentPattern;
+				if (!pattern || "graphqlPattern" in pattern || !pattern.pattern.arguments.some(({ kind }) => kind === "unordered-list")) return [];
 				const parsed = target.getArgumentCommand?.();
-				if (!parsed) return [];
-				const expansion = expandBashArgumentSets(rule.argumentPattern, parsed);
-				const update = expansion ? { ...expansion, mismatch: undefined } : suggestSimilarBashRule(rule.argumentPattern, parsed);
-				return update ? [{ rule, update, parsed }] : [];
-			});
-			const exactUpdates = candidates.filter(({ update }) => !update.mismatch);
-			const eligible = exactUpdates.length ? exactUpdates : candidates;
-			const candidate = eligible.length === 1 ? eligible[0] : undefined;
+				const update = parsed && expandBashArgumentSets(pattern, parsed);
+				return update ? [{ rule, update }] : [];
+			}) : [];
+			const candidate = candidates.length === 1 ? candidates[0] : undefined;
 			const review: BashSetUpdate | undefined = candidate && {
-				scope: candidate.rule.scope, pattern: candidate.update.pattern,
-				additions: candidate.update.additions.map(({ index, values }) => ({ index, argument: candidate.parsed.arguments[index - 1]!.value, values })),
-				mismatch: candidate.update.mismatch,
+				scope: candidate.rule.scope,
+				additions: candidate.update.additions.map(({ index, values }) => {
+					const entry = candidate.update.pattern.arguments[index];
+					if (entry.kind !== "unordered-list") throw new Error("Missing unordered-list binding");
+					return { index, argument: entry.option, values };
+				}),
 			};
 			const decision = await selectBashDecision(
 				ctx,
@@ -170,6 +207,7 @@ export async function confirmShell(
 				activeConfig,
 				review,
 			);
+			if (options?.signal?.aborted) return cancelled();
 			if (!decision || decision.type === "block") {
 				history?.act("deny", [target.index]);
 				return block("denied-user", "Blocked by user");
@@ -204,22 +242,17 @@ export async function confirmShell(
 
 			if (decision.type === "expand-set-rule") {
 				if (!candidate) return block("blocked-rule-error", "No unambiguous matching rule to update");
-				const { rule, update, parsed } = candidate;
+				const { rule, update } = candidate;
 				try {
-					const pattern = decision.pattern ?? update.pattern;
-					if (!matchesBashArgumentPattern(compileBashArgumentPattern(pattern), parsed)) {
-						throw new Error("The edited rule does not match this sub-command.");
-					}
-					await updateBashAllowRule(ctx, rule, pattern, decision.scope, bashAllowRules, onSessionRulesChanged);
-					history?.act("update-rule", [target.index], decision.scope);
-					if (rule.scope !== "session" || decision.scope !== "session") activeConfig = await loadConfigs(ctx);
+					await updateBashAllowRule(ctx, rule, update.pattern, bashAllowRules, onSessionRulesChanged);
+					history?.act("update-rule", [target.index], rule.scope);
+					if (rule.scope !== "session") activeConfig = await loadConfigs(ctx);
 				} catch (error) {
 					const reason = `Could not update ${rule.scope} rule: ${error instanceof Error ? error.message : String(error)}`;
 					ctx.ui.notify(reason, "error");
 					return block("blocked-rule-error", reason);
 				}
-				ctx.ui.notify(rule.scope === decision.scope ? `Updated ${rule.scope} Bash allow rule.` :
-					`Moved Bash allow rule from ${rule.scope} to ${decision.scope} and updated it.`, "info");
+				ctx.ui.notify(`Updated ${rule.scope} Bash allow rule.`, "info");
 				continue;
 			}
 

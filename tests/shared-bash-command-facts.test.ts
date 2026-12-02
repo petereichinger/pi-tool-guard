@@ -10,6 +10,7 @@ import { captureBashDecision } from "../extensions/tool-guard/bash-decision-hist
 import { directoryDecision } from "../extensions/tool-guard/directory-policy.ts";
 import { compileStoredBashRule, storedBashRule } from "../extensions/tool-guard/rule-utils.ts";
 import { getBashParser } from "../extensions/tool-guard/tree-sitter.ts";
+import { bashTui, control, esc } from "./fixtures/rule-tui.ts";
 import type { BashRule, LoadedConfigState } from "../extensions/tool-guard/types.ts";
 
 const config = { allowRules: [], denyRules: [] } as unknown as LoadedConfigState;
@@ -103,15 +104,16 @@ test("a detached redirect leaves the same editor options and saved pattern", asy
 	const command = 'tool "a b" 12 > output';
 	const rules: BashRule[] = [];
 	const history = captureBashDecision({ toolCallId: "save" }, command);
-	const prompts = ["Save allow rule…", "Argument 2: 12  [Exact]", "Any number", "Save & allow", "Allow once"];
-	const result = await confirmShell({ cwd: process.cwd(), hasUI: true, ui: {
-		select: async (title: string, options: string[]) => {
-			const action = prompts.shift()!;
-			assert.ok(options.includes(action), `${action} not in ${options}`);
-			if (action === "Save allow rule…") assert.match(title, /Approval required: no matching Bash allow rule/);
-			if (action === "Allow once") assert.match(title, /Allow Bash redirect/);
-			return action;
-		}, notify: () => {},
+	const approvals = ["Save allow rule…"];
+	const prompts = ["Allow once"];
+	const result = await confirmShell({ cwd: process.cwd(), mode: "tui", hasUI: true, ui: {
+		...bashTui(approvals, (screen) => {
+			const { select } = control(screen);
+			select("[Exact] 12");
+			select("Any number");
+			select("Save & allow · Session");
+		}),
+		select: async (title: string) => { assert.match(title, /Allow Bash redirect/); return prompts.shift(); }, notify: () => {},
 	} }, command, rules, [], config,
 	undefined, undefined, undefined, undefined, [], history, undefined, { allows: () => false, save: async () => assert.fail() });
 	assert.equal(result, undefined);
@@ -141,14 +143,9 @@ test("exact approval does not parse detached command text", async (t) => {
 test("a failed fallback parse is not retried on editor reopening", async (t) => {
 	const texts = await trackParses(t, "tool 12");
 	const command = "tool 12 > output";
-	const responses = ["Save allow rule…", "Cancel", "Save allow rule…", "Cancel", "Deny"];
-	const result = await confirmShell({ cwd: process.cwd(), hasUI: true, ui: {
-		select: async (title: string, actions: string[]) => {
-			const action = responses.shift()!;
-			assert.ok(actions.includes(action));
-			if (action === "Cancel") assert.match(title, /No editable Bash arguments/);
-			return action;
-		}, notify: () => {},
+	const responses = ["Save allow rule…", "Save allow rule…", "Deny"];
+	const result = await confirmShell({ cwd: process.cwd(), mode: "tui", hasUI: true, ui: {
+		...bashTui(responses, (screen) => { control(screen).press(esc); }), notify: () => {},
 	} }, command, [], [], config, undefined, undefined, undefined, undefined, [], undefined, undefined,
 	{ allows: () => true, save: async () => assert.fail() });
 	assert.equal(result?.block, true);

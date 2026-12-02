@@ -8,6 +8,7 @@ import { confirmShell } from "../extensions/tool-guard/bash-confirm.ts";
 import { createBashArgumentPattern, parseBashArgumentCommand } from "../extensions/tool-guard/bash-argument-rules.ts";
 import { SESSION_RULES_ENTRY_TYPE } from "../extensions/tool-guard/constants.ts";
 import { compileStoredBashRule, compileStoredBashRules, formatBashRule, matchingBashRule, storedBashRule } from "../extensions/tool-guard/rule-utils.ts";
+import { legacyBashWarnings } from "../extensions/tool-guard/permission-config.ts";
 import { loadSessionRules, persistedSessionRules } from "../extensions/tool-guard/session-rules.ts";
 import { addPersistentRule, removePersistentRule, invalidateConfigCache, loadConfigs } from "../extensions/tool-guard/config-store.ts";
 import { invocation } from "./fixtures/bash-rules.ts";
@@ -25,6 +26,33 @@ test("legacy string and object rules stay inactive and preserve their stored sha
 	assert.deepEqual(loaded.denyRules, []);
 	assert.deepEqual(persistedSessionRules(loaded.allowRules, loaded.denyRules, [], [], [], loaded.legacyBashRules).bash, { allow, deny });
 	assert.deepEqual(loaded.legacyBashRules?.map(({ list, index }) => [list, index]), [["allow", 0], ["allow", 1], ["deny", 0]]);
+});
+
+test("old tool-specific sets stay inactive and are preserved across saves", async () => {
+	const entry = { description: "old fields", argumentPattern: { executable: "gh", arguments: [
+		{ kind: "exact", raw: "pr" }, { kind: "exact", raw: "list" }, { kind: "exact", raw: "--json" },
+		{ kind: "set", syntax: "csv-fields", values: ["title", "state"] },
+	] } };
+	assert.throws(() => compileStoredBashRule(entry, "session", "allow"), /argument-set rules are unsupported/);
+	const loaded = session({ bash: { allow: [entry, invocation("other")] } });
+	assert.match(legacyBashWarnings("session", loaded.legacyBashRules)[0], /unsupported tool-specific Bash argument-set rule/);
+	assert.deepEqual(persistedSessionRules(loaded.allowRules, [], [], [], [], loaded.legacyBashRules).bash?.allow, [entry, invocation("other")]);
+	const command = "gh pr list --json state,title";
+	const root = await mkdtemp(join(tmpdir(), "guard-legacy-set-"));
+	try {
+		const path = join(root, ".pi", "tool-guard.json");
+		await mkdir(join(root, ".pi"));
+		await writeFile(path, JSON.stringify({ bash: { allow: [entry] } }));
+		const ctx = { cwd: root, hasUI: false, isProjectTrusted: () => true };
+		const config = await loadConfigs(ctx);
+		assert.deepEqual(config.directory.legacyBashRules?.map(({ entry }) => entry), [entry]);
+		assert.equal((await confirmShell(ctx, command, loaded.allowRules, [], config))?.block, true);
+		await addPersistentRule(ctx, "directory", "allow", invocation("other"));
+		assert.deepEqual(JSON.parse(await readFile(path, "utf8")).bash.allow, [entry, invocation("other")]);
+	} finally {
+		invalidateConfigCache();
+		await rm(root, { recursive: true, force: true });
+	}
 });
 
 test("a structured session rule roundtrips and requires a parsed Bash command to match", async () => {

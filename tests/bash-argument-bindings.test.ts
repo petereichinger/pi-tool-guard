@@ -64,20 +64,17 @@ test("legacy repeats constrain bindings but do not add a structured index", asyn
 	assert.deepEqual(bindBashArgumentPattern(empty, command), []);
 });
 
-test("set bindings require recognized positions even after repeated groups", async () => {
-	const compiled = compileBashArgumentPattern({ executable: "gh", arguments: [
-		{ kind: "exact", raw: "pr" }, { kind: "exact", raw: "view" },
-		{ kind: "group", items: [{ kind: "exact", raw: "--comments" }] },
-		{ kind: "exact", raw: "--json" }, { kind: "set", syntax: "csv-fields", values: ["title", "body"] },
+test("unordered-list bindings keep the fixed option positions", async () => {
+	const compiled = compileBashArgumentPattern({ executable: "tool", arguments: [
+		{ kind: "exact", raw: "view" }, { kind: "exact", raw: "--fields" },
+		{ kind: "unordered-list", option: "--fields", form: "separate", format: "csv", values: ["a", "b"] },
 	] });
-	assert.deepEqual(bindBashArgumentPattern(compiled, await parse("gh pr view --comments --comments --json title,body")), [
-		{ start: 0, end: 1 }, { start: 1, end: 2 }, { start: 2, end: 4 }, { start: 4, end: 5 }, { start: 5, end: 6 },
+	assert.deepEqual(bindBashArgumentPattern(compiled, await parse("tool view --fields b")), [
+		{ start: 0, end: 1 }, { start: 1, end: 2 }, { start: 2, end: 3 },
 	]);
-	for (const source of ["gh pr view --comments unknown --json title", "gh pr view --comments --json other"]) {
+	for (const source of ["tool --fields b view", "tool view --fields=b", "tool view --fields c"]) {
 		assert.equal(bindBashArgumentPattern(compiled, await parse(source)), undefined);
 	}
-	const unrecognized = compileBashArgumentPattern({ executable: "tool", arguments: [{ kind: "set", syntax: "csv-fields", values: ["title"] }] });
-	assert.equal(bindBashArgumentPattern(unrecognized, await parse("tool title")), undefined);
 });
 
 test("bindings agree with exhaustive small alignment enumeration", () => {

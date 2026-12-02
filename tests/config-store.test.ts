@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { invocation } from "./fixtures/bash-rules.ts";
+import { bashTui, control, tab, ctrlEnter } from "./fixtures/rule-tui.ts";
 import type { BashRule } from "../extensions/tool-guard/types.ts";
 
 const root = await realpath(await mkdtemp(join(tmpdir(), "pi-tool-guard-config-")));
@@ -124,23 +125,17 @@ test("persists directory rules through the shared atomic writer", async () => {
 test("saves an argument rule in the chosen directory scope and reloads it", async () => {
 	const { confirmShell } = await import("../extensions/tool-guard/bash-confirm.ts");
 	const context = { cwd, isProjectTrusted: () => true };
-	const answers = [
-		"Save allow rule…", "Argument 1: docs/example.md  [Exact]", "Path pattern…",
-		"Scope: session", "directory", "Save & allow",
-	];
+	const answers = ["Save allow rule…"];
 	const sessionRules: BashRule[] = [];
 	const result = await confirmShell({
-		...context, hasUI: true,
+		...context, mode: "tui", hasUI: true,
 		ui: {
-			select: async (_title: string, options: string[]) => {
-				const answer = answers.shift()!;
-				assert.ok(options.includes(answer));
-				return answer;
-			},
-			editor: async (_title: string, prefill: string) => {
-				assert.equal(prefill, "<anypath>");
-				return prefill;
-			},
+			...bashTui(answers, (screen) => {
+				const { select, press } = control(screen);
+				select("[Exact] docs/example.md");
+				select("Path pattern…");
+				press("\r", tab, tab, ctrlEnter);
+			}),
 			notify: () => {},
 		},
 	}, "review-tool docs/example.md", sessionRules, [], await loadConfigs(context));

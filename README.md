@@ -9,12 +9,12 @@ A small [pi](https://pi.dev) extension that adds a tool guard. **pi 0.84.4 or ne
 - Harmless agent Bash commands are allowed automatically unless a deny rule matches. Git repositories and worktrees do not need separate approval. Explicit Git target denies still apply.
 - Potentially harmful Bash sub-commands require confirmation, with the dialog showing which parts are harmless, already allowed, or still need approval.
 - PowerShell tool calls are not gated by this extension.
-- Direct commands submitted by `pi-delegate-workers` use the same Bash rules. The guard checks them before they are queued, so background processes never open a permission dialog.
+- Direct commands submitted by `pi-delegate-workers` pass through the parent guard before they are queued. With a compatible version of both extensions, root RPC workers also forward Bash approval requests to the parent terminal. The parent shows its normal approval UI and labels the worker. Session rules created there belong to the parent.
 - User-entered `!` / `!!` bash commands are not intercepted by this extension.
 - `/yolo` temporarily toggles all tool-guard checks off. While enabled, the Working indicator shows a dancing Kirby animation beside `Vibing...`.
 - Agent Bash tool calls can be allowed or denied with structured rules at four levels: global config, repo config, directory config, and current session.
 - Write confirmations default to saving the exact resolved file path for the session. They can also save a scoped path rule or allow or deny the containing folder globally.
-- Interactive mode has a keyboard-driven shell rule editor. RPC mode keeps pi's standard dialogs so RPC clients can answer permission requests.
+- The terminal has a keyboard-driven Bash rule editor. RPC keeps the standard Bash approval dialogs but does not open the rule editor.
 - Concurrent permission requests are handled one at a time and recheck current rules when their turn begins, so a rule saved for one agent can automatically satisfy another agent's queued request.
 - In terminals that support OSC 7501, such as [Herdr Desktop](https://herdr.dev), pi reports active guard dialogs and the custom shell rule editor as waiting for permission. Requires pi 1.6.1 or newer. No Herdr extension is required.
 
@@ -135,7 +135,7 @@ Save allow rules at the required scope in an approval dialog, or edit the config
 
 If you are not inside a Git repository, repo scope is unavailable.
 
-The shell confirmation dialog can also save allow rules for each dangerous Bash sub-command at any available scope: session, directory, repo, or global.
+The terminal Bash rule editor can save allow rules for each pending sub-command at an available scope: session, directory, repo, or global.
 
 ## Persistent config format
 
@@ -186,8 +186,8 @@ Shell command deny rules win over allow rules. Command allows are checked in ses
 
 | Destination | Decision |
 | --- | --- |
-| Matches global `directory.deny` | Block direct writes and edits, or the entire Bash call if it starts there or has a matching resolved `cd`, Git target, or supported output redirect. |
-| Inside the starting workspace or matches a scoped `write.allowDirectories` entry | Allow writes there and eligible `cd` forms. The workspace `cd` default uses `cd.inside` from the default System set. |
+| Matches global `directory.deny` | Block direct writes and edits, or the entire Bash call if it starts there or has a matching resolved `cd`, `rm` target, Git target, or supported output redirect. |
+| Inside the starting workspace or matches a scoped `write.allowDirectories` entry | Allow writes there, eligible `cd` forms, and supported POSIX `rm` forms. The workspace `cd` default uses `cd.inside` from the default System set. |
 | Neither | Ask for `cd` or writes, unless a file-only write rule approves the path. Unresolved `cd` prompts cannot save a directory rule. |
 
 Directory rules match canonical paths and their descendants, including through symlinks. Folder decisions saved from a prompt are global. A `cd` approval does not grant permission to run later Bash commands, and changing directories does not move the workspace boundary. Dedicated read/list/search tools are exempt from these checks. Bash is not a filesystem sandbox: Tool Guard cannot see arbitrary file operands or the effects of commands and scripts.
@@ -211,6 +211,12 @@ Agent bash tool calls are parsed with Tree-sitter, so compound lines such as `ls
 For agent Bash, Tool Guard uses pi's local executor with a controlled startup: no shell prefix, no inherited Bash startup scripts, options, or functions, and `lastpipe` explicitly disabled. It uses pi's platform Bash discovery but requires Bash, not a fallback `sh`. User `!` / `!!` are unchanged. Authorize-only integrations using their own launcher do not get the startup guarantee.
 
 Recognized calls to `source`, `.`, `eval`, and `shopt` are denied before approval. `bash script.sh` and direct script execution still follow the normal command rules. In strict mode, Bash commands require a matching allow rule or approval. A System rule can approve a bounded set of options, require a resolved target, and permit read redirects or an explicit discard to `/dev/null` (or `NUL` on Windows). It cannot grant permission to write to a file.
+
+### Bash `rm`
+
+On POSIX, `rm` and common forms such as `rm -f -- file` or `rm -rf build/` need no command approval when every operand resolves to an entry in an approved containing directory. The starting workspace counts. A file-only write rule does not count. Removing a folder requires approval of its **parent**, not just of the folder itself.
+
+Parent symlinks are resolved before checking the path; a final symlink is checked as the link being removed. A directory deny blocks recognized targets and recursive removals that would include a denied directory. Command denies still apply. Globs, brace expansion, unresolved paths, unsupported options, and Windows keep ordinary Bash approval. Output redirects are checked separately. Like other path checks, this uses the filesystem state at approval time.
 
 ### Bash output redirects
 
@@ -289,7 +295,7 @@ When a potentially harmful agent Bash tool call is requested, the approval promp
 The `*` marks the approval target. Browsing or inspecting another command does not move it. Each rule-saving request repeats the command it applies to. Rule saving happens per pending sub-command. The dialog offers:
 
 - `Allow for this session` is first when the highlighted command is representable. It saves its exact executable and ordered arguments without extra dialogs.
-- `Save allow rule…` opens the rule editor for the highlighted command.
+- `Save allow rule…` opens the terminal-only rule editor for the highlighted command.
 - `Allow once` approves the whole tool call without saving a rule.
 - `Deny` blocks the call.
 
@@ -301,11 +307,11 @@ Each row starts with its matching mode, for example `[Exact] --output` or `[Any 
 
 Groups are required by default. In a group’s menu, choose **Make group optional** to allow it to be omitted. A repeatable group can then appear zero or more times; an exact list can appear zero or one time as a whole. On a standalone flag row, **Make flag optional** lets that exact flag appear zero or one time in that position. **Make group required** reverses the change. Other arguments still have to match.
 
-Recognized unordered argument sets start as **Approved set**. For example, `gh pr view 13310 --json isDraft,headRefOid,state --jq '{isDraft,headRefOid,state}'` saves separate sets for `--json` and `--jq`. Each option accepts a non-empty subset in any order. Complex jq filters, aliases, duplicate fields, and unrecognized syntax do not use set matching. Recognition is specific to the command and option, not inferred from punctuation. The initial contracts cover `gh pr view` and `gh pr list` with separate option values.
+To allow an option to accept a non-empty subset of its values in any order, open the value row and choose **Match as unordered list**. Values start as **Exact**, with no tool-specific defaults. Supported formats are comma-separated identifiers (`--json name,status`), literal brace-enclosed identifiers (`--arg '{name,status}'`), and JSON arrays of strings (`--fields='["name","status"]'`). Each format works with a separate value or an `=`-attached value. Empty lists, duplicate members, expressions, and shell expansions do not qualify. Quote or escape braces and JSON values so Bash passes them literally.
 
-If a command only needs new set members and exactly one existing rule can be updated, **Save allow rule…** lists the additions per option and selects **Update rule** at the existing scope. Change the scope to **Move and update rule** instead. This moves the entire rule, including previously approved values. Both actions preserve rule metadata and start with the original match conditions. You can edit another condition when it maps to one argument or group in the current command. For example, change an exact pull request number to **Any number**. Edited conditions apply to all approved values. Deny rules still take precedence.
+The rule fixes the executable, option positions, value forms and formats, and all other arguments. Select list matching separately for each option value. You cannot combine it with regexes, optional flags, or repeating groups in the same rule. JSON members match as decoded strings. Tool Guard does not reorder or rewrite the command.
 
-For `gh pr view`, **Save allow rule…** can offer **Review existing rule…** if exactly one structured rule matches apart from a changed numeric PR number and, optionally, new set members. The operation and option layout must stay fixed. The editor highlights the saved and requested numbers. It does not replace or widen the number unless you choose to do so, and it blocks updating until the draft matches the request.
+If exactly one saved rule can match by adding members alone, **Save allow rule…** shows the additions. Choose **Update rule** to approve them in the original scope. Other match conditions and previously approved members stay unchanged. Denies still take precedence. Older tool-specific argument-set rules are preserved in storage and flagged as unsupported; they do not grant approval or migrate automatically.
 
 For supported `gh api graphql` calls, **Save allow rule…** shows the pinned host, repository, query, and typed PR number separately. The PR number defaults to **Exact**; select **Any number** to allow a different positive GraphQL `Int` for the same query and repository. For example:
 
@@ -319,7 +325,7 @@ Standalone quoted variable references such as `"$tmp"` and `"${tmp}"`, and `~` o
 
 `<anypath>` matches a plain relative path, including subdirectories, but not absolute paths, `.` or `..` components, shell syntax, or an argument starting with `-`, `+`, or `@`. Edit it to `docs/<anypath>.md` to require the `docs/` prefix and `.md` suffix. Use a variable rule only when any matching value is acceptable for that command. A path rule matches text, not filesystem permissions or symlink destinations.
 
-If the highlighted command cannot be saved as an exact invocation, **Allow once** is first. Unsupported redirects and command substitutions cannot be saved as exact rules. **Advanced…** offers **Allow all pending for this session (exact commands)** only when all pending items can be saved. RPC uses the built-in selectors without TUI grouping or scope shortcuts.
+If the highlighted command cannot be saved as an exact invocation, **Allow once** is first. Unsupported redirects and command substitutions cannot be saved as exact rules. **Advanced…** offers **Allow all pending for this session (exact commands)** only when all pending items can be saved. RPC offers **Allow for this session** (exact invocation, when available), **Allow once**, **Deny**, and **Inspect command…**. It does not create structured Bash rules or save a batch. Existing rules still apply.
 
 ## Important caveats
 

@@ -6,6 +6,7 @@ import type { SystemPolicySet } from "./system-policy.ts";
 export type StructuredBashPattern = BashArgumentPattern | GhGraphqlPattern;
 
 export type BashRuleScope = "session" | "directory" | "repo" | "global";
+export type BashDirectoryAllowScope = BashRuleScope | "workspace";
 export type PersistentBashRuleScope = Exclude<BashRuleScope, "session">;
 export type BashRuleList = "allow" | "deny";
 
@@ -132,6 +133,7 @@ export type BashCommandRisk = {
 	originalCommand?: string;
 	git?: { target?: GitTarget; error?: string };
 	cdDestination?: string;
+	removal?: import("./bash-remove.ts").BashRemove;
 	blockedBuiltin?: string;
 	name: string;
 	reason: string;
@@ -149,7 +151,7 @@ export type BashRuleDecision = { type: "allow" | "deny"; rule: BashRule };
 export type EvaluatedBashCommand = BashCommandRisk & {
 	index: number;
 	allowedOnce: boolean;
-	directoryAllowScope?: BashRuleScope;
+	directoryAllowScope?: BashDirectoryAllowScope;
 	ruleDecision?: BashRuleDecision;
 };
 
@@ -161,15 +163,13 @@ export type BashAnalysisEvaluation = {
 
 export type BashSetUpdate = {
 	scope: BashRuleScope;
-	pattern: BashArgumentPattern;
 	additions: readonly { index: number; argument: string; values: readonly string[] }[];
-	mismatch?: { index: number; patternIndex: number; previous: string; current: string };
 };
 
 export type BashDialogDecision =
 	| { type: "allow-once" }
 	| { type: "allow-session" }
-	| { type: "expand-set-rule"; scope: BashRuleScope; pattern?: BashArgumentPattern }
+	| { type: "expand-set-rule" }
 	| { type: "block" }
 	| { type: "save"; scope: BashRuleScope; mode: "exact" }
 	| { type: "save"; scope: BashRuleScope; mode: "arguments"; pattern: BashArgumentPattern }

@@ -4,13 +4,15 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { confirmShell } from "./bash-confirm.ts";
 import { findLegacyBashRules, legacyBashWarnings } from "./permission-config.ts";
 import { BASH_HISTORY_ENTRY_TYPE, captureBashDecision, type BashDecisionSource } from "./bash-decision-history.ts";
-import { installControlledBash, usesControlledBash } from "./bash-launch.ts";
+import { controlledBashEnv, installControlledBash, usesControlledBash } from "./bash-launch.ts";
+import { APPROVAL_CONTEXT_MISMATCH, applyShellEnvironmentPatch, forwardBashApproval, PARENT_BASH_APPROVAL, workerApprovalContext, type ParentBashDecision } from "./bash-parent-approval.ts";
 import { registerGuardCommands } from "./commands.ts";
 import { WRITING_TOOLS, SESSION_RULES_ENTRY_TYPE, SESSION_SYSTEM_SETS_ENTRY_TYPE } from "./constants.ts";
 import { addPersistentWritePathRule, invalidateConfigCache, loadConfigs, saveGlobalDirectoryDecision } from "./config-store.ts";
 import { directoryDecision, directoryDenial, type DirectoryPolicy } from "./directory-policy.ts";
 import { canonicalizeForPolicy, realpathOrResolve, stripAtPrefix } from "./path-policy.ts";
 import { createPermissionRequestRunner } from "./permission-queue.ts";
+import { isLegacyRegexRule } from "./rule-utils.ts";
 import { persistedSessionRules, loadPausedSystemSets, loadSessionRules } from "./session-rules.ts";
 import { confirmFileMutation } from "./ui.ts";
 import type { BashRule, BashRuleScope, GitTarget, LegacyBashRule, LoadedConfigState, StoredWritePathRule, WritePathRule } from "./types.ts";
@@ -18,7 +20,7 @@ import { compileWritePathRule, matchesWritePathRule } from "./write-path-rules.t
 import { registerYoloMode } from "./yolo-mode.ts";
 
 const POLICY_PROMPT =
-	"\n\nPermission policy active: dedicated read/list/search tools are ungated. The starting workspace and scoped allowed directories permit resolved Bash cd targets and guarded writes; unknown or unapproved targets require confirmation unless a file-only write rule allows the write. Global directory denies override these approvals for the Bash working directory, resolved cd and Git targets, and guarded writes. Supported Bash output redirects are checked independently from command approval. Bash calls are parsed and evaluated per subcommand; recognized source, dot, eval, and shopt calls are blocked. Explicit command and Git target denies override approvals. Git command allows use normalized arguments when available; command denies check original and normalized arguments. System rules cover bounded command forms, including routine Git writes in the current trusted worktree when enabled. Tool Guard is not a sandbox and cannot see all filesystem effects of Bash commands.";
+	"\n\nPermission policy active: dedicated read/list/search tools are ungated. The starting workspace and scoped allowed directories permit resolved Bash cd targets and guarded writes; unknown or unapproved targets require confirmation unless a file-only write rule allows the write. On POSIX, supported rm commands need no command approval when every target's containing directory has write approval. Global directory denies override approvals for the Bash working directory, resolved cd, rm, and Git targets, and guarded writes. Supported Bash output redirects are checked independently from command approval. Bash calls are parsed and evaluated per subcommand; recognized source, dot, eval, and shopt calls are blocked. Explicit command and Git target denies override approvals. Git command allows use normalized arguments when available; command denies check original and normalized arguments. System rules cover bounded command forms, including routine Git writes in the current trusted worktree when enabled. Tool Guard is not a sandbox and cannot see all filesystem effects of Bash commands.";
 const STRICT_PROMPT =
 	" Potentially harmful or unclassified commands require approval unless they match an active allow rule.";
 const YOLO_PROMPT =
@@ -111,12 +113,14 @@ export default function toolGuard(pi: ExtensionAPI) {
 		if (warnings.length > 0) {
 			ctx.ui.notify(`tool-guard warnings:\n${warnings.join("\n")}`, "warning");
 		}
-		const legacyCount = legacyBashRules.length + [config.directory, config.repo, config.global]
-			.reduce((count, file) => count + (file?.legacyBashRules?.length ?? 0), 0);
-		if (legacyCount > 0) {
-			const rules = legacyCount === 1 ? "Bash rule is" : "Bash rules are";
-			ctx.ui.notify(`Tool Guard: ${legacyCount} ${rules} unsupported because full-command regex support ended.`, "warning");
+		const legacy = [...legacyBashRules, ...[config.directory, config.repo, config.global].flatMap((file) => file?.legacyBashRules ?? [])];
+		const regexCount = legacy.filter(({ entry }) => isLegacyRegexRule(entry)).length;
+		if (regexCount > 0) {
+			const rules = regexCount === 1 ? "Bash rule is" : "Bash rules are";
+			ctx.ui.notify(`Tool Guard: ${regexCount} ${rules} unsupported because full-command regex support ended.`, "warning");
 		}
+		const setCount = legacy.length - regexCount;
+		if (setCount > 0) ctx.ui.notify(`Tool Guard: ${setCount} unsupported tool-specific Bash argument-set ${setCount === 1 ? "rule" : "rules"}.`, "warning");
 	});
 
 	pi.on("before_agent_start", async (event) => ({
@@ -124,11 +128,12 @@ export default function toolGuard(pi: ExtensionAPI) {
 			(isYoloEnabled() ? YOLO_PROMPT : STRICT_PROMPT),
 	}));
 
-	const authorizeBash = async (ctx: ExtensionContext, command: string, source?: BashDecisionSource, startupEnv?: NodeJS.ProcessEnv) => {
+	const authorizeBash = async (ctx: ExtensionContext, command: string, source?: BashDecisionSource, startupEnv?: NodeJS.ProcessEnv,
+		signal?: AbortSignal, expectedFingerprint?: string) => {
 		const history = source ? captureBashDecision(source, command) : undefined;
 		const session = history ? ctx.sessionManager : undefined;
 		try {
-			if (isYoloEnabled()) {
+			if (!expectedFingerprint && isYoloEnabled()) {
 				history?.finish("bypassed");
 				return undefined;
 			}
@@ -147,7 +152,9 @@ export default function toolGuard(pi: ExtensionAPI) {
 				history,
 				pausedSystemSets,
 				{ allows: allowsWritePath, save: (scope, entry) => addWriteAllowPath(ctx, scope, entry) },
-				{ startupEnv, directory: directoryPolicy(ctx), legacySessionRules: legacyBashRules },
+					{ startupEnv, directory: directoryPolicy(ctx), legacySessionRules: legacyBashRules, signal, expectedFingerprint,
+					requestParent: startupEnv?.PI_TOOL_GUARD_PARENT_BASH_V1 === "1" && ctx.mode === "rpc" && ctx.hasUI
+						? (digest) => forwardBashApproval(ctx, command, digest, startupEnv, signal) : undefined },
 			);
 		} finally {
 			if (history) {
@@ -175,9 +182,41 @@ export default function toolGuard(pi: ExtensionAPI) {
 			.then((decision) => decision?.block ? decision.reason : null));
 	});
 
-	installControlledBash(pi, async ({ ctx, command, toolCallId, env }) => {
+	type ParentApprovalRequest = {
+		ctx: ExtensionContext;
+		command: string;
+		environment: string;
+		shellEnvironment: unknown;
+		startupEnv: NodeJS.ProcessEnv;
+		cwd: string;
+		worker: string;
+		signal: AbortSignal;
+		respond: (result: Promise<ParentBashDecision>) => void;
+	};
+	pi.events.on(PARENT_BASH_APPROVAL, (data) => {
+		const request = data as Partial<ParentApprovalRequest> | undefined;
+		if (typeof request?.respond !== "function") return;
+		const { ctx, command, environment, startupEnv, shellEnvironment, cwd, worker, signal, respond } = request;
+		if (!ctx?.hasUI || ctx.mode !== "tui" || cwd !== ctx.cwd || typeof command !== "string" ||
+			typeof environment !== "string" || !/^[a-f0-9]{64}$/.test(environment) || !startupEnv ||
+			typeof worker !== "string" || !(signal instanceof AbortSignal)) {
+			respond(Promise.resolve("unavailable"));
+			return;
+		}
+		const effectiveEnv = applyShellEnvironmentPatch(startupEnv, shellEnvironment);
+		if (!effectiveEnv) { respond(Promise.resolve("unavailable")); return; }
+		const view = workerApprovalContext(ctx, worker, signal);
+		respond(authorizeBash(view, command, { requestId: randomUUID() }, controlledBashEnv(effectiveEnv), signal, environment)
+			.then<ParentBashDecision, ParentBashDecision>((decision) => {
+				if (signal.aborted) return "deny";
+				if (decision?.reason === APPROVAL_CONTEXT_MISMATCH) return "unavailable";
+				return decision ? "deny" : "allow";
+			}, () => "deny"));
+	});
+
+	installControlledBash(pi, async ({ ctx, command, toolCallId, env, signal }) => {
 		const parentToolCallId = /^(.*)\/\d+$/.exec(toolCallId)?.[1];
-		const result = await authorizeBash(ctx, command, { toolCallId, ...(parentToolCallId ? { parentToolCallId } : {}) }, env);
+		const result = await authorizeBash(ctx, command, { toolCallId, ...(parentToolCallId ? { parentToolCallId } : {}) }, env, signal);
 		return result?.reason;
 	});
 

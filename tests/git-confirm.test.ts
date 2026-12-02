@@ -249,16 +249,16 @@ test("compound mutating Git commands have one ordinary operation prompt", async 
 
 test("saving a normalized command rule reuses it without target prompts", async (t) => {
 	const f = await fixture(t);
-	f.answers.push("Save allow rule…", "Save & allow");
+	f.answers.push("Allow for this session");
 	assert.equal(await f.run("git -C repo push"), undefined);
 	assert.equal(f.allow.length, 1);
 	assert.deepEqual(storedBashRule(f.allow[0]), invocation("git", "push"));
-	assert.equal(f.prompts.length, 2);
-	assertOperationPrompts(f.prompts.slice(0, 1), 1);
+	assert.equal(f.prompts.length, 1);
+	assertOperationPrompts(f.prompts, 1);
 	await f.repository("other");
 	f.ctx.hasUI = false;
 	assert.equal(await f.run("git -C other push"), undefined);
-	assert.equal(f.prompts.length, 2);
+	assert.equal(f.prompts.length, 1);
 });
 
 test("non-UI Git requests fail closed only when ordinary operation approval is needed", async (t) => {

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { SessionManager, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { bashTui, control, ctrlEnter } from "./fixtures/rule-tui.ts";
 import toolGuard from "../extensions/tool-guard/main.ts";
 import { BASH_HISTORY_ENTRY_TYPE, captureBashDecision } from "../extensions/tool-guard/bash-decision-history.ts";
 
@@ -97,7 +98,9 @@ test("reopened session exports the exact pipeline and maps a one-time approval t
 
 test("a saved session rule remains distinct from the user blocking the rest of the pipeline", async (t) => {
 	const r = start(t);
-	r.choices.push("Save allow rule…", "Save & allow", "Deny");
+	r.ctx.mode = "tui";
+	Object.assign(r.ctx.ui, bashTui(r.choices, (screen) => control(screen).press(ctrlEnter)));
+	r.choices.push("Save allow rule…", "Deny");
 	assert.equal((await r.call("blocked", "pwd | custom-alpha PRIVATE_FIRST | custom-beta PRIVATE_SECOND"))?.block, true);
 	const { records } = await r.exportReport();
 	assert.equal(records[0].outcome, "denied-user");

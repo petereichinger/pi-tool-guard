@@ -1,66 +1,56 @@
 import type { BashArgumentChoice, BashArgumentCommand } from "./bash-argument-rules.ts";
 
-export type BashArgumentSet = Extract<BashArgumentChoice, { kind: "set" }>;
-type SetSyntax = BashArgumentSet["syntax"];
-type CommandContract = {
-	command: readonly string[];
-	maxOperands: number;
-	sets: ReadonlyMap<string, SetSyntax>;
-	valued: ReadonlySet<string>;
-	flags: ReadonlySet<string>;
-};
+export type BashArgumentSet = Extract<BashArgumentChoice, { kind: "unordered-list" }>;
 
-const ghSets = new Map<string, SetSyntax>([["--json", "csv-fields"], ["--jq", "jq-fields"], ["-q", "jq-fields"]]);
-const ghViewValues = ["--template", "-t", "--repo", "-R"];
-const contracts: readonly CommandContract[] = [
-	{ command: ["gh", "pr", "view"], maxOperands: 1, sets: ghSets, valued: new Set(ghViewValues), flags: new Set(["--comments", "-c", "--web", "-w"]) },
-	{ command: ["gh", "pr", "list"], maxOperands: 0, sets: ghSets, flags: new Set(["--draft", "-d", "--web", "-w"]),
-		valued: new Set([...ghViewValues, "--assignee", "-a", "--author", "-A", "--base", "-B", "--head", "-H", "--label", "-l", "--limit", "-L", "--search", "-S", "--state", "-s"]) },
-];
+export const listOptionName = /^--?[A-Za-z0-9][A-Za-z0-9-]*(?![\s\S])/;
+const identifier = /^[A-Za-z_][A-Za-z0-9_]*(?![\s\S])/;
 
-export function parseBashArgumentSet(syntax: SetSyntax, value: string): string[] | undefined {
-	let fields = value;
-	if (syntax === "jq-fields") {
-		if (!/^\s*\{[^{}]*\}\s*$/.test(value)) return undefined;
-		fields = value.trim().slice(1, -1);
-	}
-	const values = fields.split(",").map((field) => syntax === "jq-fields" ? field.trim() : field);
-	if (!values.every((field) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(field))) return undefined;
-	return new Set(values).size === values.length ? values : undefined;
+export function validListMembers(format: BashArgumentSet["format"], values: unknown): values is string[] {
+	return Array.isArray(values) && values.length > 0 && Array.from(values).every((field) =>
+		typeof field === "string" && (format === "json" || identifier.test(field))) && new Set(values).size === values.length;
 }
 
-export function recognizeArgumentLayout(command: BashArgumentCommand) {
-	const sets = new Map<number, BashArgumentSet>();
-	const operands: number[] = [];
-	const flags: number[] = [];
-	const args = command.arguments;
-	const contract = contracts.find(({ command: [executable, ...prefix] }) => executable === command.executable &&
-		prefix.every((value, index) => args[index]?.kind !== "expansion" && args[index]?.value === value));
-	if (!contract) return undefined;
-	const seen = new Set<SetSyntax>();
-	for (let index = contract.command.length - 1; index < args.length; index++) {
-		const argument = args[index]!;
-		if (argument.kind === "expansion") return undefined;
-		const flag = argument.value;
-		const syntax = contract.sets.get(flag);
-		if (!syntax && !contract.valued.has(flag) && !contract.flags.has(flag)) {
-			if (flag.startsWith("-") || operands.length >= contract.maxOperands) return undefined;
-			operands.push(index);
-			continue;
+export function formatListMembers(values: readonly string[]): string {
+	return values.map((value) => identifier.test(value) ? value : JSON.stringify(value)).join(", ");
+}
+
+function parseBashArgumentSet(format: BashArgumentSet["format"], value: string): string[] | undefined {
+	let fields: unknown;
+	if (format === "json") {
+		try { fields = JSON.parse(value); } catch { return undefined; }
+	} else {
+		if (format === "braces") {
+			if (!/^\{[^{}]*\}$/.test(value)) return undefined;
+			value = value.slice(1, -1);
 		}
-		flags.push(index);
-		if (contract.flags.has(flag)) continue;
-		const value = args[++index];
-		if (!value || value.kind === "expansion" || value.value.startsWith("-")) return undefined;
-		if (!syntax) continue;
-		if (seen.has(syntax)) return undefined;
-		seen.add(syntax);
-		const values = parseBashArgumentSet(syntax, value.value);
-		if (values) sets.set(index, { kind: "set", syntax, values });
+		fields = value.split(",").map((field) => format === "braces" ? field.trim() : field);
 	}
-	return { flags, operands, sets };
+	return validListMembers(format, fields) ? fields : undefined;
 }
 
 export function suggestArgumentSets(command: BashArgumentCommand): Map<number, BashArgumentSet> {
-	return recognizeArgumentLayout(command)?.sets ?? new Map();
+	const result = new Map<number, BashArgumentSet>();
+	const args = command.arguments;
+	if (args.some(({ kind }) => kind === "expansion")) return result;
+	for (let index = 0; index < args.length; index++) {
+		const arg = args[index];
+		if (arg.value === "--") break;
+		const equal = arg.value.indexOf("=");
+		const name = equal < 0 ? arg.value : arg.value.slice(0, equal);
+		if (!listOptionName.test(name)) continue;
+		const form = equal < 0 ? "separate" : "attached";
+		const valueIndex = form === "attached" ? index : index + 1;
+		const valueArg = args[valueIndex];
+		if (!valueArg) continue;
+		const value = form === "attached" ? arg.value.slice(equal + 1) : valueArg.value;
+		if (form === "separate" && value.startsWith("-")) continue;
+		for (const format of ["json", "braces", "csv"] as const) {
+			const values = parseBashArgumentSet(format, value);
+			if (!values) continue;
+			result.set(valueIndex, { kind: "unordered-list", option: name, form, format, values });
+			break;
+		}
+		if (form === "separate") index++;
+	}
+	return result;
 }

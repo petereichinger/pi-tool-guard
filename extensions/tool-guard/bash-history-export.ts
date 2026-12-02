@@ -12,7 +12,7 @@ const NOTICE = "Authorization decisions only; these findings do not prove execut
 
 type ObjectValue = Record<string, unknown>;
 const SCOPES = ["session", "directory", "repo", "global"] as const;
-const ALL_SCOPES = [...SCOPES, "system"] as const;
+const ALL_SCOPES = [...SCOPES, "system", "workspace"] as const;
 export type BashHistoryExportInput = { id?: string; all?: boolean; limit?: number; offset?: number };
 
 function object(value: unknown): value is ObjectValue {
@@ -50,6 +50,7 @@ function record(value: unknown): BashDecisionRecord | undefined {
 		let rule: BashDecisionRecord["items"][number]["rule"];
 		if (item.rule !== undefined) {
 			if (!object(item.rule) || !oneOf(ALL_SCOPES, item.rule.scope) || !oneOf(BASH_RULE_KINDS, item.rule.kind) ||
+				(item.rule.scope === "workspace" && item.rule.kind !== "directory") ||
 				(item.rule.id !== undefined && (item.rule.scope !== "system" || !identifier(item.rule.id)))) return;
 			rule = { scope: item.rule.scope, kind: item.rule.kind, ...(item.rule.id === undefined ? {} : { id: item.rule.id }) };
 		}

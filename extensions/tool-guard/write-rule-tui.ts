@@ -11,6 +11,7 @@ export async function editWriteAllowRuleTui(
 	ui: Pick<ExtensionContext["ui"], "custom">,
 	targetReal: string,
 	scopes: BashRuleScope[],
+	sessionNote?: string,
 ): Promise<Decision> {
 	if (!scopes.length) return undefined;
 	return ui.custom<Decision>((tui, theme, keys, done) => {
@@ -52,6 +53,7 @@ export async function editWriteAllowRuleTui(
 					theme.fg("muted", literalControls(targetReal)),
 					"",
 					scope.render(theme),
+					...(sessionNote && scope.current() === "session" ? [theme.fg("muted", sessionNote)] : []),
 					"",
 					`${selected === 0 ? "> " : "  "}Match ${match}`,
 					...(selected === 1 ? input().render(Math.max(1, width)) : [`  Pattern: ${literalControls(input().getValue())}`]),

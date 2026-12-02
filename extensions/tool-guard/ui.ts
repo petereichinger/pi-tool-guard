@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { editShellAllowRuleTui } from "./shell-rule-tui.ts";
 import { literalControls } from "./rule-editor-tui.ts";
 import { selectBashApproval } from "./bash-approval-ui.ts";
+import { sessionRuleScopeNote } from "./bash-parent-approval.ts";
 import { compileStoredBashRule, exactInvocationRule, matchingBashRule, scopeLabels } from "./rule-utils.ts";
 import { compileWritePathRule, exactWriteGlob, exactWriteRegex, matchesWritePathRule } from "./write-path-rules.ts";
 import { editWriteAllowRuleTui } from "./write-rule-tui.ts";
@@ -34,7 +35,7 @@ async function selectAction<T>(ctx: any, title: string, choices: DialogChoice<T>
 }
 
 async function editWriteAllowRule(ctx: ExtensionContext, targetReal: string, scopes: BashRuleScope[]) {
-	if (ctx.mode === "tui") return editWriteAllowRuleTui(ctx.ui, targetReal, scopes);
+	if (ctx.mode === "tui") return editWriteAllowRuleTui(ctx.ui, targetReal, scopes, sessionRuleScopeNote(ctx));
 	const kind = await selectAction<"glob" | "regex">(ctx, "Match the resolved path", [
 		{ label: "Glob", value: "glob" }, { label: "Regex", value: "regex" },
 	]);
@@ -184,7 +185,7 @@ export async function selectBashDecision(
 		const scopes: BashRuleScope[] = ["session", "directory"];
 		if (config.repoLocation) scopes.push("repo");
 		scopes.push("global");
-		const decision = await editShellAllowRuleTui(ctx.ui, targetCommand.command, targetCommand.getArgumentCommand?.(), scopes, canSaveBatch, setUpdate);
+		const decision = await editShellAllowRuleTui(ctx.ui, targetCommand.command, targetCommand.getArgumentCommand?.(), scopes, canSaveBatch, setUpdate, sessionRuleScopeNote(ctx));
 		if (decision) return decision;
 	}
 }

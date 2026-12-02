@@ -11,8 +11,14 @@ export function approvalFingerprint(cwd: string, trusted: boolean, analysis: Bas
 	return createHash("sha256").update(snapshot).digest("hex");
 }
 
-export function workerApprovalContext(ctx: ExtensionContext, worker: string, signal: AbortSignal): ExtensionContext {
-	const label = literalControls(`Worker ${worker} · ${ctx.cwd} · Session rules are saved in the parent`);
+const forwardedContexts = new WeakSet<ExtensionContext>();
+
+export function sessionRuleScopeNote(ctx: ExtensionContext): string | undefined {
+	return forwardedContexts.has(ctx) ? "Session rules are saved in the parent." : undefined;
+}
+
+export function workerApprovalContext(ctx: ExtensionContext, pid: string, signal: AbortSignal): ExtensionContext {
+	const label = literalControls(`Worker · PID ${pid}`);
 	const original = ctx.ui;
 	const ui: ExtensionUIContext = Object.create(original, {
 		select: { value: (title: string, choices: string[], options?: Parameters<ExtensionUIContext["select"]>[2]) => original.select(
@@ -40,5 +46,7 @@ export function workerApprovalContext(ctx: ExtensionContext, worker: string, sig
 			}
 		} },
 	});
-	return Object.create(ctx, { ui: { value: ui } });
+	const forwarded: ExtensionContext = Object.create(ctx, { ui: { value: ui } });
+	forwardedContexts.add(forwarded);
+	return forwarded;
 }

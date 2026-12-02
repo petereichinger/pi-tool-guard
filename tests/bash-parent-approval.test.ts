@@ -10,7 +10,7 @@ import { analyzeBash } from "../extensions/tool-guard/bash-analysis.ts";
 import { approvalFingerprint } from "../extensions/tool-guard/bash-parent-approval.ts";
 import { canonicalizeForPolicy } from "../extensions/tool-guard/path-policy.ts";
 import toolGuard from "../extensions/tool-guard/main.ts";
-import { bashTui, control, down, enter } from "./fixtures/rule-tui.ts";
+import { bashApprovalWithEditor, bashTui, control, customUI, down, enter } from "./fixtures/rule-tui.ts";
 
 function runtime(cwd: string, mode: "rpc" | "tui") {
 	const hooks = new Map<string, Function[]>();
@@ -69,12 +69,19 @@ test("authenticated RPC Bash uses the parent terminal editor and saves rules in 
 	await f.parent.start();
 	await assert.rejects(connectToApprovals(process.env[APPROVAL_ENDPOINT], "a".repeat(64)), /authenticate/);
 	const worker = await f.connect();
-	Object.assign(f.parent.ctx.ui, bashTui(["Save allow rule…"], (screen) => {
+	const editor = customUI((screen) => {
 		const { view, select } = control(screen);
-		assert.match(view(), /Worker RPC 123 · /);
+		assert.match(view(), /^Worker · PID 123$/m);
+		assert.match(view(), /Session rules are saved in the parent\./);
 		select("[Exact] a,b");
 		select("Match as unordered list");
 		select("Save & allow · Session");
+	});
+	Object.assign(f.parent.ctx.ui, bashApprovalWithEditor(editor, (screen) => {
+		const { view, press } = control(screen);
+		assert.match(view(), /^Worker · PID 123$/m);
+		assert.doesNotMatch(view(), /Session rules are saved|guard-parent-approval-/);
+		press(down, enter);
 	}));
 	const payload = await f.bash("tool --fields a,b");
 	assert.deepEqual(await worker.request(payload), { decision: "allow" });
@@ -98,7 +105,8 @@ test("RPC startup and later requests fail closed without a parent; write and edi
 	assert.equal(await f.worker.call("edit", { path: "test" }), undefined);
 	const outside = join(f.cwd, "..", "unapproved.txt");
 	f.parent.ctx.ui.select = async (title) => {
-		assert.match(title, /Worker RPC \d+/);
+		assert.match(title, /^Worker · PID \d+\n/);
+		assert.doesNotMatch(title, /Session rules are saved/);
 		assert.ok(title.includes(await canonicalizeForPolicy(outside)));
 		return "Deny";
 	};

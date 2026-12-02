@@ -239,8 +239,9 @@ export default function toolGuard(pi: ExtensionAPI) {
 		if (!payload || typeof payload !== "object" || Array.isArray(payload)) return approvalError("invalid request");
 		const request = payload as Record<string, unknown>;
 		if (request.cwd !== ctx.cwd || request.trusted !== (ctx.isProjectTrusted?.() === true)) return approvalError("worker directory or trust does not match the parent session");
-		if (typeof request.worker !== "string" || !/^RPC [0-9]+$/.test(request.worker)) return approvalError("invalid worker identity");
-		const view = workerApprovalContext(ctx, request.worker, signal);
+		const pid = typeof request.worker === "string" ? /^RPC ([0-9]+)$/.exec(request.worker)?.[1] : undefined;
+		if (!pid) return approvalError("invalid worker identity");
+		const view = workerApprovalContext(ctx, pid, signal);
 		let result: { block: true; reason: string } | undefined;
 		if (request.kind === "bash" && typeof request.command === "string" &&
 			typeof request.fingerprint === "string" && /^[a-f0-9]{64}$/.test(request.fingerprint) &&

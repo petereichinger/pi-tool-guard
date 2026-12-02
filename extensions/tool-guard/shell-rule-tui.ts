@@ -63,6 +63,7 @@ export function editShellAllowRuleTui(
 	scopes: BashRuleScope[],
 	canSaveBatch: boolean,
 	setUpdate?: BashSetUpdate,
+	sessionNote?: string,
 ): Promise<Rule> {
 	return ui.custom<Rule>((tui, theme, keys, done) => {
 		const scopeControl = createRuleScopeControl(scopes, setUpdate?.scope ?? scopes[0]);
@@ -365,6 +366,7 @@ export function editShellAllowRuleTui(
 				const muted = (text: string) => theme.fg("muted", literalControls(text));
 				const accent = (text: string) => theme.fg("accent", literalControls(text));
 				const lines = [accent("Save Bash allow rule"), muted(command), setUpdate ? muted(`Scope: ${scopeLabels[setUpdate.scope]}`) : scopeControl.render(theme)];
+				if (sessionNote && (setUpdate?.scope ?? currentScope()) === "session") lines.push(muted(sessionNote));
 				if (form) {
 					lines.push(accent(form.title), muted(form.hint));
 					form.fields.forEach(({ label, input }, i) => {

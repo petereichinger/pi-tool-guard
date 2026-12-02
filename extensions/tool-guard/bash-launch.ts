@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { basename, isAbsolute, win32 } from "node:path";
+import { APPROVAL_TOKEN } from "./approval-ipc.ts";
 
 let sdk: typeof import("@earendil-works/pi-coding-agent") | undefined;
 try {
@@ -11,7 +12,7 @@ try {
 export function controlledBashEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
 	return Object.fromEntries(Object.entries(env).filter(([name, value]) => {
 		const key = name.toUpperCase();
-		return !["BASH_ENV", "ENV", "BASHOPTS", "SHELLOPTS"].includes(key)
+		return !["BASH_ENV", "ENV", "BASHOPTS", "SHELLOPTS", APPROVAL_TOKEN].includes(key)
 			&& !key.startsWith("BASH_FUNC_") && !/^\(\)\s*\{/.test(value ?? "");
 	}));
 }

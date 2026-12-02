@@ -15,6 +15,7 @@ const entries: unknown[] = [];
 const ctx = {
 	cwd: process.cwd(),
 	hasUI: false,
+	mode: "rpc",
 	ui: {
 		theme: { fg: (_color: string, text: string) => `[warning]${text}` },
 		setStatus: (_id: string, value: string | undefined) => statuses.push(value),
@@ -97,7 +98,7 @@ process.on("message", async (message: any) => {
 					{ toolName: "write", input: { path: join(tmpdir(), "guard-yolo-probe-file"), content: "test" } },
 					{ toolName: "edit", input: { path: join(tmpdir(), "guard-yolo-probe-file") } },
 				]) {
-					blocked.push((await guardToolCall(event, ctx))?.block === true);
+					blocked.push((await guardToolCall(event, { ...ctx, mode: "print" }))?.block === true);
 				}
 				result = blocked;
 				break;

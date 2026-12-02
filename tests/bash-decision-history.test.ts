@@ -25,7 +25,7 @@ function start(t: { after(fn: () => void): void }) {
 	const choices: string[] = [];
 	const notices: string[] = [];
 	const ctx = {
-		cwd: root, mode: "rpc", hasUI: true, isProjectTrusted: () => false,
+		cwd: root, mode: "print", hasUI: true, isProjectTrusted: () => false,
 		get sessionManager() { return manager; },
 		ui: {
 			select: async () => choices.shift(), notify: (message: string) => notices.push(message),

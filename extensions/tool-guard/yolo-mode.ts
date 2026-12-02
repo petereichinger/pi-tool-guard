@@ -19,7 +19,6 @@ export function registerYoloMode(pi: ExtensionAPI) {
 	let enabled = isEnvironmentEnabled(process.env[YOLO_ENVIRONMENT_VARIABLE]);
 	let stateFile = process.env[YOLO_STATE_ENVIRONMENT_VARIABLE];
 	const inherited = Boolean(stateFile);
-	const isWorker = Number(process.env.PI_DELEGATE_WORKER_DEPTH ?? "0") > 0;
 	let stateDirectory: string | undefined;
 	let animationIndex = -1;
 
@@ -46,7 +45,7 @@ export function registerYoloMode(pi: ExtensionAPI) {
 		else delete process.env[YOLO_ENVIRONMENT_VARIABLE];
 	};
 	const updateWorkingIndicator = (ctx: ExtensionContext) => {
-		if (isWorker) return;
+		if (ctx.mode === "rpc") return;
 		const message = isYoloEnabled() ? "Vibing..." : undefined;
 		ctx.ui.setWorkingMessage(message);
 		ctx.ui.setWorkingIndicator(message ? { frames: KIRBY_ANIMATIONS[Math.max(0, animationIndex)], intervalMs: 180 } : undefined);
@@ -55,7 +54,7 @@ export function registerYoloMode(pi: ExtensionAPI) {
 	pi.registerCommand("yolo", {
 		description: "Temporarily allow all tool-guard operations without confirmation",
 		handler: async (_args, ctx) => {
-			if (inherited) {
+			if (inherited || ctx.mode === "rpc") {
 				ctx.ui.notify("YOLO mode is controlled by the parent pi session. Run /yolo there.", "info");
 				return;
 			}
@@ -67,19 +66,19 @@ export function registerYoloMode(pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", async (event, ctx) => {
-		if (!inherited) setEnabled(event.reason === "startup" ? enabled : false);
+		if (!inherited && ctx.mode !== "rpc") setEnabled(event.reason === "startup" ? enabled : false);
 		animationIndex = -1;
 		updateWorkingIndicator(ctx);
 	});
 
 	pi.on("turn_start", async (_event, ctx) => {
-		if (isWorker || !isYoloEnabled()) return;
+		if (ctx.mode === "rpc" || !isYoloEnabled()) return;
 		animationIndex = (animationIndex + 1) % KIRBY_ANIMATIONS.length;
 		updateWorkingIndicator(ctx);
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {
-		if (inherited) return;
+		if (inherited || ctx.mode === "rpc") return;
 		enabled = false;
 		if (stateDirectory) rmSync(stateDirectory, { recursive: true, force: true });
 		if (process.env[YOLO_STATE_ENVIRONMENT_VARIABLE] === stateFile) delete process.env[YOLO_STATE_ENVIRONMENT_VARIABLE];

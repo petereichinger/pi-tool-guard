@@ -9,12 +9,12 @@ A small [pi](https://pi.dev) extension that adds a tool guard. **pi 0.84.4 or ne
 - Harmless agent Bash commands are allowed automatically unless a deny rule matches. Git repositories and worktrees do not need separate approval. Explicit Git target denies still apply.
 - Potentially harmful Bash sub-commands require confirmation, with the dialog showing which parts are harmless, already allowed, or still need approval.
 - PowerShell tool calls are not gated by this extension.
-- Direct commands submitted by `pi-delegate-workers` pass through the parent guard before they are queued. With a compatible version of both extensions, root RPC workers also forward Bash approval requests to the parent terminal. The parent shows its normal approval UI and labels the worker. Session rules created there belong to the parent.
+- RPC sessions that load Tool Guard send all guarded Bash, write, and edit requests to a parent terminal running Tool Guard. The parent queues them with its own requests and shows its normal approval UI. No delegation extension is required.
 - User-entered `!` / `!!` bash commands are not intercepted by this extension.
 - `/yolo` temporarily toggles all tool-guard checks off. While enabled, the Working indicator shows a dancing Kirby animation beside `Vibing...`.
 - Agent Bash tool calls can be allowed or denied with structured rules at four levels: global config, repo config, directory config, and current session.
 - Write confirmations default to saving the exact resolved file path for the session. They can also save a scoped path rule or allow or deny the containing folder globally.
-- The terminal has a keyboard-driven Bash rule editor. RPC keeps the standard Bash approval dialogs but does not open the rule editor.
+- The terminal has a keyboard-driven Bash rule editor. RPC uses the parent's editor rather than opening a local approval dialog.
 - Concurrent permission requests are handled one at a time and recheck current rules when their turn begins, so a rule saved for one agent can automatically satisfy another agent's queued request.
 - In terminals that support OSC 7501, such as [Herdr Desktop](https://herdr.dev), pi reports active guard dialogs and the custom shell rule editor as waiting for permission. Requires pi 1.6.1 or newer. No Herdr extension is required.
 
@@ -52,7 +52,7 @@ This extension uses `tree-sitter` and `tree-sitter-bash` to parse Bash, and Grap
 
 `/yolo` toggles YOLO mode for the current extension runtime. While it is enabled, Tool Guard skips permission checks and confirmation. It does not change how the agent Bash tool starts. The Working indicator shows a dancing Kirby animation beside `Vibing...` while the mode is active. It alternates between the original mouth animation and a tongue-out animation at the start of each agent turn, including tool follow-up turns, with 180 ms per frame. Enabling YOLO starts with the original animation. Run `/yolo` again to disable it and return to the default Working indicator.
 
-Tool Guard creates a temporary shared state file at session startup, even when YOLO is disabled. Child pi processes inherit its path through `PI_TOOL_GUARD_YOLO_STATE` and read the current state before each tool call. Already-running `pi-delegate-workers` workers and their nested workers therefore follow parent `/yolo` changes in both directions. Queued permission requests also recheck YOLO before approval. An approval dialog that is already open still needs a response.
+The terminal session owns `/yolo` for connected RPC sessions. The parent applies its current setting when authorizing each queued call. An approval dialog that is already open still needs a response. Tool Guard also publishes its legacy shared state file through `PI_TOOL_GUARD_YOLO_STATE`.
 
 The parent session controls the shared mode. Run `/yolo` there, not in a child. Delegate workers do not change the Working indicator; only the parent shows the YOLO message.
 
@@ -182,6 +182,12 @@ Persistent config files use the same JSON shape. Shell command rules remain unde
 
 Shell command deny rules win over allow rules. Command allows are checked in session, directory, repo, global, then System order. Matching happens per parsed Bash sub-command.
 
+## RPC approval connection
+
+At terminal startup, Tool Guard creates a private Unix socket or Windows named pipe and publishes `PI_TOOL_GUARD_APPROVAL_ENDPOINT` and `PI_TOOL_GUARD_APPROVAL_TOKEN` in its process environment. Child processes inherit both, including nested RPC workers. Pi loads Tool Guard by normal extension discovery, or you can pass `-e` when launching a worker. A parent-only `-e` does not carry over automatically.
+
+For a manually launched RPC session, either leave Tool Guard unloaded or provide both values from a running Tool Guard terminal. Keep the token private. RPC connects and authenticates at startup. Missing credentials, connection failures, or disconnects block guarded calls with an error. There are no fallback dialogs. The parent checks the request in its queue, and the worker executes only after approval. The worker must share the parent's working directory and project trust, and a mismatch in resolved paths or Bash analysis blocks the request. The worker does not check policy again after approval.
+
 ## Directory policy
 
 | Destination | Decision |
@@ -290,7 +296,7 @@ Use `/guard` and select the **System** tab to inspect sets, shipped rules, and t
 When a potentially harmful agent Bash tool call is requested, the approval prompt lists analyzed commands and standalone assignments in source order. Each item takes one line, with its status or [approval reason](docs/implemented/bash-decision-history.md#git-approval-reasons) beside it. The prompt also reports parser errors when present. Long commands and reasons end in `(...)`; the full text is available through inspection.
 
 - In the terminal, **←/→** browse command rows and **i** opens the selected row in a scrollable popup. **Esc** returns to the prompt. **↑/↓** still select an approval action, and **Enter** confirms it.
-- In RPC mode, select **Inspect command…** to see a full command and its reason.
+- Requests from RPC sessions appear in the terminal with the requesting process ID.
 
 The `*` marks the approval target. Browsing or inspecting another command does not move it. Each rule-saving request repeats the command it applies to. Rule saving happens per pending sub-command. The dialog offers:
 
@@ -325,7 +331,7 @@ Standalone quoted variable references such as `"$tmp"` and `"${tmp}"`, and `~` o
 
 `<anypath>` matches a plain relative path, including subdirectories, but not absolute paths, `.` or `..` components, shell syntax, or an argument starting with `-`, `+`, or `@`. Edit it to `docs/<anypath>.md` to require the `docs/` prefix and `.md` suffix. Use a variable rule only when any matching value is acceptable for that command. A path rule matches text, not filesystem permissions or symlink destinations.
 
-If the highlighted command cannot be saved as an exact invocation, **Allow once** is first. Unsupported redirects and command substitutions cannot be saved as exact rules. **Advanced…** offers **Allow all pending for this session (exact commands)** only when all pending items can be saved. RPC offers **Allow for this session** (exact invocation, when available), **Allow once**, **Deny**, and **Inspect command…**. It does not create structured Bash rules or save a batch. Existing rules still apply.
+If the highlighted command cannot be saved as an exact invocation, **Allow once** is first. Unsupported redirects and command substitutions cannot be saved as exact rules. **Advanced…** offers **Allow all pending for this session (exact commands)** only when all pending items can be saved. Rules saved for RPC requests use the parent session or the selected persistent scope.
 
 ## Important caveats
 

@@ -1,7 +1,7 @@
 import { addPersistentRule, loadConfigs, updateBashAllowRule } from "./config-store.ts";
 import { analyzeBash, formatPendingBashCommands } from "./bash-analysis.ts";
 import { expandBashArgumentSets } from "./bash-argument-rules.ts";
-import { APPROVAL_CONTEXT_MISMATCH, approvalFingerprint, type ParentBashDecision } from "./bash-parent-approval.ts";
+import { APPROVAL_CONTEXT_MISMATCH, approvalFingerprint } from "./bash-parent-approval.ts";
 import { evaluateBashAnalysis } from "./bash-evaluation.ts";
 import { bashDirectoryAllows, deniedBashDirectory, nextBashDirectoryApproval } from "./bash-directory-confirm.ts";
 import { confirmBashWrites, type BashWritePolicy } from "./bash-write-confirm.ts";
@@ -35,7 +35,6 @@ export async function confirmShell(
 		legacySessionRules?: readonly LegacyBashRule[];
 		signal?: AbortSignal;
 		expectedFingerprint?: string;
-		requestParent?: (fingerprint: string) => Promise<ParentBashDecision>;
 	},
 ) {
 	const allow = (outcome: "allowed" | "bypassed") => {
@@ -54,14 +53,10 @@ export async function confirmShell(
 		if (!options?.expectedFingerprint && isBypassed()) return allow("bypassed");
 		const directory = options?.directory;
 		const workspace = directory ? await realpathOrResolve(ctx.cwd) : ctx.cwd;
-		const startupEnv = options?.startupEnv;
-		const analyze = () => analyzeBash(command, ctx.cwd, writePolicy !== undefined, startupEnv);
-		let analysis = await analyze();
-		if (options?.expectedFingerprint && (!startupEnv || approvalFingerprint(ctx, startupEnv, analysis) !== options.expectedFingerprint)) {
+		const analysis = await analyzeBash(command, ctx.cwd, writePolicy !== undefined, options?.startupEnv);
+		if (options?.expectedFingerprint && approvalFingerprint(ctx.cwd, ctx.isProjectTrusted?.() === true, analysis) !== options.expectedFingerprint) {
 			return block("blocked-rule-error", APPROVAL_CONTEXT_MISMATCH);
 		}
-		let requestParent = options?.requestParent;
-		let parentApproved = false;
 
 		const allowedOnceIndexes = new Set<number>();
 		const approvedDirectoryIndexes = new Set<number>();
@@ -122,26 +117,6 @@ export async function confirmShell(
 					history.denyGitTarget(item.index, scope);
 				}
 				return block("denied-git-target", `Git target denied: ${target.gitDir}; command: ${item.originalCommand ?? item.command}`);
-			}
-			if (parentApproved) return allow("allowed");
-			if (requestParent && startupEnv && (evaluation.pendingDangerous.length > 0 || evaluation.commands.some((item) =>
-				(directory && item.name === "cd" && (!item.cdDestination || directory.decision(workspace, item.cdDestination, policy).type === "ask")) ||
-				(writePolicy && item.writeRedirects?.some(({ target }) => !writePolicy.allows(workspace, target, policy)))))) {
-				const fingerprint = approvalFingerprint(ctx, startupEnv, analysis);
-				const result = await requestParent(fingerprint);
-				requestParent = undefined;
-				if (options?.signal?.aborted) return cancelled();
-				if (result === "deny") return block("denied-user", "Bash request denied by parent session");
-				if (result === "allow") {
-					activeConfig = reloadConfig ? await reloadConfig() : config;
-					analysis = await analyze();
-					if (approvalFingerprint(ctx, startupEnv, analysis) !== fingerprint) {
-						return block("blocked-rule-error", "Bash approval context changed while waiting for the parent session");
-					}
-					for (const { index } of evaluation.commands) allowedOnceIndexes.add(index);
-					parentApproved = true;
-					continue;
-				}
 			}
 			if (directory) {
 				const approval = await nextBashDirectoryApproval(ctx, workspace, analysis, policy, directory, approvedDirectoryIndexes, isBypassed);

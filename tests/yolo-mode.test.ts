@@ -64,6 +64,7 @@ function createRuntime(scope: ReturnType<typeof isolate>, extension = registerYo
 		appendEntry: (...args: unknown[]) => entries.push(args),
 	};
 	const ctx = {
+		mode: "tui",
 		ui: {
 			theme: { fg: (_color: string, text: string) => `[warning]${text}` },
 			setStatus: (id: string, value: string | undefined) => statuses.push({ id, value }),
@@ -224,11 +225,11 @@ test("YOLO alternates Kirby mouths each turn and restarts with the original anim
 	assert.deepEqual(runtime.workingIndicators.at(-1), original);
 });
 
-test("worker turns do not change the Working indicator", async (t) => {
+test("RPC turns do not change the Working indicator", async (t) => {
 	const scope = isolate(t);
-	process.env.PI_DELEGATE_WORKER_DEPTH = "1";
 	process.env[YOLO_ENVIRONMENT_VARIABLE] = "1";
 	const runtime = createRuntime(scope);
+	runtime.ctx.mode = "rpc";
 	await runtime.start();
 	await runtime.turn();
 	await runtime.turn();

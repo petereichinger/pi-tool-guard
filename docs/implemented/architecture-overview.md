@@ -9,10 +9,9 @@ flowchart TD
     Tool["Pi tool_call"] --> Route["main.ts: route request"]
     Launcher["Controlled agent Bash: prepare command and environment"] --> Route
     Delegated["Direct delegated shell request: startup unknown"] --> Route
-    Worker["Root RPC worker: forward exact Bash call when approval is needed"] --> Route
-    Route --> Yolo{"YOLO enabled?"}
-    Yolo -->|Yes| Allow["Permit execution"]
-    Yolo -->|No| Kind{"Request type"}
+    Worker["RPC: authenticate to parent socket and forward guarded call"] --> Route
+    Route --> Kind{"Request type"}
+    Kind -->|Local bypass| Allow["Permit execution"]
     Kind -->|Bash, write, or edit| Queue["Permission queue"]
     Kind -->|Other| Allow
     Queue --> Evaluate["Reload rules; resolve canonical targets"]
@@ -71,7 +70,7 @@ Structured argument rules use a snapshot of the final item text, not the context
 
 For pending Git commands, rule evaluation can replace the generic no-match reason with an unresolved-target reason or a helper restriction. The helper reason applies only if an active rule matched every other condition. These reasons do not change authorization. See [Git approval reasons](bash-decision-history.md#git-approval-reasons).
 
-[`bash-approval-ui.ts`](../../extensions/tool-guard/bash-approval-ui.ts) renders one row per item, with a width-limited command preview and status or reason. Terminal inspection opens an overlay; RPC inspection uses dialogs. The inspected row is independent of the approval target. The normal session action saves an exact executable and argument vector for the target item when its facts are known. `2>&1` does not change the match. Only the terminal rule editor can save broader rules, update unordered lists, or save all pending commands for the session. RPC keeps inspection, exact session approval, one-time approval, and denial. Saved or updated rules are checked again before authorization. **Allow once** approves the pending commands without saving a rule. It does not approve file targets.
+[`bash-approval-ui.ts`](../../extensions/tool-guard/bash-approval-ui.ts) renders one row per item, with a width-limited command preview and status or reason. Terminal inspection opens an overlay, including for requests from connected RPC workers. The inspected row is independent of the approval target. The normal session action saves an exact executable and argument vector for the target item when its facts are known. `2>&1` does not change the match. Only the terminal rule editor can save broader rules, update unordered lists, or save all pending commands for the session. RPC requests use the same terminal UI and session rules as local requests. Saved or updated rules are checked in the parent before it returns approval. **Allow once** approves the pending commands without saving a rule. It does not approve file targets.
 
 The `git-workflow` set permits bounded staging (`git add`, including `-A`) and commits (`git commit`, including messages and `--amend`), not push. It does not extend to other repositories, linked worktrees, bare repositories, or unresolved targets. Git hooks may run; command and Git target denies still take priority. See [System Bash rules](../../README.md#system-bash-rules) for supported options.
 
@@ -91,7 +90,7 @@ Other extensions can emit `tool-guard:authorize-shell:v1` with `{ ctx, shell, co
 
 Delegated calls share the guard's session rules, persistent rules, queue, and YOLO state. Prompts use the supplied context: a caller that passes the parent terminal context gets the terminal rule editor. Each delegated Bash request receives a local request ID for decision history. This event is an integration contract, not an execution service or a security boundary against other extensions. Delegated calls that supply their own launcher do not get the `lastpipe` guarantee.
 
-For a root RPC worker launched by a compatible `pi-delegate-workers`, the controlled Bash tool can forward a pending approval to the parent using `tool-guard:parent-bash:v1`. The private request carries the exact command, a fingerprint of the analysis and environment, and only the environment fields that Pi adjusts when launching Bash. The delegate transport supplies the worker identity, working directory, spawn environment, and cancellation signal. The parent verifies that its analysis agrees before using its normal permission queue and terminal UI. Saves use the parent session or the selected persistent scope. The worker reanalyzes the command and checks fresh denies before using a successful decision. The parent does not run the command. An unavailable or incompatible parent falls back to basic RPC dialogs; cancellation denies the pending call. Nested workers and standalone RPC sessions use the basic dialogs.
+[`approval-ipc.ts`](../../extensions/tool-guard/approval-ipc.ts) provides authenticated request/reply between Tool Guard instances over a private Unix socket or Windows named pipe. It does not depend on Delegate Workers or use Pi's RPC dialog protocol. Every guarded RPC call goes to the terminal's permission queue. A Bash request carries the exact command, its controlled launch environment, and an analysis fingerprint. A write/edit request carries the original path and the worker's resolved target. The parent requires the same working directory and project trust, compares its own resolution, and either approves or blocks. Saves belong to the parent session or the selected persistent scope. The worker does not recheck after receiving approval, and the parent does not execute the command. Cancellation dismisses queued or open prompts. Missing credentials, an incompatible endpoint, or a disconnect block guarded calls with an error; no local dialogs are shown.
 
 ## Persistence, browser, and export
 

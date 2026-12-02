@@ -1,105 +1,168 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { APPROVAL_ENDPOINT, APPROVAL_TOKEN, connectToApprovals, listenForApprovals } from "../extensions/tool-guard/approval-ipc.ts";
 import { analyzeBash } from "../extensions/tool-guard/bash-analysis.ts";
-import { confirmShell } from "../extensions/tool-guard/bash-confirm.ts";
-import { approvalFingerprint, forwardBashApproval, PARENT_BASH_APPROVAL, type ParentBashDecision } from "../extensions/tool-guard/bash-parent-approval.ts";
-import { invalidateConfigCache, loadConfigs } from "../extensions/tool-guard/config-store.ts";
+import { approvalFingerprint } from "../extensions/tool-guard/bash-parent-approval.ts";
+import { canonicalizeForPolicy } from "../extensions/tool-guard/path-policy.ts";
 import toolGuard from "../extensions/tool-guard/main.ts";
 import { bashTui, control, down, enter } from "./fixtures/rule-tui.ts";
 
-async function fixture(t: { after(fn: () => Promise<void>): void }) {
-	const cwd = await mkdtemp(join(tmpdir(), "guard-parent-approval-"));
-	const saved = process.env.PI_CODING_AGENT_DIR;
-	process.env.PI_CODING_AGENT_DIR = cwd;
-	t.after(async () => {
-		if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
-		else process.env.PI_CODING_AGENT_DIR = saved;
-		await rm(cwd, { force: true, recursive: true });
-	});
-	const events = new EventEmitter();
+function runtime(cwd: string, mode: "rpc" | "tui") {
+	const hooks = new Map<string, Function[]>();
 	const entries: unknown[] = [];
-	const hooks = new Map<string, Function>();
-	toolGuard({ events, registerCommand() {}, on: (name: string, handler: Function) => hooks.set(name, handler),
+	const notices: string[] = [];
+	const tools = new Map<string, any>();
+	const ctx = { cwd, mode, hasUI: true, isProjectTrusted: () => false, sessionManager: { getEntries: () => [], getSessionId: () => "test", getSessionFile: () => undefined },
+		ui: { notify: (message: string) => notices.push(message), setWorkingMessage() {}, setWorkingIndicator() {} },
+	} as unknown as ExtensionContext;
+	toolGuard({ events: new EventEmitter(), registerCommand() {}, on: (name: string, handler: Function) => hooks.set(name, [...(hooks.get(name) ?? []), handler]),
 		appendEntry: (type: string, data: unknown) => entries.push({ type, data }),
+		...(mode === "rpc" ? { registerTool: (tool: any) => tools.set(tool.name, tool), getAllTools: () => [...tools.values()] } : {}),
 	} as unknown as ExtensionAPI);
-	const ctx = { cwd, mode: "tui", hasUI: true, isProjectTrusted: () => false, sessionManager: { getEntries: () => [] },
-		ui: { notify() {} } } as unknown as ExtensionContext;
-	const env = { PI_TOOL_GUARD_PARENT_BASH_V1: "1", PATH: "/bin", PI_SESSION_ID: "worker-session", PI_MODEL: "worker-model" };
-	const shellEnvironment = { PATH: env.PATH, PI_SESSION_ID: env.PI_SESSION_ID, PI_SESSION_FILE: null, PI_PROVIDER: null, PI_MODEL: env.PI_MODEL, PI_REASONING_LEVEL: null };
-	const send = (command: string, environment: string, overrides = {}) => new Promise<ParentBashDecision>((respond) => {
-		events.emit(PARENT_BASH_APPROVAL, { ctx, command, environment, cwd, worker: "w1", signal: new AbortController().signal,
-			startupEnv: { PI_TOOL_GUARD_PARENT_BASH_V1: "1", PATH: "/original" }, shellEnvironment, respond, ...overrides });
-	});
-	const fingerprint = async (command: string) => approvalFingerprint(ctx, env, await analyzeBash(command, cwd, true, env));
-	return { cwd, ctx, env, entries, hooks, send, fingerprint };
+	const lifecycle = async (name: string) => {
+		for (const handler of hooks.get(name) ?? []) await handler({ reason: "startup" }, ctx);
+	};
+	return { ctx, entries, notices, start: () => lifecycle("session_start"), stop: () => lifecycle("session_shutdown"),
+		call: (toolName: string, input: object) => hooks.get("tool_call")![0]({ toolName, input }, ctx),
+		executeBash: (command: string) => tools.get("bash").execute("worker-bash", { command }, undefined, undefined, ctx) };
 }
 
-test("worker Bash uses the parent terminal editor and saves rules in the parent session", async (t) => {
+async function fixture(t: { after(fn: () => Promise<void>): void }) {
+	const cwd = await mkdtemp(join(tmpdir(), "guard-parent-approval-"));
+	const names = ["PI_CODING_AGENT_DIR", "PI_TOOL_GUARD_YOLO", "PI_TOOL_GUARD_YOLO_STATE", APPROVAL_ENDPOINT, APPROVAL_TOKEN];
+	const saved = names.map((key) => [key, process.env[key]] as const);
+	for (const key of names) delete process.env[key];
+	process.env.PI_CODING_AGENT_DIR = cwd;
+	const parent = runtime(cwd, "tui");
+	const worker = runtime(cwd, "rpc");
+	const connections: Awaited<ReturnType<typeof connectToApprovals>>[] = [];
+	t.after(async () => {
+		for (const connection of connections) connection.close();
+		await worker.stop();
+		await parent.stop();
+		for (const [key, value] of saved) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+		await rm(cwd, { force: true, recursive: true });
+	});
+	const connect = async () => {
+		const connection = await connectToApprovals(process.env[APPROVAL_ENDPOINT], process.env[APPROVAL_TOKEN]);
+		connections.push(connection);
+		return connection;
+	};
+	const bash = async (command: string) => {
+		const startupEnv = { PATH: "/bin", PI_MODEL: "worker-model" };
+		const analysis = await analyzeBash(command, cwd, true, startupEnv);
+		return { cwd, trusted: false, worker: "RPC 123", kind: "bash", command, startupEnv, fingerprint: approvalFingerprint(cwd, false, analysis) };
+	};
+	return { cwd, parent, worker, connect, bash };
+}
+
+test("authenticated RPC Bash uses the parent terminal editor and saves rules in the parent session", async (t) => {
 	const f = await fixture(t);
-	const command = "tool --fields a,b";
-	Object.assign(f.ctx.ui, bashTui(["Save allow rule…"], (screen) => {
+	await f.parent.start();
+	await assert.rejects(connectToApprovals(process.env[APPROVAL_ENDPOINT], "a".repeat(64)), /authenticate/);
+	const worker = await f.connect();
+	Object.assign(f.parent.ctx.ui, bashTui(["Save allow rule…"], (screen) => {
 		const { view, select } = control(screen);
-		assert.match(view(), /Worker w1 · /);
+		assert.match(view(), /Worker RPC 123 · /);
 		select("[Exact] a,b");
 		select("Match as unordered list");
 		select("Save & allow · Session");
 	}));
-	assert.equal(await f.send(command, await f.fingerprint(command)), "allow");
-	f.ctx.ui.custom = async () => assert.fail("Parent session rule should have matched");
-	assert.equal(await f.send("tool --fields b", await f.fingerprint("tool --fields b")), "allow");
-	assert.match(JSON.stringify(f.entries), /unordered-list/);
-	assert.equal(await f.send(command, "a".repeat(64)), "unavailable");
-	assert.equal(await f.send(command, await f.fingerprint(command), { cwd: join(f.cwd, "other") }), "unavailable");
+	const payload = await f.bash("tool --fields a,b");
+	assert.deepEqual(await worker.request(payload), { decision: "allow" });
+	f.parent.ctx.ui.custom = async () => assert.fail("Parent session rule should have matched");
+	assert.deepEqual(await worker.request(await f.bash("tool --fields b")), { decision: "allow" });
+	assert.match(JSON.stringify(f.parent.entries), /unordered-list/);
+	assert.equal((await worker.request({ ...payload, fingerprint: "a".repeat(64) })).decision, "error");
+	assert.equal((await worker.request({ ...payload, cwd: join(f.cwd, "other") })).decision, "error");
 });
 
-test("a cancelled worker dialog releases the parent's approval queue", async (t) => {
+test("RPC startup and later requests fail closed without a parent; write and edit use the parent", async (t) => {
 	const f = await fixture(t);
-	const aborter = new AbortController();
-	const first = "custom-tool first";
-	const second = "custom-tool second";
+	await f.worker.start();
+	assert.match(f.worker.notices.at(-1)!, /PI_TOOL_GUARD_APPROVAL_ENDPOINT/);
+	assert.match((await f.worker.call("write", { path: "test" }))?.reason, /parent approval/);
+	if (process.platform !== "win32") await assert.rejects(f.worker.executeBash("pwd"), /parent approval/);
+	assert.equal(await f.worker.call("read", { path: "test" }), undefined);
+
+	await f.parent.start();
+	await f.worker.start();
+	assert.equal(await f.worker.call("edit", { path: "test" }), undefined);
+	const outside = join(f.cwd, "..", "unapproved.txt");
+	f.parent.ctx.ui.select = async (title) => {
+		assert.match(title, /Worker RPC \d+/);
+		assert.ok(title.includes(await canonicalizeForPolicy(outside)));
+		return "Deny";
+	};
+	assert.match((await f.worker.call("write", { path: outside }))?.reason, /Blocked by user/);
+	await f.parent.stop();
+	assert.match((await f.worker.call("edit", { path: "test" }))?.reason, /connection closed/);
+	assert.equal(process.env[APPROVAL_ENDPOINT], undefined);
+	assert.equal(process.env[APPROVAL_TOKEN], undefined);
+});
+
+test("the controlled RPC Bash launcher executes only on a parent allow", { skip: process.platform === "win32" }, async (t) => {
+	const f = await fixture(t);
+	await f.parent.start();
+	await f.worker.start();
+	Object.assign(f.parent.ctx.ui, bashTui(["Deny"], () => assert.fail("No rule editor expected")));
+	await assert.rejects(f.worker.executeBash("printf '%s' rpc-marker; printf '%s' rpc-tail >&2"), /Blocked by user/);
+	Object.assign(f.parent.ctx.ui, bashTui(["Allow once"], () => assert.fail("No rule editor expected")));
+	const result = await f.worker.executeBash("printf '%s' rpc-marker; printf '%s' rpc-tail >&2");
+	assert.match(JSON.stringify(result), /rpc-marker/);
+});
+
+test("a disconnected RPC worker dismisses its dialog and releases the parent queue", async (t) => {
+	const f = await fixture(t);
+	await f.parent.start();
+	const first = await f.connect();
+	const second = await f.connect();
 	const opened = Promise.withResolvers<void>();
 	let prompts = 0;
-	f.ctx.ui.custom = (async (factory: Function) => {
+	f.parent.ctx.ui.custom = (async (factory: Function) => {
 		const closed = Promise.withResolvers<unknown>();
 		const keys = { matches: (data: string, action: string) => data === enter && action === "tui.select.confirm" || data === down && action === "tui.select.down" };
 		const screen = factory({ terminal: { rows: 24 }, requestRender() {} }, { fg: (_: string, text: string) => text }, keys, closed.resolve);
 		if (++prompts === 1) opened.resolve();
-		else { for (const key of [down, down, enter]) screen.handleInput(key); }
+		else for (const key of [down, down, enter]) screen.handleInput(key);
 		return closed.promise;
 	}) as ExtensionContext["ui"]["custom"];
-	const firstReply = f.send(first, await f.fingerprint(first), { signal: aborter.signal });
+	const firstReply = first.request(await f.bash("custom-tool first"));
 	await opened.promise;
-	const secondReply = f.send(second, await f.fingerprint(second));
+	const secondReply = second.request(await f.bash("custom-tool second"));
 	assert.equal(prompts, 1);
-	aborter.abort();
-	assert.equal(await firstReply, "deny");
-	assert.equal(await secondReply, "allow");
+	first.close();
+	assert.equal((await firstReply).decision, "error");
+	assert.deepEqual(await secondReply, { decision: "allow" });
 	assert.equal(prompts, 2);
 });
 
-test("worker rechecks newly saved denies before using a parent approval", async (t) => {
-	const f = await fixture(t);
-	const config = await loadConfigs(f.ctx);
-	const command = "custom-tool item";
-	const ctx = { ...f.ctx, mode: "rpc", ui: { select: async (title: string, options: string[]) => {
-		assert.ok(title.startsWith(`${PARENT_BASH_APPROVAL}\n`));
-		assert.deepEqual(options, ["allow", "deny", "unavailable"]);
-		const parsed = JSON.parse(title.slice(PARENT_BASH_APPROVAL.length + 1));
-		assert.equal(parsed.command, command);
-		assert.equal(parsed.environment, await f.fingerprint(command));
-		await mkdir(join(f.cwd, "extensions"));
-		await writeFile(join(f.cwd, "extensions", "tool-guard.json"), JSON.stringify({ bash: { deny: [{ bashInvocation: { executable: "custom-tool", argv: ["item"] } }] } }));
-		invalidateConfigCache();
-		return "allow";
-	} } } as unknown as ExtensionContext;
-	const result = await confirmShell(ctx, command, [], [], config, undefined, undefined, () => loadConfigs(ctx), undefined,
-		[], undefined, undefined, { allows: () => true, save: async () => assert.fail() }, {
-			startupEnv: f.env, requestParent: (digest) => forwardBashApproval(ctx, command, digest, f.env),
-		});
-	assert.match(result?.reason ?? "", /denied by global/);
+test("an explicit request cancel does not close the RPC connection", async (t) => {
+	const controller = new AbortController();
+	const opened = Promise.withResolvers<void>();
+	const stopped = Promise.withResolvers<void>();
+	const server = await listenForApprovals(async (value, signal) => {
+		if (value === "first") {
+			signal.addEventListener("abort", () => stopped.resolve(), { once: true });
+			opened.resolve();
+			await stopped.promise;
+		}
+		return { decision: "allow" };
+	});
+	t.after(() => server.close());
+	const client = await connectToApprovals(server.endpoint, server.token);
+	const first = client.request("first", controller.signal);
+	await opened.promise;
+	controller.abort();
+	assert.equal((await first).decision, "error");
+	assert.deepEqual(await client.request("second"), { decision: "allow" });
+	await stopped.promise;
 });

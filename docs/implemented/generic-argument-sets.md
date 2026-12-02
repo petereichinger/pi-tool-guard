@@ -1,6 +1,6 @@
 # Generic Bash argument sets
 
-In the terminal, open **Save allow rule…**, select a literal option value, and choose **Match as unordered list**. No tool or option starts with unordered matching enabled. RPC can use existing list rules but cannot create or update them in an approval dialog.
+In the terminal, open **Save allow rule…**, select a literal option value, and choose **Match as unordered list**. No tool or option starts with unordered matching enabled. Connected RPC workers use the parent terminal editor and its rules.
 
 | Format | Separate value | Attached value |
 | --- | --- | --- |

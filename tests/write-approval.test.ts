@@ -74,7 +74,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
 		const ctx = {
 			cwd,
 			hasUI,
-			mode: "rpc",
+			mode: "print",
 			isProjectTrusted: () => false,
 			sessionManager: { getEntries: () => entries, getBranch: () => entries, getSessionId: () => "directory-policy-test", getSessionFile: () => undefined },
 			ui: {
